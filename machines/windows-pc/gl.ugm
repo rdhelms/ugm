@@ -1,0 +1,795 @@
+// OpenGL 1.1 (the library opengl32), as its specification has it: how a program gives commands, what a context holds, and the lists that
+// commands are kept in. What Windows' own renderer does ("GDI Generic", which draws where there is no graphics card) says what the
+// specification leaves open. gl-shapes.ugm has corners, matrices and light, gl-textures.ugm pictures, and raster.ugm the dots.
+//
+// Many functions are one command that takes its numbers in several forms, such as glVertex2s and glVertex4dv: such a call becomes the
+// command with real numbers (GL_FORM of gl-lists.ugm), whose numbers lie in `ga`. A command is done in one tick, or begins a piece of work
+// that goes on in the ticks after it (gl_tick) while the program waits.
+//
+// Left out: numbers of a palette in place of colours, the accumulation buffer, contexts that share lists by their own choice (all do), and
+// layers.
+
+extend windows_pc {
+  mem gs: u32[G_WORDS];        // what the context holds that is current
+  const CONTEXTS: u32 = 8;
+  mem gs_kept: u32[CONTEXTS * G_WORDS];
+  mem gc_state: u2[CONTEXTS];  // 0 none, 1 made, 2 it was current before
+  reg gl_context: u32;         // the current one, plus 1, or 0
+  reg gl_error: u32;           // the first error that glGetError has not told yet
+  reg gl_stale: u1;            // raster.ugm is to be told anew how dots are drawn
+  proc gl_fault(code: u32) { if gl_error == 0 { gl_error = code; } }
+  const GL_ENUM: u32 = 0x500;
+  const GL_VALUE: u32 = 0x501;
+  const GL_OPERATION: u32 = 0x502;
+  const GL_OVERFLOW: u32 = 0x503;
+  const GL_UNDERFLOW: u32 = 0x504;
+  const GL_MEMORY: u32 = 0x505;
+
+  // ----- a call -----------------------------------------------------------------------------------------------------
+
+  mem ga: u32[40];             // the numbers of a command
+  reg ga_n: u32;
+  // Number i of kind `kind` (GL_FORM) at address p, as a real number; `scaled`: the most that its kind holds stands for 1.
+  fn gl_number(kind: u32, p: u32, scaled: u1, packed: u1) -> u32 {
+    var v: u32 = g32(p);
+    match kind {
+      1 => { return v; }
+      2 => { return f32_from_f64(cat(g32(p + 4), v)); }
+      4 => { v = sext(v[15:0], 32); }
+      5 => { v = sext(v[7:0], 32); }
+      6 => { v = zext(v[7:0], 32); }
+      7 => { v = zext(v[15:0], 32); }
+      _ => {}
+    }
+    if scaled == 1 {
+      match kind {
+        6 => { return f32_div(f32_from_u32(v), 0x437F0000); }
+        7 => { return f32_div(f32_from_u32(v), 0x477FFF00); }
+        8 => { return f32_from_f64(f64_div(f64_from_int(0, zext(v, 64)), 0x41EFFFFFFFE00000)); }
+        3 => { return f32_from_f64(f64_div(f64_add(f64_mul(f64_from_i32(v), 0x4000000000000000), 0x3FF0000000000000), 0x41EFFFFFFFE00000)); }
+        4 => { return f32_div(f32_from_i32((v << 1) + 1), 0x477FFF00); }
+        _ => { return f32_div(f32_from_i32((v << 1) + 1), 0x437F0000); }
+      }
+    }
+    return kind == 8 || kind == 7 || kind == 6 ? f32_from_u32(v) : f32_from_i32(v);
+  }
+  // How many bytes a number of a kind has in memory. On the stack each has 4, or 8.
+  fn gl_size(kind: u32) -> u32 { return kind == 2 ? 8 : (kind == 1 || kind == 3 || kind == 8 ? 4 : (kind == 4 || kind == 7 ? 2 : 1)); }
+  // How many numbers go with a name, for the functions that take as many as it says.
+  fn gl_names_n(op: u16, name: u32) -> u32 {
+    match op {
+      glMaterialfv => { return name == 0x1601 ? 1 : (name == 0x1603 ? 3 : 4); }
+      glLightfv => { return name <= 0x1203 ? 4 : (name == 0x1204 ? 3 : 1); }
+      glLightModelfv => { return name == 0xB53 ? 4 : 1; }
+      glFogfv => { return name == 0xB66 ? 4 : 1; }
+      glTexEnvfv => { return name == 0x2201 ? 4 : 1; }
+      glTexGenfv => { return name == 0x2500 ? 1 : 4; }
+      glTexParameterfv => { return name == 0x1004 ? 4 : 1; }
+      _ => { return 0; }
+    }
+  }
+  // Whether the numbers of such a name are parts of colours, or directions: a whole number then stands for a part of 1.
+  fn gl_scaled(op: u16, name: u32) -> u1 {
+    match op {
+      glColor4f | glNormal3f => { return 1; }
+      glMaterialfv => { return name != 0x1601 && name != 0x1603; }
+      glLightfv => { return name <= 0x1202; }
+      glLightModelfv => { return name == 0xB53; }
+      glFogfv => { return name == 0xB66; }
+      glTexEnvfv => { return name == 0x2201; }
+      glTexParameterfv => { return name == 0x1004; }
+      _ => { return 0; }
+    }
+  }
+  proc gl_call() {
+    if step == 9 {             // a command that began a piece of work has done it
+      give(gl_gives);
+      return;
+    }
+    let i: u16 = call - FIRST_OPENGL32;
+    if zext(i, 32) >= zext(GL_N, 32) { wgl_call(); return; }
+    gl_gives = 0;
+    if gl_context == 0 { give(0); return; }
+    let form: u24 = GL_FORM[i[8:0]];
+    let op: u16 = FIRST_OPENGL32 + zext(form[8:0], 16);
+    let lead: u32 = zext(form[12:9], 32);
+    let kind: u32 = zext(form[16:13], 32);
+    for j: u32 in 0..16 { if j < lead { ga[j] = arg(j); } }
+    ga_n = lead;
+    if kind != 0 {
+      let name: u32 = lead == 0 ? 0 : ga[lead - 1];
+      let n: u32 = form[22:18] == 0 ? gl_names_n(op, name) : zext(form[22:18], 32);
+      let packed: u1 = form[17];
+      let p: u32 = packed == 1 ? arg(lead) : esp0 + 4 + (lead << 2);
+      let size: u32 = packed == 1 ? gl_size(kind) : (kind == 2 ? 8 : 4);
+      let scaled: u1 = gl_scaled(op, name);
+      for j: u32 in 0..16 { if j < n { ga[lead + j] = gl_number(kind, p + j * size, scaled, packed); } }
+      ga_n = lead + n;
+      match op {
+        glVertex4f | glRasterPos4f | glTexCoord4f => {
+          for j: u32 in 1..4 { if j >= n { ga[j] = j == 3 ? ONE_32 : 0; } }
+          ga_n = 4;
+        }
+        glColor4f => { if n == 3 { ga[3] = ONE_32; } ga_n = 4; }
+        glRectf => {
+          if packed == 1 { for j: u32 in 0..2 { ga[2 + j] = gl_number(kind, arg(1) + j * size, 0, 1); } }
+        }
+        _ => {}
+      }
+    } else {
+      match op {
+        glClipPlane => {
+          for j: u32 in 0..4 { ga[1 + j] = f32_from_f64(cat(g32(arg(1) + (j << 3) + 4), g32(arg(1) + (j << 3)))); }
+          ga_n = 5;
+        }
+        glPolygonStipple => {
+          for j: u32 in 0..32 { ga[j] = stipple_row(arg(0), j); }
+          ga_n = 32;
+        }
+        glTexImage1D | glTexImage2D | glTexSubImage1D | glTexSubImage2D | glDrawPixels | glBitmap | glPixelMapfv | glPixelMapuiv | glPixelMapusv => {
+          for j: u32 in 0..6 { ga[lead + j] = gs[G_UNPACK + j]; }
+          ga_n = lead + 6;
+        }
+        _ => {}
+      }
+    }
+    if form[23] == 1 {
+      gl_now(op);
+    } else if gl_in_shape == 1 && gl_fits_shape(op) == 0 && gl_mode != COMPILE {
+      gl_fault(GL_OPERATION);
+    } else {
+      gl_do(op);
+    }
+    if doing != CALL { return; }
+    if gl_busy() == 1 { step = 9; } else { give(gl_gives); }
+  }
+  reg gl_gives: u32;           // what the call gives back
+  reg gl_in_shape: u1;         // between glBegin and glEnd
+  // What may be between glBegin and glEnd.
+  fn gl_fits_shape(op: u16) -> u1 {
+    match op {
+      glVertex4f | glColor4f | glIndexf | glNormal3f | glTexCoord4f | glEvalCoord1f | glEvalCoord2f | glEvalPoint1 | glEvalPoint2 | glMaterialfv | glEdgeFlag
+        | glCallList | glCallLists | glArrayElement | glEnd => { return 1; }
+      _ => { return 0; }
+    }
+  }
+
+  // ----- pieces of work ---------------------------------------------------------------------------------------------
+
+  // They are done one after another, each of which may begin those before it: shapes are drawn, pictures carried, corners made from
+  // arrays, curves and rectangles, and the commands of lists done.
+  fn gl_busy() -> u1 { return pg_kind != 0 || im_on != 0 || so_kind != 0 || ls_depth != 0 || cl_n != 0; }
+  proc gl_tick() {
+    if pg_kind == 0 && im_on != 0 { image_step(); return; }
+    // As many steps as lie before the next dots that are drawn, up to 16.
+    for i: u32 in 0..16 {
+      if pg_kind != 0 { shape_step(); }
+      else if so_kind != 0 { source_step(); }
+      else if ls_depth != 0 { list_step(); }
+      else { lists_step(); }
+      if ra_on == 1 || im_on != 0 || task != 0 || drawing_n != 0 || gl_busy() == 0 { return; }
+    }
+  }
+
+  // ----- lists ------------------------------------------------------------------------------------------------------
+
+  // A list is a chain of blocks of the heap: the first word of each is the block that was made before it, and the last word of the first is
+  // where the commands begin. A command is its number, with 65536 for each number that it has, and its numbers.
+  const LISTS: u32 = 16384;
+  mem ls_name: u32[LISTS];     // a list lies at the place of its name, or up to 15 after that
+  mem ls_from: u32[LISTS];     // its first command, or 1 when it has none
+  mem ls_chain: u32[LISTS];    // the block made last
+  reg ls_next: u32 = 1;        // the lowest name such that no list has it or a higher one
+  reg gl_mode: u32;            // COMPILE, COMPILE_AND_EXECUTE, or 0: no list is being made
+  const COMPILE: u32 = 0x1300;
+  reg mk_name: u32;            // the list that is being made
+  reg mk_from: u32;
+  reg mk_chain: u32;
+  reg mk_at: u32;              // where its next command goes
+  reg mk_left: u32;            // the bytes that are left there
+  const JUMP: u32 = 0x7000;    // the commands go on at the address after it
+  const FINISH: u32 = 0x7001;  // the list ends
+  const BASED: u32 = 0x7002;   // the list of glListBase plus the number after it is called
+  fn list_place(name: u32) -> u32 {            // or LISTS
+    if name == 0 { return LISTS; }
+    for i: u32 in 0..16 { let j: u32 = (name + i) & (LISTS - 1); if ls_name[j] == name { return j; } }
+    return LISTS;
+  }
+  proc drop_list(j: u32) {
+    var b: u32 = ls_chain[j];
+    ls_name[j] = 0;
+    ls_from[j] = 0;
+    ls_chain[j] = 0;
+    for i: u32 in 0..256 {
+      if b == 0 { return; }
+      let before: u32 = g32(b);
+      free_block_at(b);
+      b = before;
+    }
+  }
+  proc set_list(name: u32, from: u32, chain: u32) {
+    var j: u32 = list_place(name);
+    if j != LISTS { drop_list(j); }
+    if j == LISTS { for i: u32 in 0..16 { let l: u32 = (name + i) & (LISTS - 1); if j == LISTS && ls_name[l] == 0 { j = l; } } }
+    if j == LISTS { gl_fault(GL_MEMORY); return; }
+    ls_name[j] = name;
+    ls_from[j] = from;
+    ls_chain[j] = chain;
+    if name >= ls_next { ls_next = name + 1; }
+  }
+  // Room for n more bytes, and for a jump.
+  proc list_room(n: u32) {
+    if mk_left >= n + 8 { return; }
+    let size: u32 = mk_chain == 0 ? 496 : max(4080, n + 64);
+    take_block(size);
+    if got == 0 { gl_fault(GL_MEMORY); return; }
+    p32(got, mk_chain);
+    if mk_at != 0 { p32(mk_at, JUMP); p32(mk_at + 4, got + 4); } else { mk_from = got + 4; }
+    mk_chain = got;
+    mk_at = got + 4;
+    mk_left = size - 4;
+  }
+  proc list_put(op: u32) {
+    list_room((ga_n << 2) + 4);
+    if mk_left < (ga_n << 2) + 12 { return; }
+    p32(mk_at, op | (ga_n << 16));
+    for i: u32 in 0..40 { if i < ga_n { p32(mk_at + 4 + (i << 2), ga[i]); } }
+    mk_at = mk_at + 4 + (ga_n << 2);
+    mk_left = mk_left - 4 - (ga_n << 2);
+  }
+  // A picture that a list holds is copied, and the command has the address of the copy.
+  proc list_copy(op: u16) {
+    let j: u32 = op == glBitmap ? 6 : (op == glTexImage2D || op == glTexSubImage2D ? 8 : (op == glTexImage1D ? 7 : (op == glTexSubImage1D ? 6 : (op == glDrawPixels ? 4 : 2))));
+    let n: u32 = op == glBitmap ? image_bytes(ga[0], ga[1], 0x1900, 0x1A00, j + 1) : (op == glTexImage2D ? image_bytes(ga[3], ga[4], ga[6], ga[7], 9)
+      : (op == glTexSubImage2D ? image_bytes(ga[4], ga[5], ga[6], ga[7], 9) : (op == glTexImage1D ? image_bytes(ga[3], 1, ga[5], ga[6], 8)
+      : (op == glTexSubImage1D ? image_bytes(ga[3], 1, ga[4], ga[5], 7) : (op == glDrawPixels ? image_bytes(ga[0], ga[1], ga[2], ga[3], 5)
+      : ga[1] * (op == glPixelMapusv ? 2 : 4))))));
+    if ga[j] == 0 || n == 0 { return; }
+    take_block(n + 4);
+    if got == 0 { gl_fault(GL_MEMORY); return; }
+    p32(got, mk_chain == 0 ? 0 : g32(mk_chain));
+    if mk_chain == 0 { list_room(16); }
+    // The chain goes on through it: the newest block stays first, since commands are written there.
+    p32(got, g32(mk_chain));
+    p32(mk_chain, got);
+    carry(MOVE, got + 4, ga[j], n);
+    ga[j] = got + 4;
+  }
+  // A command that a list may hold: it is put in the list that is being made, or done, or both.
+  proc gl_do(op: u16) {
+    if gl_mode != 0 {
+      match op {
+        glTexImage1D | glTexImage2D | glTexSubImage1D | glTexSubImage2D | glDrawPixels | glBitmap | glPixelMapfv | glPixelMapuiv | glPixelMapusv => { list_copy(op); }
+        _ => {}
+      }
+      match op {
+        glDrawArrays | glDrawElements | glArrayElement | glCallLists => {}   // each corner, or list, is put there
+        _ => { list_put(zext(op, 32)); if gl_mode == COMPILE { return; } }
+      }
+    }
+    gl_run(op);
+  }
+
+  // The lists that are being done, the innermost last.
+  mem ls_stack: u32[64];
+  reg ls_depth: u32;
+  proc list_step() {
+    let p: u32 = ls_stack[ls_depth - 1];
+    let head: u32 = g32(p);
+    let n: u32 = head >> 16;
+    if head == JUMP { ls_stack[ls_depth - 1] = g32(p + 4); return; }
+    if head == FINISH { ls_depth = ls_depth - 1; return; }
+    ga_n = n;
+    for i: u32 in 0..40 { if i < n { ga[i] = g32(p + 4 + (i << 2)); } }
+    ls_stack[ls_depth - 1] = p + 4 + (n << 2);
+    if head[15:0] == BASED[15:0] { call_list(gs[G_LIST_BASE] + ga[0]); }
+    else if gl_in_shape == 1 && gl_fits_shape(head[15:0]) == 0 { gl_fault(GL_OPERATION); }
+    else { gl_run(head[15:0]); }
+  }
+  proc call_list(name: u32) {
+    let j: u32 = list_place(name);
+    if j == LISTS || ls_depth == 64 || ls_from[j] <= 1 { return; }
+    ls_stack[ls_depth] = ls_from[j];
+    ls_depth = ls_depth + 1;
+  }
+  // glCallLists: the names that are left, where they are, and their kind.
+  reg cl_n: u32;
+  reg cl_at: u32;
+  reg cl_kind: u32;
+  proc lists_step() {
+    let p: u32 = cl_at;
+    var v: u32 = 0;
+    var size: u32 = 4;
+    match cl_kind {
+      0x1400 => { v = sext(g8(p)[7:0], 32); size = 1; }
+      0x1401 => { v = g8(p); size = 1; }
+      0x1402 => { v = s16(p); size = 2; }
+      0x1403 => { v = g16(p); size = 2; }
+      0x1406 => { v = f32_int(g32(p)); }
+      0x1407 => { v = (g8(p) << 8) | g8(p + 1); size = 2; }
+      0x1408 => { v = (g8(p) << 16) | (g8(p + 1) << 8) | g8(p + 2); size = 3; }
+      0x1409 => { v = (g8(p) << 24) | (g8(p + 1) << 16) | (g8(p + 2) << 8) | g8(p + 3); }
+      _ => { v = g32(p); }
+    }
+    cl_at = p + size;
+    cl_n = cl_n - 1;
+    if gl_mode != 0 {
+      ga[0] = v;
+      ga_n = 1;
+      list_put(BASED);
+      if gl_mode == COMPILE { return; }
+    }
+    call_list(gs[G_LIST_BASE] + v);
+  }
+
+  // ----- what a context holds ---------------------------------------------------------------------------------------
+
+  fn g_row(name: u32) -> u32 {                 // the row of the table for what has this name, or G_ROWS
+    if name == 0 { return G_ROWS; }
+    for i: u32 in 0..G_ROWS { if name - zext(G_NAME[i], 32) < (G_KIND[i][2] == 1 ? zext(G_COUNT[i], 32) : 1) { return i; } }
+    return G_ROWS;
+  }
+  proc gl_begin_context() {
+    for i: u32 in 0..G_WORDS { gs[i] = G_FIRST[i]; }
+    gl_stale = 1;
+  }
+  proc gl_keep_context() {
+    if gl_context != 0 { for i: u32 in 0..G_WORDS { gs_kept[(gl_context - 1) * G_WORDS + i] = gs[i]; } }
+  }
+  proc set_words(at_n: u32, n: u32) {          // from ga
+    for i: u32 in 0..8 { if i < n { gs[at_n + i] = ga[i]; } }
+    gl_stale = 1;
+  }
+  // The same of numbers that are held between 0 and 1.
+  proc set_parts(at_n: u32, n: u32, from: u32) {
+    for i: u32 in 0..4 { if i < n { gs[at_n + i] = f32_part(ga[from + i]); } }
+    gl_stale = 1;
+  }
+  proc set_one_of(at_n: u32, v: u32, first: u32, last: u32) {
+    if v < first || v > last { gl_fault(GL_ENUM); return; }
+    gs[at_n] = v;
+    gl_stale = 1;
+  }
+  proc set_switch(name: u32, on: u32) {
+    let i: u32 = g_row(name);
+    if i == G_ROWS || G_KIND[i][1:0] != 1 { gl_fault(GL_ENUM); return; }
+    let at_n: u32 = zext(G_PLACE[i], 32) + name - zext(G_NAME[i], 32);
+    if G_GROUPS[at_n][G_ENABLE] == 0 { gl_fault(GL_ENUM); return; }
+    gs[at_n] = on;
+    gl_stale = 1;
+    if name == 0xB57 && on == 1 { colour_material(); }
+  }
+  const G_ENABLE: u32 = 13;    // the group of glPushAttrib that has all switches
+
+  // glPushAttrib and glPushClientAttrib keep all words, and what was asked for is put back.
+  const GROUPS_KEPT: u32 = 16;
+  mem kept_gs: u32[(GROUPS_KEPT + GROUPS_KEPT) * G_WORDS];
+  mem kept_for: u32[GROUPS_KEPT + GROUPS_KEPT];
+  reg kept_n: u32;
+  reg kept_clients: u32;
+  proc keep_words(place: u32, which: u32) {
+    kept_for[place] = which;
+    for i: u32 in 0..G_WORDS { kept_gs[place * G_WORDS + i] = gs[i]; }
+  }
+  fn client_group(i: u32) -> u32 {
+    return i >= G_UNPACK && i < G_PACK + 6 ? 1 : ((i >= G_ARRAY_ON && i < G_ARRAY_ON + 6) || (i >= G_ARRAYS && i < G_ARRAYS + 24) ? 2 : 0);
+  }
+  proc put_back(place: u32, clients: u1) {
+    let which: u32 = kept_for[place];
+    for i: u32 in 0..G_WORDS {
+      if ((clients == 1 ? client_group(i) : zext(G_GROUPS[i], 32)) & which) != 0 { gs[i] = kept_gs[place * G_WORDS + i]; }
+    }
+    gl_stale = 1;
+  }
+
+  // ----- commands ---------------------------------------------------------------------------------------------------
+
+  proc gl_run(op: u16) {
+    match op {
+      glVertex4f => { corner(); }
+      glColor4f => { for i: u32 in 0..4 { gs[G_COLOR + i] = ga[i]; } if gs[G_COLOR_MATERIAL] == 1 { colour_material(); } }
+      glNormal3f => { for i: u32 in 0..3 { gs[G_NORMAL + i] = ga[i]; } }
+      glTexCoord4f => { for i: u32 in 0..4 { gs[G_TEXCOORD + i] = ga[i]; } }
+      glIndexf => { gs[G_INDEX] = ga[0]; }
+      glEdgeFlag => { gs[G_EDGE] = zext(ga[0][7:0] != 0, 32); }
+      glBegin => { begin_shape(); }
+      glEnd => { end_shape(); }
+      glRectf | glDrawArrays | glDrawElements | glArrayElement | glEvalCoord1f | glEvalCoord2f | glEvalPoint1 | glEvalPoint2 | glEvalMesh1 | glEvalMesh2 => { begin_source(op); }
+      glRasterPos4f => { raster_place(); }
+      glMaterialfv | glLightfv | glLightModelfv | glColorMaterial => { light_command(op); }
+      glMatrixMode | glLoadIdentity | glLoadMatrixf | glMultMatrixf | glPushMatrix | glPopMatrix | glTranslatef | glScalef | glRotatef | glOrtho | glFrustum => { matrix_command(op); }
+      glBindTexture | glTexImage1D | glTexImage2D | glTexSubImage1D | glTexSubImage2D | glCopyTexImage1D | glCopyTexImage2D | glCopyTexSubImage1D
+        | glCopyTexSubImage2D | glTexParameterfv | glPrioritizeTextures | glDrawPixels | glCopyPixels | glBitmap => { picture_command(op); }
+      glPixelMapfv | glPixelMapuiv | glPixelMapusv | glMap1f | glMap1d | glMap2f | glMap2d | glMapGrid1f | glMapGrid2f | glMapGrid2d => { table_command(op); }
+      _ => { state_command(op); }
+    }
+  }
+  // Commands that change words of the context.
+  proc state_command(op: u16) {
+    let a: u32 = ga[0];
+    match op {
+      glEnable => { set_switch(a, 1); }
+      glDisable => { set_switch(a, 0); }
+      glAlphaFunc => { if a[31:3] != 0x40 { gl_fault(GL_ENUM); return; } gs[G_ALPHA_FUNC] = a; set_parts(G_ALPHA_REF, 1, 1); }
+      glBlendFunc => {
+        if blend_way(a, 1) == 0 || blend_way(ga[1], 0) == 0 { gl_fault(GL_ENUM); return; }
+        gs[G_BLEND_SRC] = a;
+        gs[G_BLEND_DST] = ga[1];
+        gl_stale = 1;
+      }
+      glCallList => { if a == 0 { gl_fault(GL_VALUE); return; } call_list(a); }
+      glCallLists => {
+        if ga[0][31] == 1 { gl_fault(GL_VALUE); return; }
+        if ga[1] < 0x1400 || ga[1] > 0x1409 { gl_fault(GL_ENUM); return; }
+        cl_n = a;
+        cl_kind = ga[1];
+        cl_at = ga[2];
+      }
+      glClear => { begin_clear(a); }
+      glClearAccum => { for i: u32 in 0..4 { gs[G_ACCUM_CLEAR + i] = a; } }
+      glClearColor => { set_parts(G_CLEAR, 4, 0); }
+      glClearDepth => { ga[0] = f32_from_f64(cat(ga[1], ga[0])); set_parts(G_DEPTH_CLEAR, 1, 0); }
+      glClearIndex => { gs[G_INDEX_CLEAR] = a; }
+      glClearStencil => { gs[G_STENCIL_CLEAR] = a & 0xFF; }
+      glClipPlane => { clip_plane(); }
+      glColorMask => { for i: u32 in 0..4 { gs[G_COLOR_MASK + i] = zext(ga[i][7:0] != 0, 32); } gl_stale = 1; }
+      glCullFace => { if a != 0x408 && a != 0x404 && a != 0x405 { gl_fault(GL_ENUM); return; } gs[G_CULL_FACE] = a; }
+      glDepthFunc => { set_one_of(G_DEPTH_FUNC, a, 0x200, 0x207); }
+      glDepthMask => { gs[G_DEPTH_MASK] = zext(a[7:0] != 0, 32); gl_stale = 1; }
+      glDepthRange => {
+        ga[0] = f32_from_f64(cat(ga[1], ga[0]));
+        ga[1] = f32_from_f64(cat(ga[3], ga[2]));
+        set_parts(G_DEPTH_RANGE, 2, 0);
+      }
+      glDrawBuffer => { if a > 0x40C || (a < 0x400 && a != 0) { gl_fault(GL_ENUM); return; } gs[G_DRAW_BUFFER] = a; gl_stale = 1; }
+      glReadBuffer => { set_one_of(G_READ_BUFFER, a, 0x400, 0x40C); }
+      glFogfv => {
+        match a {
+          0xB61 => { gs[G_FOG_INDEX] = ga[1]; }
+          0xB62 => { if ga[1][31] == 1 { gl_fault(GL_VALUE); return; } gs[G_FOG_DENSITY] = ga[1]; }
+          0xB63 => { gs[G_FOG_START] = ga[1]; }
+          0xB64 => { gs[G_FOG_END] = ga[1]; }
+          0xB65 => { let v: u32 = f32_int(ga[1]); if v != 0x2601 && v != 0x800 && v != 0x801 { gl_fault(GL_ENUM); return; } gs[G_FOG_MODE] = v; }
+          0xB66 => { set_parts(G_FOG_COLOR, 4, 1); }
+          _ => { gl_fault(GL_ENUM); }
+        }
+        gl_stale = 1;
+      }
+      glFrontFace => { set_one_of(G_FRONT_FACE, a, 0x900, 0x901); }
+      glHint => {
+        if a < 0xC50 || a > 0xC54 || ga[1] < 0x1100 || ga[1] > 0x1102 { gl_fault(GL_ENUM); return; }
+        gs[G_HINTS + a - 0xC50] = ga[1];
+        gl_stale = 1;
+      }
+      glIndexMask => { gs[G_INDEX_MASK] = a; }
+      glLineStipple => { gs[G_LINE_REPEAT] = a[31] == 1 || a == 0 ? 1 : min(a, 256); gs[G_LINE_PATTERN] = ga[1] & 0xFFFF; }
+      glLineWidth => { if f32_lt(0, a) == 0 { gl_fault(GL_VALUE); return; } gs[G_LINE_WIDTH] = a; }
+      glPointSize => { if f32_lt(0, a) == 0 { gl_fault(GL_VALUE); return; } gs[G_POINT_SIZE] = a; }
+      glListBase => { gs[G_LIST_BASE] = a; }
+      glLogicOp => { set_one_of(G_LOGIC_OP_MODE, a, 0x1500, 0x150F); }
+      glPixelTransferf => {
+        if a < 0xD10 || a > 0xD1F { gl_fault(GL_ENUM); return; }
+        gs[G_MAP_COLOR + a - 0xD10] = a == 0xD10 || a == 0xD11 ? zext(ga[1][30:0] != 0, 32) : (a == 0xD12 || a == 0xD13 ? f32_int(ga[1]) : ga[1]);
+      }
+      glPixelZoom => { gs[G_ZOOM_X] = a; gs[G_ZOOM_Y] = ga[1]; }
+      glPolygonMode => {
+        if (a != 0x404 && a != 0x405 && a != 0x408) || ga[1] < 0x1B00 || ga[1] > 0x1B02 { gl_fault(GL_ENUM); return; }
+        if a != 0x405 { gs[G_POLYGON_MODE] = ga[1]; }
+        if a != 0x404 { gs[G_POLYGON_MODE + 1] = ga[1]; }
+      }
+      glPolygonOffset => { gs[G_OFFSET_FACTOR] = a; gs[G_OFFSET_UNITS] = ga[1]; gl_stale = 1; }
+      glPolygonStipple => { for i: u32 in 0..32 { gs[G_POLY_PATTERN + i] = ga[i]; } }
+      glPushAttrib => {
+        if kept_n == GROUPS_KEPT { gl_fault(GL_OVERFLOW); return; }
+        keep_texture();
+        keep_words(kept_n, a);
+        kept_n = kept_n + 1;
+      }
+      glPopAttrib => {
+        if kept_n == 0 { gl_fault(GL_UNDERFLOW); return; }
+        kept_n = kept_n - 1;
+        put_back(kept_n, 0);
+        if kept_for[kept_n][18] == 1 { put_back_texture(); }
+      }
+      glScissor => { if ga[2][31] == 1 || ga[3][31] == 1 { gl_fault(GL_VALUE); return; } set_words(G_SCISSOR, 4); }
+      glViewport => {
+        if ga[2][31] == 1 || ga[3][31] == 1 { gl_fault(GL_VALUE); return; }
+        set_words(G_VIEWPORT, 4);
+        gs[G_VIEWPORT + 2] = min(ga[2], LARGEST);
+        gs[G_VIEWPORT + 3] = min(ga[3], LARGEST);
+      }
+      glShadeModel => { set_one_of(G_SHADE, a, 0x1D00, 0x1D01); }
+      glStencilFunc => {
+        if a[31:3] != 0x40 { gl_fault(GL_ENUM); return; }
+        gs[G_STENCIL_FUNC] = a;
+        gs[G_STENCIL_REF] = ga[1][31] == 1 ? 0 : min(ga[1], 255);
+        gs[G_STENCIL_VALUE_MASK] = ga[2];
+        gl_stale = 1;
+      }
+      glStencilMask => { gs[G_STENCIL_MASK] = a; gl_stale = 1; }
+      glStencilOp => {
+        if stencil_way(a) == 0 || stencil_way(ga[1]) == 0 || stencil_way(ga[2]) == 0 { gl_fault(GL_ENUM); return; }
+        gs[G_STENCIL_FAIL] = a;
+        gs[G_STENCIL_ZFAIL] = ga[1];
+        gs[G_STENCIL_ZPASS] = ga[2];
+        gl_stale = 1;
+      }
+      glTexEnvfv => {
+        if a != 0x2300 || (ga[1] != 0x2200 && ga[1] != 0x2201) { gl_fault(GL_ENUM); return; }
+        if ga[1] == 0x2201 { set_parts(G_ENV_COLOR, 4, 2); return; }
+        let v: u32 = f32_int(ga[2]);
+        if v != 0x2100 && v != 0x2101 && v != 0xBE2 && v != 0x1E01 { gl_fault(GL_ENUM); return; }
+        gs[G_ENV_MODE] = v;
+        gl_stale = 1;
+      }
+      glTexGenfv => { texture_way(); }
+      glInitNames | glLoadName | glPushName | glPopName | glPassThrough => { name_command(op); }
+      _ => {}                  // glAccum, which has no buffer here
+    }
+  }
+  const LARGEST: u32 = 16384;  // of a viewport's sides
+  // The numbers that raster.ugm has for ways to blend and for what is done to a stencil, or 0.
+  fn blend_way(v: u32, first: u1) -> u32 {
+    if v <= 1 { return v + 1; }
+    if v < 0x300 || v > 0x308 { return 0; }
+    if first == 1 && (v == 0x300 || v == 0x301) { return 0; }
+    if first == 0 && v >= 0x306 { return 0; }
+    return v - 0x300 + 3;
+  }
+  fn stencil_way(v: u32) -> u32 {
+    match v {
+      0x1E00 => { return 1; }
+      0 => { return 2; }
+      0x1E01 => { return 3; }
+      0x1E02 => { return 4; }
+      0x1E03 => { return 5; }
+      0x150A => { return 6; }
+      _ => { return 0; }
+    }
+  }
+
+  // ----- what no list holds -----------------------------------------------------------------------------------------
+
+  proc gl_now(op: u16) {
+    let a: u32 = ga[0];
+    match op {
+      glGetError => {
+        if gl_in_shape == 1 { gl_fault(GL_OPERATION); gl_gives = GL_OPERATION; return; }
+        gl_gives = gl_error;
+        gl_error = 0;
+      }
+      glArrayElement => {}
+      _ => {
+        if gl_in_shape == 1 && gl_mode != COMPILE {
+          match op {
+            glColorPointer | glDisableClientState | glEdgeFlagPointer | glEnableClientState | glIndexPointer | glInterleavedArrays | glNormalPointer | glTexCoordPointer
+              | glVertexPointer | glPixelStorei | glPushClientAttrib | glPopClientAttrib => {}
+            _ => { gl_fault(GL_OPERATION); return; }
+          }
+        }
+        match op {
+          glIsEnabled => {
+            let i: u32 = g_row(a);
+            if i == G_ROWS || G_KIND[i][1:0] != 1 || a == 0xB43 || a == 0xB08 || a == 0xB51 || a == 0xB52 { gl_fault(GL_ENUM); return; }
+            gl_gives = gs[zext(G_PLACE[i], 32) + a - zext(G_NAME[i], 32)];
+          }
+          glFlush | glFinish => { gl_show(); }
+          glGenLists => {
+            if a[31] == 1 { gl_fault(GL_VALUE); return; }
+            if a == 0 || a > LISTS { return; }
+            gl_gives = ls_next;
+            for i: u32 in 0..LISTS { if i >= a { return; } set_list(gl_gives + i, 1, 0); }
+          }
+          glDeleteLists => {
+            if ga[1][31] == 1 { gl_fault(GL_VALUE); return; }
+            for i: u32 in 0..LISTS { if ls_name[i] != 0 && ls_name[i] - a < ga[1] { drop_list(i); } }
+            ls_next = 1;
+            for i: u32 in 0..LISTS { if ls_name[i] >= ls_next { ls_next = ls_name[i] + 1; } }
+          }
+          glIsList => { gl_gives = zext(list_place(a) != LISTS, 32); }
+          glNewList => {
+            if a == 0 { gl_fault(GL_VALUE); return; }
+            if ga[1] != COMPILE && ga[1] != COMPILE + 1 { gl_fault(GL_ENUM); return; }
+            if gl_mode != 0 { gl_fault(GL_OPERATION); return; }
+            gl_mode = ga[1];
+            mk_name = a;
+            mk_from = 1;
+            mk_chain = 0;
+            mk_at = 0;
+            mk_left = 0;
+            gs[G_LIST_MODE] = gl_mode;
+            gs[G_LIST_INDEX] = a;
+          }
+          glEndList => {
+            if gl_mode == 0 { gl_fault(GL_OPERATION); return; }
+            if mk_at != 0 { p32(mk_at, FINISH); }
+            gl_mode = 0;
+            gs[G_LIST_MODE] = 0;
+            gs[G_LIST_INDEX] = 0;
+            set_list(mk_name, mk_from, mk_chain);
+          }
+          glEnableClientState | glDisableClientState => { if a < 0x8074 || a > 0x8079 { gl_fault(GL_ENUM); return; } gs[G_ARRAY_ON + a - 0x8074] = op == glEnableClientState ? 1 : 0; }
+          glVertexPointer => { set_array(0, ga[0], ga[1], ga[2], ga[3]); }
+          glNormalPointer => { set_array(1, 3, ga[0], ga[1], ga[2]); }
+          glColorPointer => { set_array(2, ga[0], ga[1], ga[2], ga[3]); }
+          glIndexPointer => { set_array(3, 1, ga[0], ga[1], ga[2]); }
+          glTexCoordPointer => { set_array(4, ga[0], ga[1], ga[2], ga[3]); }
+          glEdgeFlagPointer => { set_array(5, 1, 0x1401, ga[0], ga[1]); }
+          glInterleavedArrays => { interleaved(); }
+          glPixelStorei => {
+            let v: u32 = f32_int(ga[1]);
+            if (a < 0xCF0 || a > 0xCF5) && (a < 0xD00 || a > 0xD05) { gl_fault(GL_ENUM); return; }
+            let which: u32 = a & 7;
+            if v[31] == 1 || (which == 5 && v != 1 && v != 2 && v != 4 && v != 8) { gl_fault(GL_VALUE); return; }
+            gs[(a < 0xD00 ? G_UNPACK : G_PACK) + which] = which < 2 ? zext(v != 0, 32) : v;
+          }
+          glPushClientAttrib => {
+            if kept_clients == GROUPS_KEPT { gl_fault(GL_OVERFLOW); return; }
+            keep_words(GROUPS_KEPT + kept_clients, a);
+            kept_clients = kept_clients + 1;
+          }
+          glPopClientAttrib => {
+            if kept_clients == 0 { gl_fault(GL_UNDERFLOW); return; }
+            kept_clients = kept_clients - 1;
+            put_back(GROUPS_KEPT + kept_clients, 1);
+          }
+          glGenTextures | glDeleteTextures | glIsTexture | glAreTexturesResident | glGetTexImage | glReadPixels => { picture_command(op); }
+          glSelectBuffer | glFeedbackBuffer | glRenderMode => { name_command(op); }
+          glGetString => { if a < 0x1F00 || a > 0x1F03 { gl_fault(GL_ENUM); return; } ready_texts(); gl_gives = gl_texts + text_place(a - 0x1F00); }
+          _ => { gl_get(op); }
+        }
+      }
+    }
+  }
+
+  // ----- what a program asks to be told ------------------------------------------------------------------------------
+
+  reg told_at: u32;            // where the next number goes
+  reg told_as: u32;            // 0 truth, 1 real, 2 double, 3 whole
+  // Tells a number that is of a kind of G_KIND.
+  proc tell(kind: u2, v: u32) {
+    let whole_n: u1 = kind[1] == 0;
+    match told_as {
+      0 => { p8(told_at, zext((whole_n == 1 ? v : v & 0x7FFFFFFF) != 0, 32)); told_at = told_at + 1; }
+      1 => { p32(told_at, whole_n == 1 ? f32_from_i32(v) : v); told_at = told_at + 4; }
+      2 => {
+        let d: u64 = whole_n == 1 ? f64_from_i32(v) : f64_from_f32(v);
+        p32(told_at, d[31:0]);
+        p32(told_at + 4, d[63:32]);
+        told_at = told_at + 8;
+      }
+      _ => { p32(told_at, whole_n == 1 ? v : (kind == 3 ? f32_wide(v) : f32_near(v))); told_at = told_at + 4; }
+    }
+  }
+  proc tell_words(kind: u2, at_n: u32, n: u32) { for i: u32 in 0..16 { if i < n { tell(kind, gs[at_n + i]); } } }
+  proc tell_two(a: u32, b: u32) { tell(0, a); tell(0, b); }
+  proc gl_get(op: u16) {
+    let a: u32 = ga[0];
+    match op {
+      glGetBooleanv => { told_as = 0; told_at = ga[1]; get_word(a); }
+      glGetFloatv => { told_as = 1; told_at = ga[1]; get_word(a); }
+      glGetDoublev => { told_as = 2; told_at = ga[1]; get_word(a); }
+      glGetIntegerv => { told_as = 3; told_at = ga[1]; get_word(a); }
+      glGetPointerv => {
+        let i: u32 = a - 0x808E;
+        if a == 0xDF0 || a == 0xDF3 { p32(ga[1], a == 0xDF0 ? fb_at : sl_at); return; }
+        if i > 5 { gl_fault(GL_ENUM); return; }
+        p32(ga[1], gs[G_ARRAYS + (i << 2) + 3]);
+      }
+      glGetPolygonStipple => { for i: u32 in 0..32 { let v: u32 = gs[G_POLY_PATTERN + i]; p32(a + (i << 2), cat(v[7:0], v[15:8], v[23:16], v[31:24])); } }
+      glGetClipPlane => {
+        if a < 0x3000 || a > 0x3005 { gl_fault(GL_ENUM); return; }
+        told_as = 2;
+        told_at = ga[1];
+        tell_words(2, G_CLIP + ((a - 0x3000) << 2), 4);
+      }
+      glGetLightfv | glGetLightiv => {
+        if a < 0x4000 || a > 0x4007 || ga[1] < 0x1200 || ga[1] > 0x1209 { gl_fault(GL_ENUM); return; }
+        told_as = op == glGetLightfv ? 1 : 3;
+        told_at = ga[2];
+        tell_words(ga[1] < 0x1203 ? 3 : 2, G_LIGHTS + (a - 0x4000) * 24 + light_place(ga[1]), gl_names_n(glLightfv, ga[1]));
+      }
+      glGetMaterialfv | glGetMaterialiv => {
+        let m: u32 = material_place(ga[1]);
+        if (a != 0x404 && a != 0x405) || m == 20 { gl_fault(GL_ENUM); return; }
+        told_as = op == glGetMaterialfv ? 1 : 3;
+        told_at = ga[2];
+        tell_words(m < 16 ? 3 : 2, G_MATERIAL + (a == 0x405 ? 20 : 0) + m, gl_names_n(glMaterialfv, ga[1]));
+      }
+      glGetTexEnvfv | glGetTexEnviv => {
+        if a != 0x2300 || (ga[1] != 0x2200 && ga[1] != 0x2201) { gl_fault(GL_ENUM); return; }
+        told_as = op == glGetTexEnvfv ? 1 : 3;
+        told_at = ga[2];
+        if ga[1] == 0x2200 { tell(0, gs[G_ENV_MODE]); } else { tell_words(3, G_ENV_COLOR, 4); }
+      }
+      glGetTexGenfv | glGetTexGeniv | glGetTexGendv => {
+        let i: u32 = a - 0x2000;
+        if i > 3 || ga[1] < 0x2500 || ga[1] > 0x2502 { gl_fault(GL_ENUM); return; }
+        told_as = op == glGetTexGenfv ? 1 : (op == glGetTexGeniv ? 3 : 2);
+        told_at = ga[2];
+        if ga[1] == 0x2500 { tell(0, gs[G_GEN_MODE + i]); } else { tell_words(2, (ga[1] == 0x2501 ? G_GEN_OBJECT : G_GEN_EYE) + (i << 2), 4); }
+      }
+      glGetTexParameterfv | glGetTexParameteriv | glGetTexLevelParameterfv | glGetTexLevelParameteriv => {
+        let level: u1 = op == glGetTexLevelParameterfv || op == glGetTexLevelParameteriv;
+        told_as = op == glGetTexParameterfv || op == glGetTexLevelParameterfv ? 1 : 3;
+        told_at = level == 1 ? ga[3] : ga[2];
+        if level == 1 { tell_level(); } else { tell_texture(); }
+      }
+      glGetPixelMapfv | glGetPixelMapuiv | glGetPixelMapusv | glGetMapfv | glGetMapdv | glGetMapiv => { table_command(op); }
+      _ => { no_call(); }
+    }
+  }
+  proc get_word(name: u32) {
+    let i: u32 = g_row(name);
+    if i != G_ROWS {
+      if name == 0x4000 || (name > 0x4000 && name < 0x4008) || G_KIND[i][2] == 1 { tell(G_KIND[i][1:0], gs[zext(G_PLACE[i], 32) + name - zext(G_NAME[i], 32)]); }
+      else { tell_words(G_KIND[i][1:0], zext(G_PLACE[i], 32), zext(G_COUNT[i], 32)); }
+      return;
+    }
+    if name >= 0x807A && name <= 0x808D {
+      // The size, the kind of numbers and the distance of the arrays.
+      match name {
+        0x807A => { tell(0, gs[G_ARRAYS]); }
+        0x807B => { tell(0, gs[G_ARRAYS + 1]); }
+        0x807C => { tell(0, gs[G_ARRAYS + 2]); }
+        0x807E => { tell(0, gs[G_ARRAYS + 5]); }
+        0x807F => { tell(0, gs[G_ARRAYS + 6]); }
+        0x8081 => { tell(0, gs[G_ARRAYS + 8]); }
+        0x8082 => { tell(0, gs[G_ARRAYS + 9]); }
+        0x8083 => { tell(0, gs[G_ARRAYS + 10]); }
+        0x8085 => { tell(0, gs[G_ARRAYS + 13]); }
+        0x8086 => { tell(0, gs[G_ARRAYS + 14]); }
+        0x8088 => { tell(0, gs[G_ARRAYS + 16]); }
+        0x8089 => { tell(0, gs[G_ARRAYS + 17]); }
+        0x808A => { tell(0, gs[G_ARRAYS + 18]); }
+        0x808C => { tell(0, gs[G_ARRAYS + 22]); }
+        _ => { gl_fault(GL_ENUM); }
+      }
+      return;
+    }
+    match name {
+      0xBA3 => { tell(0, mx_depth[0] + 1); }
+      0xBA4 => { tell(0, mx_depth[1] + 1); }
+      0xBA5 => { tell(0, mx_depth[2] + 1); }
+      0xBA6 | 0xBA7 | 0xBA8 => { let at_n: u32 = mx_at(name - 0xBA6); for j: u32 in 0..16 { tell(2, mxs[at_n + j]); } }
+      0xBB0 => { tell(0, kept_n); }
+      0xBB1 => { tell(0, kept_clients); }
+      0xD70 => { tell(0, sl_depth); }
+      0xB31 => { tell(0, 64); }
+      0xB12 => { tell(2, ONE_32); tell(2, 0x41200000); }
+      0xB13 => { tell(2, 0x3E000000); }
+      0xB22 => { tell(2, ONE_32); tell(2, 0x41200000); }
+      0xB23 => { tell(2, 0x3E000000); }
+      0xC30 => { tell(1, 0); }
+      0xC31 => { tell(1, 1); }
+      0xC32 => { tell(1, gl_double); }
+      0xC33 => { tell(1, 0); }
+      0xC00 => { tell(0, 0); }
+      0xD30 => { tell(0, 10); }
+      0xD31 => { tell(0, 8); }
+      0xD32 => { tell(0, 6); }
+      0xD33 => { tell(0, TEXTURE_SIDE); }
+      0xD34 => { tell(0, 65536); }
+      0xD35 => { tell(0, GROUPS_KEPT); }
+      0xD3B => { tell(0, GROUPS_KEPT); }
+      0xD36 => { tell(0, MX_MOST[0]); }
+      0xD38 => { tell(0, MX_MOST[1]); }
+      0xD39 => { tell(0, MX_MOST[2]); }
+      0xD37 => { tell(0, GL_NAMES); }
+      0xD3A => { tell_two(LARGEST, LARGEST); }
+      0xD50 => { tell(0, 3); }
+      0xD51 => { tell(0, 0); }
+      0xD52 | 0xD53 | 0xD54 => { tell(0, 8); }
+      0xD55 => { tell(0, gl_alphas); }
+      0xD56 => { tell(0, gl_depths); }
+      0xD57 => { tell(0, gl_stencils); }
+      0xD58 | 0xD59 | 0xD5A => { tell(0, 16); }
+      0xD5B => { tell(0, gl_alphas == 0 ? 0 : 16); }
+      0xCB0 | 0xCB1 | 0xCB2 | 0xCB3 | 0xCB4 | 0xCB5 | 0xCB6 | 0xCB7 | 0xCB8 | 0xCB9 => { tell(0, map_n[name - 0xCB0]); }
+      0xDF1 => { tell(0, fb_most); }
+      0xDF2 => { tell(0, fb_kind); }
+      0xDF4 => { tell(0, sl_most); }
+      _ => { gl_fault(GL_ENUM); }
+    }
+  }
+}

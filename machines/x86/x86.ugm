@@ -4,7 +4,9 @@
 //
 //   GEN         the generation whose instruction set and behaviour the processor has: 0, that of the 8086 and the
 //               8088; 3, that of the 80386; 4, that of the 80486, which is generation 3's with what the 80486 adds
-//               (below, "generation 4"). Generations 1 (80186) and 2 (80286) are not described.
+//               (below, "generation 4"); 6, what a program at privilege level 3 meets of the Pentium Pro: generation
+//               4's instructions and those of the Pentium Pro that compilers write (below, "generation 6").
+//               Generations 1 (80186), 2 (80286) and 5 (the Pentium) are not described.
 //   ADDR        the bits of the address that the processor drives on `addr`.
 //   QUEUE_BITS  the processor's instruction queue holds 2^QUEUE_BITS bytes.
 //   FPU         the numeric coprocessor coupled to the processor: 0 none; 3 the 80387, with generation 3 (below, "the
@@ -15,7 +17,7 @@
 //               80386SX and 80386EX); 2, 32 bits (the 80386DX and the 80486). Generation 0 with BUS 1 (the 8086,
 //               whose queue of 6 bytes QUEUE_BITS cannot give) is not described.
 //   TICK        what one tick is: 0, one clock (everything below but "One tick is one instruction"); 1, one
-//               instruction, generation 4 only ("One tick is one instruction", at the end).
+//               instruction, generations 4 and 6 only ("One tick is one instruction", at the end).
 //   CLOCKS      with TICK 1: 0, a tick runs one instruction; n from 1, a tick runs the instructions that n clocks hold.
 //   RAM_BITS, ROM_BITS  with TICK 1, the memories that the container gives: `ram` of 2^RAM_BITS bytes and `rom` of
 //               2^ROM_BITS bytes.
@@ -136,6 +138,27 @@
 // takes chapter 26's clocks (test/i486-cache.test.ts). Not described for generation 4: the alignment check (AM and AC
 // are held and change nothing), the test registers TR3 to TR5 (and so the cache's test interface), CPUID (which the
 // first 80486s lack), and the penalty of its Appendix E for a base register written by the instruction before.
+//
+// Generation 6 (the Pentium Pro Family Developer's Manual, volume 2, 1996) adds to generation 4: CMOVcc (0Fh 40h-4Fh),
+// FCMOVcc (DAh and DBh C0h-DFh), FCOMI, FUCOMI, FCOMIP and FUCOMIP (DBh and DFh E8h-F7h), and the instruction of several
+// bytes that does nothing (0Fh 1Fh), which its first manuals leave out. Their clocks are generation 4's of a move and
+// of a comparison. Not described: CPUID, whose lack EFLAGS' ID (bit 21, which stays 0) tells a program; RDTSC,
+// CMPXCHG8B and the instructions of MMX, which the Pentium has; RDPMC; and what of the Pentium Pro only an operating
+// system sees.
+
+// The zeros above the highest 1 of x: 64 for 0.
+fn zeros_before64(x: u64) -> u7 same_as i64.clz {
+  if x == 0 { return 64; }
+  var n: u7 = 0;
+  var v: u64 = x;
+  if v[63:32] == 0 { n = n + 32; v = v << 32; }
+  if v[63:48] == 0 { n = n + 16; v = v << 16; }
+  if v[63:56] == 0 { n = n + 8; v = v << 8; }
+  if v[63:60] == 0 { n = n + 4; v = v << 4; }
+  if v[63:62] == 0 { n = n + 2; v = v << 2; }
+  if v[63] == 0 { n = n + 1; }
+  return n;
+}
 
 component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: u2 = 0, TICK: u1 = 0, CLOCKS: u8 = 0, RAM_BITS: u5 = 1, ROM_BITS: u5 = 1) {
   in din: u(8 << BUS); // what memory, a port or the interrupting device drives on the data bus, taken as a cycle ends
@@ -1720,6 +1743,24 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       fault(s == zext(SS, 3) ? 12 : 13);
       return;
     }
+    if TICK == 1 && (k == MEMR || k == MEMW) {
+      let at: u28 = direct_at(s, off, zext(n, 5), k == MEMW);
+      if at[27:26] != 0 {
+        rbuf = 0;
+        if k == MEMR {
+          rbuf = direct_wide(at, zext(n, 5))[W - 1:0];
+        } else {
+          let split: u1 = 4 - zext(linear(s, off)[1:0], 3) < n;
+          let piped: u1 = acc_k != CODE && !(acc_k == MEMR && linear(s, off) == acc_at);
+          cost(zext(split == 0 ? 0 : (piped == 1 ? SPLIT_CLOCKS - 1 : SPLIT_CLOCKS), 24));
+          direct_put(at, zext(n, 5), zext(v, 80));
+        }
+        acc_k = k;
+        acc_at = linear(s, off);
+        st = next;
+        return;
+      }
+    }
     rq_w = k == MEMW || k == PROBE;
     rq = 1;
     rq_k = k;
@@ -1884,9 +1925,11 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   // The end of an instruction.
   proc finish() {
     if GEN >= 3 {
-      eu_wait = ebud > eclk + 1 ? ebud - eclk - 1 : 0;
-      let over: u24 = eclk + 1 > ebud ? eclk + 1 - ebud : 0;
-      eu_lead = rq_k == MEMR && over != 0 ? (over > zext(REQ_CLOCKS, 24) ? REQ_CLOCKS : over[3:0]) : 0;
+      if TICK == 0 {
+        eu_wait = ebud > eclk + 1 ? ebud - eclk - 1 : 0;
+        let over: u24 = eclk + 1 > ebud ? eclk + 1 - ebud : 0;
+        eu_lead = rq_k == MEMR && over != 0 ? (over > zext(REQ_CLOCKS, 24) ? REQ_CLOCKS : over[3:0]) : 0;
+      }
       eclk = 0;
       ebud = 0;
       acc_k = CODE;
@@ -2925,23 +2968,11 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     return c == FC_QNAN || c == FC_SNAN;
   }
 
-  fn clz64(x: u64) -> u7 {
-    var n: u7 = 0;
-    var v: u64 = x;
-    if v[63:32] == 0 { n = n + 32; v = v << 32; }
-    if v[63:48] == 0 { n = n + 16; v = v << 16; }
-    if v[63:56] == 0 { n = n + 8; v = v << 8; }
-    if v[63:60] == 0 { n = n + 4; v = v << 4; }
-    if v[63:62] == 0 { n = n + 2; v = v << 2; }
-    if v[63] == 0 { n = n + 1; }
-    return n;
-  }
-
-  fn clz128(x: u128) -> u8 {
+  fn zeros_before128(x: u128) -> u8 {
     if x[127:64] == 0 {
-      return 64 + zext(clz64(x[63:0]), 8);
+      return 64 + zext(zeros_before64(x[63:0]), 8);
     }
-    return zext(clz64(x[127:64]), 8);
+    return zext(zeros_before64(x[127:64]), 8);
   }
 
   // x shifted right by d bits, with a 1 in bit 0 when any bit shifted out was 1.
@@ -2957,7 +2988,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   // denormal), significand with bit 63 set).
   fn funpack(x: u80) -> u97 {
     let e: u15 = x[78:64];
-    let n: u7 = clz64(x[63:0]);
+    let n: u7 = zeros_before64(x[63:0]);
     let e1: u32 = e == 0 ? 1 : zext(e, 32);
     return cat(x[79], e1 - zext(n, 32), x[63:0] << n);
   }
@@ -2986,6 +3017,16 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   // 24576 when `toreg` (the result is for a register). Returns cat(C1, PE, UE, OE, s, the biased exponent (of 32 bits: emin with bit 63 of the
   // significand 0 for a denormal or a zero; 7FFFh for an infinity), the significand of 64 bits).
   fn fround(s: u1, e: u32, m: u128, pc: u2, rc: u2, emin: u32, emax: u32, um: u2, toreg: u1) -> u101 {
+    if sge(e, emin) && slt(e, emax) {
+      // Neither tiny nor huge: only the bits beyond the last one kept count.
+      let k: u6 = pc == 0 ? 40 : (pc == 2 ? 11 : 0);
+      let one: u64 = 64'd1 << k;
+      let kept: u64 = m[127:64] & ~(one - 1);
+      let past: u64 = k == 0 ? m[63:0] : (m[127:64] << (7'd64 - zext(k, 7))) | (m[63:0] >> k) | ((m[63:0] << (7'd64 - zext(k, 7))) != 0 ? 1 : 0);
+      let raises: u1 = past != 0 && (rc == 0 ? past > SIG_ONE || (past == SIG_ONE && (kept & one) != 0) : (rc == 1 ? s == 1 : rc == 2 && s == 0));
+      let sig: u64 = raises == 1 ? kept + one : kept;
+      return cat(raises, past != 0, 2'b0, s, sig == 0 ? e + 1 : e, sig == 0 ? SIG_ONE : sig);
+    }
     let sh: u7 = pc == 0 ? 104 : (pc == 2 ? 75 : 64);
     let lsb: u128 = ONE128 << sh;
     let low: u128 = lsb - 1;
@@ -3085,7 +3126,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
 
   // The value of sign s and magnitude mag x 2^scale (mag not 0).
   fn fscaled(s: u1, mag: u64, scale: u32) -> u80 {
-    let n: u7 = clz64(mag);
+    let n: u7 = zeros_before64(mag);
     let e: u32 = FBIAS + 63 - zext(n, 32) + scale;
     return cat(s, e[14:0], mag << n);
   }
@@ -3162,7 +3203,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       if m == 0 {
         return fres(de, fzero(fcw[11:10] == 1));
       }
-      let n: u8 = clz128(m);
+      let n: u8 = zeros_before128(m);
       return fround_reg(sh, eh + 1 - zext(n, 32), m << n, fpc(), de);
     }
     let s: u1 = sa ^ sb;
@@ -3177,7 +3218,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
         return fres(de, fzero(s));
       }
       let p: u128 = zext(ua[63:0], 128) * zext(ub[63:0], 128);
-      let n: u8 = clz128(p);
+      let n: u8 = zeros_before128(p);
       return fround_reg(s, xea + xeb - FBIAS + 1 - zext(n, 32), p << n, fpc(), de);
     }
     if (ca == FC_INF && cb == FC_INF) || (ca == FC_ZERO && cb == FC_ZERO) {
@@ -3195,19 +3236,17 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     if ca == FC_ZERO {
       return fres(de, fzero(s));
     }
-    let y: u128 = zext(ub[63:0], 128);
-    let x: u128 = zext(ua[63:0], 128) << 64;
-    let quo: u128 = x / y;
-    let res: u128 = x - quo * y;
-    let x2: u128 = res << 64;
-    let q2: u128 = x2 / y;
-    let r2: u128 = x2 - q2 * y;
-    if quo[64] == 1 {
-      let m: u128 = (quo << 63) | (q2 >> 1) | (q2[0] == 1 || r2 != 0 ? 1 : 0);
-      return fround_reg(s, xea - xeb + FBIAS, m, fpc(), de);
+    // The quotient's 64 bits after the point, and what is left of twice as much: how it compares with half of the last.
+    let y: u64 = ub[63:0];
+    let whole: u1 = ua[63:0] >= y;
+    let x: u64 = whole == 1 ? ua[63:0] - y : ua[63:0];
+    let quo: u64 = ((zext(x, 128) << 64) / zext(y, 128))[63:0];
+    let res: u64 = 0 - quo * y;
+    if whole == 1 {
+      return fround_reg(s, xea - xeb + FBIAS, cat(1'b1, quo, 62'b0, res != 0), fpc(), de);
     }
-    let m: u128 = (quo << 64) | q2 | (r2 != 0 ? 1 : 0);
-    return fround_reg(s, xea - xeb + FBIAS - 1, m, fpc(), de);
+    let half: u64 = y - res;
+    return fround_reg(s, xea - xeb + FBIAS - 1, cat(quo, res >= half, 62'b0, res != 0 && res != half), fpc(), de);
   }
 
   // The square root.
@@ -3225,28 +3264,34 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     let de: u6 = c == FC_DEN ? F_DE : F_NONE;
     let u: u97 = funpack(a);
     let e: u32 = u[95:64] - FBIAS;
-    // The radicand R / 2^64 x 2^k with k even, R of 65 or 66 bits; the root's 67 bits by pairs of R x 2^68's bits.
+    // The radicand is n / 2^126 x 2^k with k even, n of 127 or 128 bits: four digits of 32. The root of the first two,
+    // bit by bit, gives with one division that of all four (P. Zimmermann, Karatsuba Square Root, 1999).
     let odd: u1 = e[0];
-    let rad: u66 = zext(u[63:0], 66) << (odd == 1 ? 2'd2 : 2'd1);
+    let n1: u64 = odd == 1 ? u[63:0] : u[63:0] >> 1;
+    let n0: u64 = odd == 1 ? 0 : cat(u[0], 63'b0);
     let k: u32 = odd == 1 ? e - 1 : e;
-    var rem: u72 = 0;
-    var root: u72 = 0;
-    for i: u7 in 0..67 {
-      let at: u7 = 66 - i;
-      var pair: u72 = 0;
-      if at >= 34 {
-        pair = zext((rad >> (zext(at, 8) * 2 - 68))[1:0], 72);
-      }
-      rem = (rem << 2) | pair;
-      let t: u72 = (root << 2) | 1;
-      if rem >= t {
-        rem = rem - t;
-        root = (root << 1) | 1;
+    var rem: u64 = n1;
+    var top: u64 = 0;
+    for i: u6 in 0..32 {
+      let bit: u64 = 64'h4000000000000000 >> (i << 1);
+      if rem >= top + bit {
+        rem = rem - top - bit;
+        top = (top >> 1) + bit;
       } else {
-        root = root << 1;
+        top = top >> 1;
       }
     }
-    let m: u128 = (zext(root, 128) << 61) | (rem != 0 ? 1 : 0);
+    let part: u64 = (rem << 31) | (n0 >> 33);
+    let quo: u64 = part / top;
+    var root: u64 = (top << 32) + quo;
+    let left: u64 = (rem << 32) + (n0 >> 32) - quo * (top << 1);
+    var rest: u128 = (zext(left, 128) << 32) + zext(n0[31:0], 128) - zext(quo, 128) * zext(quo, 128);
+    if rest[127] == 1 {
+      rest = rest + (zext(root, 128) << 1) - 1;
+      root = root - 1;
+    }
+    // More is left than the root itself just when the root's next bit is 1.
+    let m: u128 = cat(root, rest > zext(root, 128), 62'b0, rest != 0);
     return fround_reg(0, sar(k, 1) + FBIAS, m, fpc(), de);
   }
 
@@ -3886,7 +3931,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
           if rr == 0 {
             res = fres(de, fzero(a[79]));
           } else {
-            let n: u8 = clz128(rr);
+            let n: u8 = zeros_before128(rr);
             res = fround_reg(s, xeb + 63 - zext(n, 32), rr << n, 3, de);
           }
         }
@@ -4135,7 +4180,28 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
         fpend = cat(res[86], fl);
       }
     }
+    let at: u28 = fdirect(1);
+    if at[27:26] != 0 {
+      direct_put(at, fbytes(), fbuf);
+      fstore_end();
+      finish();
+      return;
+    }
     bus(MEMW, eseg, ea, 2, zext(fstore_word(0), W), 2);
+  }
+
+  // With TICK 1, where the operand in memory is, when all of it can be loaded or stored (w) at once (direct_at): words
+  // at even addresses, which no access has in two pieces, and none of them past its segment's limit.
+  fn fbytes() -> u5 {
+    return zext(fnw[2:0], 5) << 1;
+  }
+
+  fn fdirect(w: u1) -> u28 {
+    let last: u(W) = ea + zext(fbytes(), W) - 2;
+    if TICK == 0 || fenvop() == 1 || linear(eseg, ea)[0] == 1 || last < ea || adr(last) != last || seg_bad(eseg, ea, 2, w) == 1 || seg_bad(eseg, last, 2, w) == 1 {
+      return 0;
+    }
+    return direct_at(eseg, ea, fbytes(), w);
   }
 
   fn fstore_word(k: u6) -> u16 {
@@ -4267,11 +4333,17 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
         fpu_misc(cat(g[0], i));
       }
     } else if x == 2 {
-      if g == 5 && i == 1 {
+      if GEN >= 6 && g < 4 {
+        fcmov(i, 0);
+      } else if g == 5 && i == 1 {
         f_compare(fget(0), fget(1), F_NONE, e0 | fempty(1), 2, 1);
       }
     } else if x == 3 {
-      if g == 4 && i == 2 {
+      if GEN >= 6 && g < 4 {
+        fcmov(i, 1);
+      } else if GEN >= 6 && (g == 5 || g == 6) {
+        fcomi(i, g == 5, 0);
+      } else if g == 4 && i == 2 {
         fsw = fsw & 0x7F00;
       } else if g == 4 && i == 3 {
         finit();
@@ -4296,7 +4368,34 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
         fst_reg(i, 1);
       } else if g == 4 && i == 0 {
         setr(1, AX, zext(fsw, W));
+      } else if GEN >= 6 && (g == 5 || g == 6) {
+        fcomi(i, g == 5, 1);
       }
+    }
+  }
+
+  // FCMOVcc ST(0), ST(i): with `not` when the condition (by the reg field: below, equal, below or equal, unordered) does
+  // not hold, else when it does.
+  proc fcmov(i: u3, not_n: u1) {
+    if fempty(0) == 1 || fempty(i) == 1 {
+      fstack_fault(0);
+      if fcw[0] == 1 { fput(0, QNAN_IND); }
+      return;
+    }
+    let met: u1 = fld() == 0 ? flags[0] : (fld() == 1 ? flags[6] : (fld() == 2 ? flags[0] | flags[6] : flags[2]));
+    if met != not_n { fput(0, fget(i)); }
+  }
+
+  // FCOMI, FUCOMI (quiet), and those that pop: a comparison whose C3, C2 and C0 go to ZF, PF and CF in place of the status
+  // word; OF, SF and AF are 0.
+  proc fcomi(i: u3, quiet: u1, npops: u2) {
+    let before: u16 = fsw;
+    fsw = fsw & 0xFFFE;
+    f_compare(fget(0), fget(i), F_NONE, fempty(0) | fempty(i), npops, quiet);
+    let c: u16 = fsw;
+    fsw = (c & 0xBAFF) | (before & 0x4501);
+    if fcw[0] == 1 || c[0] == 0 {
+      set_flags((flags & ~0x8D5) | zext(c[14], W) << 6 | zext(c[10], W) << 2 | zext(c[8], W));
     }
   }
 
@@ -4366,6 +4465,13 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       } else if fstoring() == 1 {
         fstore_begin();
       } else {
+        let at: u28 = fdirect(0);
+        if at[27:26] != 0 {
+          fbuf = direct_wide(at, fbytes());
+          fload_end();
+          finish();
+          return;
+        }
         bus(MEMR, eseg, ea, 2, 0, 1);
       }
     } else if st == 1 {
@@ -4450,7 +4556,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     if m == 0 {
       return 0;
     }
-    let n: u8 = clz128(m);
+    let n: u8 = zeros_before128(m);
     if n >= 21 {
       return cat(s, e - zext(n - 21, 20), (m << (n - 21))[106:0]);
     }
@@ -4529,37 +4635,72 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     return fround_reg(a[127], sext(a[126:107], 32) + FBIAS, m, 3, fl);
   }
 
+  // The upper half of a product, at most 2 less than it is.
+  fn xhigh(a: u128, b: u128) -> u128 {
+    let ah: u128 = zext(a[127:64], 128);
+    let bh: u128 = zext(b[127:64], 128);
+    return ah * bh + ((ah * zext(b[63:0], 128)) >> 64) + ((zext(a[63:0], 128) * bh) >> 64);
+  }
+
+  // 2^128 / 3!, 5!, ... 29!, and 2^128 / 2!, 4!, ... 28!.
+  const XSERIES_H: u64[28] = [
+    0x2AAAAAAAAAAAAAAA, 0x222222222222222, 0xD00D00D00D00D, 0x2E3BC74AAD8E, 0x6B99159FD5, 0xB092309D, 0xD73F9F,
+    0xCA96, 0x97, 0x0, 0x0, 0x0, 0x0, 0x0, 0x8000000000000000, 0xAAAAAAAAAAAAAAA, 0x5B05B05B05B05B,
+    0x1A01A01A01A01, 0x49F93EDDE27, 0x8F76C77FC, 0xC9CBA54, 0xD73F9, 0xB41, 0x7, 0x0, 0x0, 0x0, 0x0];
+  const XSERIES_L: u64[28] = [
+    0xAAAAAAAAAAAAAAAA, 0x2222222222222222, 0xD00D00D00D00D0, 0x671F5583911CA002, 0x138E3F9D1F92E0DF,
+    0x43684BE51C198E91, 0x399DC0F88EC32B58, 0x3B81856A53593028, 0xA4DA340A0AB92650, 0x5C6E3BDB73D5C62F,
+    0x2EC368262C7033, 0x13F3CCDD165F, 0x746AC70B7, 0x24B3F31, 0x0, 0xAAAAAAAAAAAAAAAA, 0x5B05B05B05B05B0,
+    0xA01A01A01A01A01A, 0xD71CBBC05B4FA999, 0x6C4BDAA26D4C3D67, 0x603E4E905D6F8A2E, 0xF399DC0F88EC32B5,
+    0x3C31DCBECBBDD802, 0x950AE900808941EA, 0x4338E5B6DFE14A5, 0x1F2CF01972F57, 0xC4742FE352, 0x42862898];
+
+  // sin(f) / f (from 0) or cos(f) (from 14) for 0 <= f <= pi/4, by a series of whole numbers of 2^-128 parts.
+  fn xseries(f: u128, from: u5) -> u128 {
+    let d: u20 = 0 - 1 - f[126:107];
+    let g: u128 = f[106:0] == 0 || d >= 128 ? 0 : (zext(f[106:0], 128) << 21) >> d;
+    let f2: u128 = xhigh(g, g);
+    var t: u128 = 0;
+    for i: u5 in 0..14 {
+      let k: u5 = from + 13 - i;
+      t = cat(XSERIES_H[k], XSERIES_L[k]) - xhigh(f2, t);
+    }
+    let less: u128 = xhigh(f2, t);
+    return less == 0 ? XONE : cat(1'b0, 20'hFFFFF, (0 - less)[127:21]);
+  }
+
   // sin(f) and cos(f) for 0 <= f <= pi/4.
   fn xsin(f: u128) -> u128 {
-    let f2: u128 = xmul(f, f);
-    var t: u128 = XONE;
-    for i: u5 in 0..16 {
-      let k: u16 = zext(16 - i, 16);
-      t = xsub(XONE, xdivn(xmul(f2, t), (k * 2) * (k * 2 + 1)));
-    }
-    return xmul(f, t);
+    return xmul(f, xseries(f, 0));
   }
 
   fn xcos(f: u128) -> u128 {
-    let f2: u128 = xmul(f, f);
-    var t: u128 = XONE;
-    for i: u5 in 0..16 {
-      let k: u16 = zext(16 - i, 16);
-      t = xsub(XONE, xdivn(xmul(f2, t), (k * 2 - 1) * (k * 2)));
-    }
-    return t;
+    return xseries(f, 14);
   }
 
   // x's reduction by p/4 (|x| at least 1/2, below 2^63): cat(j mod 8, t x 2^66).
+  const XPER: u128 = 0xA2F9836E4E44152A00062BC40DA276BE;    // 2^193 / P66
   fn xreduce(x: u80) -> u71 {
     let u: u97 = funpack(x);
     let e: u32 = u[95:64] - FBIAS;
     let v: u128 = zext(u[63:0], 128) << (e + 1);
-    let q1: u128 = v / P66;
-    let r1: u128 = (v - q1 * P66) << 2;
-    let q2: u128 = r1 / P66;
-    let r2: u128 = r1 - q2 * P66;
-    return cat(q1[0], q2[1:0], r2[67:0]);
+    // The quotient, or 1 less.
+    var q1: u128 = xhigh(v, XPER) >> 65;
+    var r1: u128 = v - q1 * P66;
+    if r1 >= P66 {
+      r1 = r1 - P66;
+      q1 = q1 + 1;
+    }
+    var r2: u128 = r1 << 2;
+    var q2: u2 = 0;
+    if r2 >= P66 << 1 {
+      r2 = r2 - (P66 << 1);
+      q2 = 2;
+    }
+    if r2 >= P66 {
+      r2 = r2 - P66;
+      q2 = q2 | 1;
+    }
+    return cat(q1[0], q2, r2[67:0]);
   }
 
   // sin (c 0) or cos (c 1) of finite x (|x| below 2^63).
@@ -4856,7 +4997,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     if GEN >= 3 && ext == 1 {
       return o < 0x04 || (o >= 0x20 && o <= 0x24) || o == 0x26 || (o >= 0x90 && o <= 0x9F) || o == 0xA3 || o == 0xA4 || o == 0xA5 ||
         o == 0xAB || o == 0xAC || o == 0xAD || o == 0xAF || (o >= 0xB2 && o <= 0xB7) || o >= 0xBA && o <= 0xBF ||
-        (GEN >= 4 && (o == 0xB0 || o == 0xB1 || o == 0xC0 || o == 0xC1));
+        (GEN >= 4 && (o == 0xB0 || o == 0xB1 || o == 0xC0 || o == 0xC1)) || (GEN >= 6 && (o == 0x1F || (o >= 0x40 && o <= 0x4F)));
     }
     if o < 0x40 {
       return o[2] == 0;
@@ -5017,7 +5158,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   fn rm_first() -> u1 {
     if ext == 1 {
       return op == 0xA4 || op == 0xA5 || op == 0xAC || op == 0xAD || op == 0xAF || op == 0xB6 || op == 0xB7 ||
-        op == 0xBC || op == 0xBD || op == 0xBE || op == 0xBF;
+        op == 0xBC || op == 0xBD || op == 0xBE || op == 0xBF || (GEN >= 6 && op >= 0x40 && op <= 0x4F);
     }
     return (op < 0x40 && op[2] == 0) || (op >= 0x80 && op <= 0x87) || op == 0x8A || op == 0x8B || op == 0xC0 ||
       op == 0xC1 || (op >= 0xD0 && op <= 0xD3) || op == 0xF6 || op == 0xF7 || op == 0x69 || op == 0x6B;
@@ -5047,26 +5188,31 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     }
   }
 
+  // What an instruction begins with, which a fault in it goes back to.
+  proc begin_instruction() {
+    if GEN >= 3 {
+      ip0 = ip;
+      sp0 = r[SP];
+      cs0 = sr[CS];
+      cs0_base = sbase[CS];
+      cs0_lim = slim[CS];
+      cs0_acc = sacc[CS];
+      ss0 = sr[SS];
+      ss0_base = sbase[SS];
+      ss0_lim = slim[SS];
+      ss0_acc = sacc[SS];
+      cpl0 = cpl;
+    }
+    has_err = 0;
+    soft = 0;
+  }
+
   // At an instruction boundary (no prefix taken yet), an NMI, then INTR while IF is set, is taken: INTR takes two
   // interrupt acknowledge cycles, and the device drives the vector in the second. The IP pushed is the next
   // instruction's. HLT waits for either.
   proc decode() {
     if es == OPCODE && seg_ov == 0 && rep == 0 && len == 0 {
-      if GEN >= 3 {
-        ip0 = ip;
-        sp0 = r[SP];
-        cs0 = sr[CS];
-        cs0_base = sbase[CS];
-        cs0_lim = slim[CS];
-        cs0_acc = sacc[CS];
-        ss0 = sr[SS];
-        ss0_base = sbase[SS];
-        ss0_lim = slim[SS];
-        ss0_acc = sacc[SS];
-        cpl0 = cpl;
-      }
-      has_err = 0;
-      soft = 0;
+      begin_instruction();
       if nmi_pending == 1 {
         nmi_pending = 0;
         tf_start = 0;
@@ -5566,7 +5712,8 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
         op == 0xA8 || op == 0xA9 || op == 0xAB || op == 0xAC || op == 0xAD || op == 0xAF ||
         (op >= 0xB2 && op <= 0xB7) ||
         (op == 0xBA && g >= 4) || op >= 0xBB && op <= 0xBF ||
-        (GEN >= 4 && (op == 0x08 || op == 0x09 || op == 0xB0 || op == 0xB1 || op == 0xC0 || op == 0xC1 || op >= 0xC8));
+        (GEN >= 4 && (op == 0x08 || op == 0x09 || op == 0xB0 || op == 0xB1 || op == 0xC0 || op == 0xC1 || op >= 0xC8)) ||
+        (GEN >= 6 && (op == 0x1F || (op >= 0x40 && op <= 0x4F)));
       let lockable: u1 = inmem == 1 && (op == 0xAB || op == 0xB3 || op == 0xBB || (op == 0xBA && g >= 5) ||
         (GEN >= 4 && (op == 0xB0 || op == 0xB1 || op == 0xC0 || op == 0xC1)));
       let needs_mem: u1 = op == 0xB2 || op == 0xB4 || op == 0xB5;
@@ -5864,6 +6011,14 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       if cond(op[3:0]) == 1 {
         jump(near(ip + imm[W - 1:0]));
       } else {
+        finish();
+      }
+    } else if GEN >= 6 && op >= 0x40 && op <= 0x4F {
+      // CMOVcc reg, r/m, which is read whatever the condition.
+      if st == 0 {
+        read_rm(sz, 1);
+      } else {
+        if cond(op[3:0]) == 1 { setr(sz, g, rbuf); }
         finish();
       }
     } else if op >= 0x90 && op <= 0x9F {
@@ -6247,7 +6402,9 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   // adds as it runs.
   fn clocks() -> u24 {
     if GEN >= 4 {
-      return clocks4();
+      // (ENTER's levels are added here, so that the rest depends on few bits, for which a tier can keep a table.)
+      let levels: u5 = ext == 0 && op == 0xC8 ? imm[20:16] : 0;
+      return clocks4() + (levels == 0 ? 0 : 3 + (levels == 1 ? 0 : 3 * zext(levels, 24)));
     }
     let m: u1 = has_modrm(op) == 1 && md() != 3;
     let g: u5 = group_of();
@@ -6417,6 +6574,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     if ext == 1 {
       if o >= 0x80 && o <= 0x8F { return 1; }
       if o >= 0x90 && o <= 0x9F { return m == 1 ? 3 : 4; }
+      if GEN >= 6 && ((o >= 0x40 && o <= 0x4F) || o == 0x1F) { return 1; }
       if o == 0xA0 || o == 0xA8 || o == 0xA1 || o == 0xA9 { return 3; }
       if o == 0xA3 { return m == 1 ? 8 : 3; }
       if o == 0xAB || o == 0xB3 || o == 0xBB { return m == 1 ? 13 : 6; }
@@ -6486,7 +6644,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     if o == 0xC2 || o == 0xC3 { return 5; }
     if o == 0xC4 || o == 0xC5 { return 6; }
     if o == 0xC6 || o == 0xC7 { return 1; }
-    if o == 0xC8 { return imm[20:16] == 0 ? 14 : 17 + (imm[20:16] == 1 ? 0 : 3 * zext(imm[20:16], 24)); }
+    if o == 0xC8 { return 14; }
     if o == 0xC9 { return 5; }
     if o == 0xCA { return 14; }
     if o == 0xCB { return 13; }
@@ -7346,10 +7504,11 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   // processor runs, as many as it can, up to STEPS of them: until the instruction ends (`done` is 1 in the next tick),
   // the processor halts, or a step needs an access that the container answers (below). Nothing of the bus interface
   // unit's timing, the cache or the write buffers is described: an access to memory that the container gives is made
-  // in the step that asks for it. The queue is filled as an instruction is decoded (see refill) and emptied as it ends,
-  // so that the bytes of an instruction are what memory holds as it begins; bytes that the container answered a code
-  // fetch with (below) stay in it, unless another master wrote to memory (`eads`). A walk of the page tables reads and
-  // writes its entries at once.
+  // in the step that asks for it. An instruction whose bytes surely lie in one page of memory is decoded in one step
+  // (decode_whole), without the queue. For another one the queue is filled as it is decoded (see refill) and emptied as
+  // it ends, so that the bytes of an instruction are what memory holds as it begins; bytes that the container answered
+  // a code fetch with (below) stay in it, unless another master wrote to memory (`eads`). A walk of the page tables
+  // reads and writes its entries at once.
   //
   // With CLOCKS n a tick does not end with an instruction: it goes on to the next ones while the clocks that the
   // instructions take (their clocks on the clock-level processor, with every access answered at once: see clocks and
@@ -7399,6 +7558,71 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
         if k < n {
           ram[at[RAM_BITS - 1:0] + zext(k, 26)[RAM_BITS - 1:0]] = (v >> (zext(k, 6) * 8))[7:0];
         }
+      }
+    }
+  }
+
+  // Where the n bytes at offset `off` of segment s are, when an access to them (w: a write) can be made at once: when they
+  // lie in one page whose entry of the TLB permits it. Bits 27-26 are the page's kind, 0 when the access cannot be made
+  // at once, and bits 25-0 the place in the memory of that kind.
+  fn direct_at(s: u3, off: u(W), n: u5, w: u1) -> u28 {
+    let la: u32 = linear(s, off);
+    if zext(la[11:0], 13) + zext(n, 13) > 4096 || (paging() == 1 && tlb_ok(la, w, cpl == 3 && s != NOSEG) == 0) {
+      return 0;
+    }
+    let pa: u32 = masked(paging() == 1 ? tlb_phys(la) : la);
+    return cat(pages[pa[ADDR - 1:12]], pa[11:0]);
+  }
+
+  // The 4 bytes at such a place, low byte first, and the n (0 to 10).
+  fn direct4(at: u28) -> u32 {
+    if at[27:26] == 1 {
+      let a: u32 = zext(at[RAM_BITS - 1:0], 32);
+      return cat(ram[a + 3], ram[a + 2], ram[a + 1], ram[a]);
+    }
+    let a: u32 = zext(at[ROM_BITS - 1:0], 32);
+    return cat(rom[a + 3], rom[a + 2], rom[a + 1], rom[a]);
+  }
+
+  fn direct_wide(at: u28, n: u5) -> u80 {
+    if n == 0 { return 0; }
+    if n == 1 { return zext(direct8(at[27:26], at[25:0], 0), 80); }
+    let v: u32 = direct4(at);
+    if n == 4 { return zext(v, 80); }
+    if n < 4 { return n == 2 ? zext(v[15:0], 80) : zext(v[23:0], 80); }
+    let w: u32 = direct4(at + 4);
+    if n == 8 { return cat(16'd0, w, v); }
+    return cat(n == 10 ? direct4(at + 8)[15:0] : 0, n == 6 ? w & 0xFFFF : w, v);
+  }
+
+  // Writes n bytes there: 1, 2, 4, 8 or 10.
+  proc direct_put(at: u28, n: u5, v: u80) {
+    if at[27:26] == 1 {
+      let a: u32 = zext(at[RAM_BITS - 1:0], 32);
+      if n == 1 {
+        ram[a] = v[7:0];
+      } else {
+        let first: u32 = n == 10 ? a + 8 : a;
+        let low: u16 = n == 10 ? v[79:64] : v[15:0];
+        ram[first] = low[7:0];
+        ram[first + 1] = low[15:8];
+      }
+      if n == 4 {
+        ram[a + 2] = v[23:16];
+        ram[a + 3] = v[31:24];
+      }
+      if n >= 8 {
+        let v0: u32 = v[31:0];
+        let v4: u32 = v[63:32];
+        let b: u32 = a + 4;
+        ram[a] = v0[7:0];
+        ram[a + 1] = v0[15:8];
+        ram[a + 2] = v0[23:16];
+        ram[a + 3] = v0[31:24];
+        ram[b] = v4[7:0];
+        ram[b + 1] = v4[15:8];
+        ram[b + 2] = v4[23:16];
+        ram[b + 3] = v4[31:24];
       }
     }
   }
@@ -7460,6 +7684,66 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
         }
       }
     }
+  }
+
+  // The bytes of the instruction at CS:ip that `decode_whole` takes at once are at most these.
+  const AT_ONCE: u5 = 16;
+
+  // Where the instruction at CS:ip is (direct_at), when `decode_whole` can decode it: at an instruction boundary with nothing
+  // pending, when the most bytes that it can take lie within CS's limit and one page.
+  fn decode_at() -> u28 {
+    if es != OPCODE || seg_ov != 0 || rep != 0 || len != 0 || ext != 0 || qn != 0 || pf_fault == 1 || nmi_pending == 1 || trap == 1 ||
+      (intr == 1 && flags[9] == 1 && inhibit == 0) || zext(ip, 33) + zext(AT_ONCE, 33) > zext(slim[CS], 33) {
+      return 0;
+    }
+    return direct_at(zext(CS, 3), ip, AT_ONCE, 0);
+  }
+
+  // An instruction of at most four prefixes (0Fh among them) decoded in one step, as the steps of `decode` leave it.
+  proc decode_whole(at: u28) {
+    begin_instruction();
+    tf_start = flags[8];
+    afresh();
+    var n: u5 = 0;
+    var b: u8 = direct8(at[27:26], at[25:0], 0);
+    for j: u3 in 0..4 {
+      if is_prefix3(b) == 1 {
+        prefix3(b);
+        n = n + 1;
+        b = direct8(at[27:26], at[25:0], zext(n, 26));
+      }
+    }
+    if is_prefix3(b) == 0 {
+      n = n + 1;
+      op = b;
+      modrm = 0;
+      if has_modrm(b) == 1 {
+        modrm = direct8(at[27:26], at[25:0], zext(n, 26));
+        n = n + 1;
+        let m: u2 = ext == 1 && op >= 0x20 && op <= 0x26 ? 3 : modrm[7:6];
+        var base: u3 = modrm[2:0];
+        if a32 == 1 && m != 3 && base == 4 {
+          sib = direct8(at[27:26], at[25:0], zext(n, 26));
+          n = n + 1;
+          base = sib[2:0];
+        }
+        let size: u5 = m == 1 ? 1 : (m == 2 || (m == 0 && base == (a32 == 1 ? 5 : 6)) ? (a32 == 1 ? 4 : 2) : 0);
+        let v: u(W) = direct_wide(cat(at[27:26], at[25:0] + zext(n, 26)), size)[W - 1:0];
+        disp = size == 1 ? sext(v[7:0], W) : v;
+        n = n + size;
+        compute_ea();
+      }
+      need = imm_size(op, fld());
+      got = need;
+      imm = direct_wide(cat(at[27:26], at[25:0] + zext(n, 26)), zext(need, 5))[W + 15:0];
+      n = n + zext(need, 5);
+      es = EXEC;
+      st = 0;
+      operands_ready();
+    }
+    ip = ip + zext(n, W);
+    len = n[3:0];
+    pf = ip;
   }
 
   // The EU's access, its current piece: made at once, or begun as a cycle through the pins.
@@ -7595,7 +7879,18 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       }
       if es == WAITBUS {
         answer();
-      } else if es == EXEC {
+      } else if es != EXEC {
+        let at: u28 = decode_at();
+        if at[27:26] != 0 {
+          decode_whole(at);
+        } else {
+          refill();
+          if bt == 0 {
+            decode();
+          }
+        }
+      }
+      if es == EXEC {
         if eclk == 0 {
           let c: u24 = clocks();
           bud0 = c;
@@ -7607,11 +7902,6 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
         exec();
         if es != OPCODE && es != HALTED {
           eclk = eclk + 1;
-        }
-      } else {
-        refill();
-        if bt == 0 {
-          decode();
         }
       }
     }

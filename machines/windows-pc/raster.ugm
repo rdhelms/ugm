@@ -1,0 +1,1036 @@
+// What draws in three dimensions: triangles, lines and points, given by the places, colours and depths of their corners, become dots of a
+// picture in the computer's video memory, as OpenGL (gl.ugm) asks. Direct3D, which is not described yet, draws in the same ways but for
+// what `by_direct3d` tells apart, and the ways to compare, to blend and to treat a stencil have the numbers that it gives them.
+//
+// A line is drawn as the slanted rectangle that has its width across the direction in which it goes less far, and a point as a
+// square; so everything is a shape with three or four edges, and a dot is in it when its middle is, or lies on a left or an upper edge.
+
+const ONE_32: u32 = 0x3F800000;
+const HALF_32: u32 = 0x3F000000;
+fn f32_sub(a: u32, b: u32) -> u32 { return f32_add(a, f32_neg(b)); }
+fn f32_from_i32(v: u32) -> u32 { return f32_from_int(v[31], zext(v[31] == 1 ? 0 - v : v, 64)); }
+fn f32_from_u32(v: u32) -> u32 { return f32_from_int(0, zext(v, 64)); }
+// The nearest whole number, of numbers below 2^51; its lower 32 bits.
+fn f32_int(a: u32) -> u32 { return f64_add(f64_from_f32(a), 0x4338000000000000)[31:0]; }
+fn f32_part(a: u32) -> u32 { return a[31] == 1 ? 0 : (a > ONE_32 ? (a > 0x7F800000 ? 0 : ONE_32) : a); }     // held between 0 and 1
+fn f32_near(a: u32) -> u32 { return a[31] == 0 && a >= 0x4F000000 ? 0x7FFFFFFF : (a[31] == 1 && a >= 0xCF000000 ? 0x80000000 : f32_int(a)); }
+fn f32_wide(a: u32) -> u32 {                   // of a colour, 1 of which is the most that a whole number holds
+  let v: u64 = f64_mul(f64_from_f32(a), 0x41DFFFFFFFC00000);
+  return a[31] == 0 && a >= ONE_32 ? 0x7FFFFFFF : (a[31] == 1 && a >= 0xBF800000 ? 0x80000001 : f64_add(v, 0x4338000000000000)[31:0]);
+}
+fn f32_pow(a: u32, b: u32) -> u32 { return f32_from_f64(f64_pow(f64_from_f32(a), f64_from_f32(b))); }
+
+extend windows_pc {
+  mem video: u32[1 << VIDEO_BITS];
+
+  // ----- what is drawn on, and how ----------------------------------------------------------------------------------
+
+  reg ra_colours: u32;         // where the picture's upper left dot is in `video`, each 0xAARRGGBB
+  reg ra_depths: u32;          // the same for the depths, 24 bits, each with 8 bits of stencil above; NEVER: there are none
+  reg ra_pitch: u32;           // from a row to the next
+  reg ra_l: u32;               // the part that is drawn in
+  reg ra_t: u32;
+  reg ra_r: u32;
+  reg ra_b: u32;
+  reg ra_mask: u32;            // the bits of the colours that change
+  reg z_on: u1;
+  reg z_way: u4;               // 1 never, 2 less, 3 equal, 4 less or equal, 5 greater, 6 not equal, 7 greater or equal, 8 always
+  reg z_write: u1;
+  reg st_on: u1;
+  reg st_way: u4;
+  reg st_ref: u8;
+  reg st_mask: u8;
+  reg st_write: u8;
+  reg st_fail: u4;             // 1 keep, 2 zero, 3 the reference, 4 one more, 5 one less, 6 invert, 7 and 8 the same as 4 and 5 around the end
+  reg st_deep: u4;             // when the depth fails
+  reg st_pass: u4;
+  reg al_on: u1;               // the alphas are compared
+  reg al_way: u4;
+  reg al_ref: u8;
+  reg bl_on: u1;
+  reg bl_solid: u32;           // the bits of an alpha that the picture does not have
+  reg bl_from: u5;             // 1 zero, 2 one, 3 its colour, 4 one less that, 5 its alpha, 6, 7 the alpha there, 8, 9 the colour there, 10, 11 the
+  reg bl_to: u5;               //   lesser of its alpha and what the alpha there leaves, 14 a colour that is given, 15
+  reg bl_op: u3 = 1;           // 1 add, 2 less what is there, 3 what is there less it, 4 the lesser, 5 the greater
+  reg bl_colour: u32;
+  reg lo_on: u1;               // the bits are joined in the way lo_way
+  reg lo_way: u4;
+  reg fg_on: u1;
+  reg fg_fine: u64;            // its colour, each part in 16 bits as parts of 256
+  reg fg_by_dot: u1;           // the distance changes over a shape, and not how much the fog leaves
+  reg ra_flat: u1;             // a shape has the colour of one corner
+  reg ra_offset: u1;           // depths are moved by these:
+  reg of_slope: u32;
+  reg of_units: u32;
+  reg dash_on: u1;             // lines have gaps
+  reg dash_bits: u16;
+  reg dash_each: u32;
+  reg dash_n: u32;             // dots since the lines began
+  reg weave_on: u1;            // polygons have the pattern G_POLY_PATTERN
+  reg ra_height: u32;          // of the whole picture, from whose lower edge that pattern is counted
+  reg sc_on: u1;               // a second colour is added
+  reg ra_keyed: u1;            // dots for which the texture has 0 stay as they are
+
+  // Whether what is drawn comes from Direct3D, and what it does with a triangle: 2 or 3 leaves out those that turn right or left, and it
+  // is drawn as its corners (1), its edges (2) or whole (3).
+  reg by_direct3d: u1;
+  reg sd_cull: u2;
+  reg sd_fill: u2;
+
+  // ----- textures ---------------------------------------------------------------------------------------------------
+
+  // Two textures may lie on a shape, one after the other. For each: whether it is on, how its places go on beyond its edges (1 again, 2 mirrored,
+  // 3 its last texel, 4 the border's colour, 5 as OpenGL's GL_CLAMP), its filters (0 the nearest, 1 a mix), its levels (0 one, 1 the nearest,
+  // 2 a mix), the border's colour, how many levels there are, and what is done with what is found.
+  const TU: u32 = 32;
+  mem tu: u32[2 * TU];
+  const T_ON: u32 = 0;
+  const T_WRAP_U: u32 = 1;
+  const T_WRAP_V: u32 = 2;
+  const T_MAG: u32 = 3;
+  const T_MIN: u32 = 4;
+  const T_MIP: u32 = 5;
+  const T_BORDER: u32 = 6;
+  const T_LEVELS: u32 = 7;
+  const T_BIAS: u32 = 8;       // added to the level, a real number
+  const T_OP: u32 = 9;         // for the colours: 1 none after this, 2 the first, 3 the second, 4 their product, ... (`joined`)
+  const T_A1: u32 = 10;        // what is first: 0 the shape's colour, 1 what came before, 2 the texture, 3 T_FACTOR, 4 the second colour;
+  const T_A2: u32 = 11;        //   16 is added for one less it, and 32 for its alpha
+  const T_OP_A: u32 = 12;      // the same for the alphas
+  const T_A1_A: u32 = 13;
+  const T_A2_A: u32 = 14;
+  const T_A0: u32 = 15;        // what mixes the two, for ways 25 and 26
+  const T_FACTOR: u32 = 16;
+  const T_A0_A: u32 = 17;
+  mem tl_at: u32[2 * 16];      // where each level is in `video`
+  mem tl_w: u32[2 * 16];
+  mem tl_h: u32[2 * 16];
+  reg tx_n: u32;               // how many textures are on
+
+  // ----- the shape that is being drawn ------------------------------------------------------------------------------
+
+  reg ra_on: u1;
+  reg ra_kind: u3;
+  const RA_EDGES: u3 = 1;      // the dots within its edges
+  const RA_CLEAR: u3 = 2;      // the picture, the depths, or both are filled
+  reg ed_n: u32;
+  mem ed_a: u64[4];            // an edge is a * x + b * y + r >= 0
+  mem ed_b: u64[4];
+  mem ed_r: u64[4];
+  reg ra_y: u32;               // the next row
+  reg ra_end: u32;             // after the last
+  // What changes over a shape: its value at the place ref_x, ref_y, and how much more it is a dot to the right, and a dot below. 0 to 3 its
+  // colour, 4 fog, 5 to 7 its second colour, 8 depth, 9 1/w, 10 to 12 its place in the texture times that (s, t, q), 13 to 15 in the
+  // second; 16 and 17 for smooth shapes the places across and along.
+  const WAYS: u32 = 18;
+  mem at_ref: u32[WAYS];
+  mem per_x: u32[WAYS];
+  mem per_y: u32[WAYS];
+  reg ref_x: u32;              // in dots, a real number
+  reg ref_y: u32;
+  reg even_w: u1;              // 1/w is the same everywhere
+  reg ra_line: u2;             // it is a line that goes further across (1) or down (2)
+  reg dash_from: u32;          // the dot where it begins
+  reg smooth_n: u2;            // 1 a smooth line, 2 a smooth point
+  reg smooth_w: u32;           // half its width and a half
+  reg smooth_l: u32;           // its length and a half
+  // The dots of a row that are being drawn.
+  reg sp_n: u32;
+  reg sp_x: u32;
+  reg sp_y: u32;
+  mem now_i: u32[8];           // colours in parts of 2^16 of a 255th, and 1/32 of that more, as Windows' OpenGL has them
+  mem step_i: u32[8];
+  mem now_f: u32[WAYS];
+  reg now_z: u64;              // the depth, in parts of 2^16
+  reg step_z: u64;
+  reg lod_even: u32;           // the level of a texture, when it is the same everywhere
+
+  const DOT: u32 = 512;        // places are counted in parts of this of a dot
+  const MID: u32 = 256;
+  const DOTS: u32 = 0x44000000;                 // DOT as a real number
+  const PER_DOT: u32 = 0x3B000000;              // and 1 / DOT
+  fn fixed(a: u32) -> u32 { return f32_int(f32_mul(a, 0x43800000)) << 1; }
+  fn dot_after(v: u32) -> u32 { return sar(v + MID - 1, 9); }     // the first dot whose middle is at v or after it
+  fn dot_before(v: u32) -> u32 { return sar(v - MID, 9); }       // the last whose middle is at v or before it
+  // Edge i goes from x0, y0 to x1, y1, and what is drawn lies to its right as y grows downwards; `turned_n`: to its left.
+  proc add_edge(i: u32, x0: u32, y0: u32, x1: u32, y1: u32, turned_n: u1) {
+    let dx: u64 = sext(turned_n == 1 ? x0 - x1 : x1 - x0, 64);
+    let dy: u64 = sext(turned_n == 1 ? y0 - y1 : y1 - y0, 64);
+    // Middles of dots on an edge count when it is a left one, or a level one above the shape; with `ra_far`, when it is one of the others.
+    let mine: u1 = (dy[63] == 1 || (dy == 0 && dx[63] == 0)) ^ ra_far;
+    ed_a[i] = 0 - (dy << 9);
+    ed_b[i] = dx << 9;
+    ed_r[i] = dx * sext(MID - y0, 64) - dy * sext(MID - x0, 64) - (mine == 1 ? 0 : 1);
+  }
+  reg ra_far: u1;
+  proc begin_edges(n: u32, top: u32, end_y: u32) {
+    ed_n = n;
+    var from: u32 = smax(dot_after(top), ra_t);
+    var to: u32 = smin(dot_before(end_y) + 1, ra_b);
+    // A level edge says which rows there are.
+    for i: u32 in 0..4 {
+      if i < n && ed_a[i] == 0 {
+        if ed_b[i][63] == 0 {
+          let y: u64 = 0 - whole_part(ed_r[i], ed_b[i]);
+          if y[63] == 0 { from = y >= 0x10000 ? to : smax(from, y[31:0]); }
+        } else {
+          let y: u64 = whole_part(ed_r[i], 0 - ed_b[i]);
+          if y[63] == 1 { return; }
+          if y < 0x10000 { to = smin(to, y[31:0] + 1); }
+        }
+      }
+    }
+    if slt(from, to) == 0 { return; }
+    for i: u32 in 0..4 {
+      ed_way[i] = 0;
+      if i < n && ed_a[i] != 0 {
+        // On from the first row, the dot at which it crosses a row goes on evenly.
+        let a: u64 = ed_a[i];
+        let c: u64 = ed_b[i] * zext(from, 64) + ed_r[i];
+        let by: u64 = a[63] == 0 ? a : 0 - a;
+        let first_n: u64 = a[63] == 0 ? a - 1 - c : c;
+        let more: u64 = a[63] == 0 ? 0 - ed_b[i] : ed_b[i];
+        let q: u64 = whole_part(first_n, by);
+        let dq: u64 = whole_part(more, by);
+        ed_way[i] = a[63] == 0 ? 1 : 2;
+        ed_by[i] = by;
+        ed_x[i] = q;
+        ed_x_part[i] = first_n - q * by;
+        ed_dx[i] = dq;
+        ed_dx_part[i] = more - dq * by;
+      }
+    }
+    ways_n = 0;
+    for i: u32 in 0..WAYS {
+      if i == 8 ? z_on == 1 || st_on == 1 : matters(i) == 1 || (i > 15 && smooth_n != 0) {
+        begin_way(i, 0, 0);
+        if per_x[i][30:0] != 0 || per_y[i][30:0] != 0 { ways[ways_n] = i[7:0]; ways_n = ways_n + 1; }
+      }
+    }
+    ready_even();
+    ra_y = from;
+    ra_end = to;
+    sp_n = 0;
+    ra_kind = RA_EDGES;
+    ra_on = 1;
+  }
+  fn whole_part(n: u64, by: u64) -> u64 { return n[63] == 0 ? n / by : ~((~n) / by); }     // of n / by, downwards; by is above 0
+  mem ed_way: u2[4];           // 1: the first dot of a row lies on it, 2: the last
+  mem ed_by: u64[4];           // where it crosses a row: at a dot, and so many parts of these
+  mem ed_x: u64[4];
+  mem ed_x_part: u64[4];
+  mem ed_dx: u64[4];           // how much further each row
+  mem ed_dx_part: u64[4];
+  mem ways: u8[WAYS];          // the values that are not the same everywhere
+  reg ways_n: u32;
+  // What value i is, dx to the right of the place ref_x, ref_y and dy below it.
+  proc begin_way(i: u32, dx: u32, dy: u32) {
+    if i == 8 {
+      now_z = f64_add(f64_mul(f64_add(f64_from_f32(at_ref[8]), f64_add(f64_mul(f64_from_f32(per_x[8]), f64_from_f32(dx)), f64_mul(f64_from_f32(per_y[8]), f64_from_f32(dy)))), DEEPEST), 0x4338000000000000) - 0x4338000000000000;
+    } else {
+      let v: u32 = f32_add(at_ref[i], f32_add(f32_mul(per_x[i], dx), f32_mul(per_y[i], dy)));
+      if i == 4 && fg_by_dot == 1 { now_f[4] = v; } else if i < 8 { now_i[i] = f32_int(f32_mul(v, 0x4B7F0000)) + (bl_on == 1 || al_on == 1 ? 0 : 0x800); } else { now_f[i] = v; }
+    }
+  }
+  // The value i of a corner.
+  fn corner_v(v: u32, i: u32) -> u32 {
+    if i < 4 { return gv[(ra_flat == 1 ? pg_flat * VW : v) + V_COLOUR + pg_side + i]; }
+    if i == 4 { return gv[v + V_FOG]; }
+    if i < 8 { return gv[(ra_flat == 1 ? pg_flat * VW : v) + V_SECOND + i - 5]; }
+    if i == 8 { return gv[v + V_PZ]; }
+    if i == 9 { return gv[v + V_RW]; }
+    let t_n: u32 = i < 13 ? (i == 12 ? V_TEX + 3 : V_TEX + i - 10) : (i == 15 ? V_TEX2 + 3 : V_TEX2 + i - 13);
+    if tx_level == 1 { return i == 12 ? ONE_32 : f32_div(gv[v + t_n], gv[v + V_TEX + 3]); }
+    return f32_mul(gv[v + t_n], gv[v + V_RW]);
+  }
+  fn matters(i: u32) -> u1 {      // whether value i matters
+    return i < 4 || i == 8 || (i == 4 && fg_on == 1) || (i > 4 && i < 8 && sc_on == 1) || (i == 9 && tx_n != 0) || (i > 9 && i < 13 && tx_n != 0) || (i > 12 && i < 16 && tx_n == 2);
+  }
+  // Windows' OpenGL has a quicker way for a texture that goes on again and again and is not smoothed: it finds a little less than the
+  // texel is, and goes evenly from corner to corner, as if the shape were not seen at an angle, unless the program asks for the nicest.
+  reg tx_quick: u1;
+  reg tx_nicest: u1;
+  reg tx_level: u1;            // it goes evenly
+  fn is_quick() -> u1 { return by_direct3d == 0 && tx_n == 1 && tu[T_MAG] == 0 && tu[T_MIN] == 0 && tu[T_MIP] == 0 && tu[T_WRAP_U] == 1 && tu[T_WRAP_V] == 1; }
+  proc draw_triangle(a: u32, b: u32, c: u32) {
+    let va: u32 = a * VW;
+    let vb: u32 = b * VW;
+    let vc: u32 = c * VW;
+    let x0: u32 = fixed(gv[va + V_PX]);
+    let y0: u32 = fixed(gv[va + V_PY]);
+    let x1: u32 = fixed(gv[vb + V_PX]);
+    let y1: u32 = fixed(gv[vb + V_PY]);
+    let x2: u32 = fixed(gv[vc + V_PX]);
+    let y2: u32 = fixed(gv[vc + V_PY]);
+    let area: u64 = sext(x1 - x0, 64) * sext(y2 - y0, 64) - sext(x2 - x0, 64) * sext(y1 - y0, 64);
+    if area == 0 { return; }
+    let turned_n: u1 = area[63];
+    tx_quick = is_quick();
+    tx_level = is_quick() & ~tx_nicest;
+    ra_far = ~by_direct3d;
+    dither = by_direct3d == 0 && weave_on == 1 && gs[G_DITHER] == 1;
+    add_edge(0, x0, y0, x1, y1, turned_n);
+    add_edge(1, x1, y1, x2, y2, turned_n);
+    add_edge(2, x2, y2, x0, y0, turned_n);
+    ref_x = f32_mul(f32_from_i32(x0), PER_DOT);
+    ref_y = f32_mul(f32_from_i32(y0), PER_DOT);
+    let dx1: u64 = f64_from_i32(x1 - x0);
+    let dy1: u64 = f64_from_i32(y1 - y0);
+    let dx2: u64 = f64_from_i32(x2 - x0);
+    let dy2: u64 = f64_from_i32(y2 - y0);
+    let by: u64 = f64_div(0x4080000000000000, f64_sub(f64_mul(dx1, dy2), f64_mul(dx2, dy1)));
+    for i: u32 in 0..16 {
+      if matters(i) == 1 {
+        let v0: u32 = corner_v(va, i);
+        let d1: u64 = f64_from_f32(f32_sub(corner_v(vb, i), v0));
+        let d2: u64 = f64_from_f32(f32_sub(corner_v(vc, i), v0));
+        at_ref[i] = v0;
+        per_x[i] = f32_from_f64(f64_mul(f64_sub(f64_mul(d1, dy2), f64_mul(d2, dy1)), by));
+        per_y[i] = f32_from_f64(f64_mul(f64_sub(f64_mul(d2, dx1), f64_mul(d1, dx2)), by));
+      }
+    }
+    if ra_offset == 1 {
+      let mx_: u32 = f32_max(per_x[8] & 0x7FFFFFFF, per_y[8] & 0x7FFFFFFF);
+      at_ref[8] = f32_add(at_ref[8], f32_add(f32_mul(of_slope, mx_), f32_mul(of_units, 0x33800001)));
+    }
+    ra_line = 0;
+    smooth_n = 0;
+    ready_ways();
+    begin_edges(3, smin(y0, smin(y1, y2)), smax(y0, smax(y1, y2)));
+  }
+  proc ready_ways() {
+    tx_product = tu[T_OP] == 4 && tu[T_A1] + tu[T_A2] == 2 && (tu[T_OP_A] == 4 ? tu[T_A1_A] + tu[T_A2_A] == 2 : tu[T_OP_A] == 3 && tu[T_A2_A] < 2);
+    even_w = tx_n == 0 || (per_x[9][30:0] == 0 && per_y[9][30:0] == 0 && per_x[12][30:0] == 0 && per_y[12][30:0] == 0 && (tx_n < 2 || (per_x[15][30:0] == 0 && per_y[15][30:0] == 0)));
+    for i: u32 in 0..8 { if matters(i) == 1 { step_i[i] = f32_int(f32_mul(per_x[i], 0x4B7F0000)); } }
+    step_z = f64_add(f64_mul(f64_from_f32(per_x[8]), DEEPEST), 0x4338000000000000) - 0x4338000000000000;
+  }
+  const DEEPEST: u64 = 0x426FFFFFE0000000;      // the depth 1, 2^24 - 1, in parts of 2^16
+  // A line between two corners, as wide as ln_width says.
+  reg ln_width: u32 = ONE_32;
+  reg ln_smooth: u1;
+  // The dot that GDI takes for an end of a line.
+  fn end_dot(v: u32) -> u32 { return v < MID ? 0 : dot_before(v); }
+  fn near_middle(x: u32, y: u32) -> u1 {
+    let a: u32 = x & (DOT - 1);
+    let b: u32 = y & (DOT - 1);
+    return (a < MID ? MID - a : a - MID) + (b < MID ? MID - b : b - MID) <= MID;
+  }
+  // Windows' OpenGL has GDI draw the lines of one colour that need nothing else: they go from the middle of a dot to that of another. Of
+  // other lines, the places between dots count too.
+  proc draw_line(a: u32, b: u32) {
+    let va: u32 = a * VW;
+    let vb: u32 = b * VW;
+    var x0: u32 = fixed(gv[va + V_PX]);
+    var y0: u32 = fixed(gv[va + V_PY]);
+    var x1: u32 = fixed(gv[vb + V_PX]);
+    var y1: u32 = fixed(gv[vb + V_PY]);
+    tx_quick = is_quick();
+    tx_level = is_quick() & ~tx_nicest;
+    let plain: u1 = by_direct3d == 0 && ra_flat == 1 && ln_smooth == 0 && ln_width == ONE_32 && z_on == 0 && st_on == 0 && tx_n == 0 && fg_on == 0 && bl_on == 0;
+    dither = by_direct3d == 0 && plain == 0 && ln_smooth == 0 && ln_width == ONE_32 && dash_on == 0 && ra_whole == 1 && gs[G_DITHER] == 1;
+    if plain == 1 {
+      x0 = (end_dot(x0) << 9) + MID;
+      y0 = (end_dot(y0) << 9) + MID;
+      x1 = (end_dot(x1) << 9) + MID;
+      y1 = (end_dot(y1) << 9) + MID;
+    }
+    let dx: u32 = x1 - x0;
+    let dy: u32 = y1 - y0;
+    let ax: u32 = dx[31] == 1 ? 0 - dx : dx;
+    let ay: u32 = dy[31] == 1 ? 0 - dy : dy;
+    if ax == 0 && ay == 0 { return; }
+    let across: u1 = ax >= ay;
+    ref_x = f32_mul(f32_from_i32(x0), PER_DOT);
+    ref_y = f32_mul(f32_from_i32(y0), PER_DOT);
+    let by: u32 = f32_div(DOTS, f32_from_i32(across == 1 ? dx : dy));
+    for i: u32 in 0..16 {
+      if matters(i) == 1 {
+        let v0: u32 = corner_v(va, i);
+        let d: u32 = f32_mul(f32_sub(corner_v(vb, i), v0), by);
+        at_ref[i] = v0;
+        per_x[i] = across == 1 ? d : 0;
+        per_y[i] = across == 1 ? 0 : d;
+      }
+    }
+    if ra_offset == 1 { at_ref[8] = f32_add(at_ref[8], f32_mul(of_units, 0x33800001)); }
+    ra_line = across == 1 ? 1 : 2;
+    smooth_n = 0;
+    ra_far = 0;
+    ready_ways();
+    // It has the dots whose middles lie along it from its beginning on, and before its end.
+    let backs: u1 = across == 1 ? dx[31] : dy[31];
+    let from: u32 = across == 1 ? x0 : y0;
+    let to: u32 = across == 1 ? x1 : y1;
+    var begin_d: u32 = backs == 1 ? dot_before(from) : dot_after(from);
+    var end_d: u32 = backs == 1 ? dot_before(to) : dot_after(to);
+    if by_direct3d == 0 && plain == 0 {
+      // An end within half a dot of a dot's middle, across and down together, counts as that middle; and what the ends have, the first dot has.
+      if near_middle(x0, y0) == 1 { begin_d = sar(from, 9); }
+      if near_middle(x1, y1) == 1 { end_d = sar(to, 9); }
+      let at_c: u32 = f32_add(f32_from_i32(begin_d), HALF_32);
+      if across == 1 { ref_x = at_c; } else { ref_y = at_c; }
+    }
+    dash_from = begin_d;
+    dash_long = backs == 1 ? begin_d - end_d : end_d - begin_d;
+    if ln_smooth == 1 { smooth_line(f32_from_i32(dx), f32_from_i32(dy), x0, y0, x1, y1); return; }
+    if dash_long == 0 { return; }
+    let first: u32 = (backs == 1 ? end_d + 1 : begin_d) << 9;
+    let last: u32 = (backs == 1 ? begin_d + 1 : end_d) << 9;
+    // As many dots across it as its width, a whole number.
+    let half_w: u32 = max(1, f32_int(ln_width)) << 8;
+    if across == 1 {
+      add_edge(0, x0, y0 - half_w, x1, y1 - half_w, backs);
+      add_edge(1, last, 0, last, DOT, 0);
+      add_edge(2, x1, y1 + half_w, x0, y0 + half_w, backs);
+      add_edge(3, first, DOT, first, 0, 0);
+      begin_edges(4, smin(y0, y1) - half_w - DOT, smax(y0, y1) + half_w + DOT);
+    } else {
+      add_edge(0, 0, first, DOT, first, 0);
+      add_edge(1, x0 + half_w, y0, x1 + half_w, y1, backs);
+      add_edge(2, DOT, last, 0, last, 0);
+      add_edge(3, x1 - half_w, y1, x0 - half_w, y0, backs);
+      begin_edges(4, first, last);
+    }
+  }
+  reg dash_long: u32;          // how many dots the line has
+  proc smooth_line(dx: u32, dy: u32, x0: u32, y0: u32, x1: u32, y1: u32) {
+    // Everything that lies half a dot or less beyond its edges, with values 16 and 17 for the distances across and along.
+    let l: u32 = f32_sqrt(f32_add(f32_mul(dx, dx), f32_mul(dy, dy)));
+    let ux: u32 = f32_div(dx, l);
+    let uy: u32 = f32_div(dy, l);
+    let r_: u32 = f32_mul(f32_add(ln_width, ONE_32), 0x43800000);
+    at_ref[16] = 0;
+    per_x[16] = f32_neg(uy);
+    per_y[16] = ux;
+    at_ref[17] = 0;
+    per_x[17] = ux;
+    per_y[17] = uy;
+    smooth_n = 1;
+    smooth_w = f32_mul(f32_add(ln_width, ONE_32), HALF_32);
+    smooth_l = f32_add(f32_mul(l, PER_DOT), HALF_32);
+    let ox: u32 = f32_int(f32_mul(f32_neg(uy), r_));
+    let oy: u32 = f32_int(f32_mul(ux, r_));
+    let ex: u32 = f32_int(f32_mul(ux, 0x43800000));
+    let ey: u32 = f32_int(f32_mul(uy, 0x43800000));
+    add_edge(0, x0 - ox - ex, y0 - oy - ey, x1 - ox + ex, y1 - oy + ey, 0);
+    add_edge(1, x1 - ox + ex, y1 - oy + ey, x1 + ox + ex, y1 + oy + ey, 0);
+    add_edge(2, x1 + ox + ex, y1 + oy + ey, x0 + ox - ex, y0 + oy - ey, 0);
+    add_edge(3, x0 + ox - ex, y0 + oy - ey, x0 - ox - ex, y0 - oy - ey, 0);
+    begin_edges(4, smin(y0, y1) - MID - f32_int(r_), smax(y0, y1) + MID + f32_int(r_));
+  }
+  reg pt_size: u32 = ONE_32;
+  reg pt_smooth: u1;
+  proc draw_point(a: u32) {
+    let v: u32 = a * VW;
+    tx_quick = is_quick();
+    tx_level = is_quick() & ~tx_nicest;
+    for i: u32 in 0..16 { if matters(i) == 1 { at_ref[i] = corner_v(v, i); per_x[i] = 0; per_y[i] = 0; } }
+    if ra_offset == 1 { at_ref[8] = f32_add(at_ref[8], f32_mul(of_units, 0x33800001)); }
+    ra_line = 0;
+    smooth_n = 0;
+    ref_x = gv[v + V_PX];
+    ref_y = gv[v + V_PY];
+    let x: u32 = fixed(ref_x);
+    let y: u32 = fixed(ref_y);
+    if pt_smooth == 1 {
+      smooth_n = 2;
+      smooth_w = f32_mul(f32_add(pt_size, ONE_32), HALF_32);
+      at_ref[16] = 0;
+      per_x[16] = ONE_32;
+      per_y[16] = 0;
+      at_ref[17] = 0;
+      per_x[17] = 0;
+      per_y[17] = ONE_32;
+      let r_: u32 = f32_int(f32_mul(smooth_w, DOTS));
+      square(x - r_, y - r_, x + r_, y + r_);
+      return;
+    }
+    // A square of whole dots: about the middle of the dot that it lies in when their number is odd, or else about the nearest corner of dots.
+    let n: u32 = max(1, f32_int(pt_size));
+    let l: u32 = (sar(n[0] == 1 ? x : x + MID, 9) - (n >> 1)) << 9;
+    let t_n: u32 = (sar(n[0] == 1 ? y : y + MID, 9) - (n >> 1)) << 9;
+    square(l, t_n, l + (n << 9), t_n + (n << 9));
+  }
+  proc square(l: u32, t_n: u32, r_: u32, b: u32) {
+    ra_far = 0;
+    dither = 0;
+    ready_ways();
+    add_edge(0, l, t_n, r_, t_n, 0);
+    add_edge(1, r_, t_n, r_, b, 0);
+    add_edge(2, r_, b, l, b, 0);
+    add_edge(3, l, b, l, t_n, 0);
+    begin_edges(4, t_n, b);
+  }
+
+  // ----- rows -------------------------------------------------------------------------------------------------------
+
+  proc raster_tick() {
+    if ra_kind == RA_CLEAR { clear_step(); return; }
+    var left: u32 = 256;
+    for i: u32 in 0..64 {
+      if left == 0 { return; }
+      if sp_n == 0 {
+        if ra_y == ra_end {
+          ra_on = 0;
+          if ra_line != 0 { dash_n = dash_n + dash_long; }
+          return;
+        }
+        next_row();
+      } else {
+        let n: u32 = min(left, min(sp_n, 64));
+        if even != 0 { draw_even(n); } else { draw_dots(n); }
+        left = left - n;
+      }
+    }
+  }
+  // Which dots of the next row lie within the edges, and what they begin with.
+  proc next_row() {
+    let y: u32 = ra_y;
+    ra_y = y + 1;
+    var l: u32 = ra_l;
+    var r_: u32 = ra_r;
+    for i: u32 in 0..4 {
+      if ed_way[i] != 0 {
+        let x: u64 = ed_x[i];
+        if ed_way[i] == 1 {
+          if x[63] == 0 { l = x >= 0x10000 ? r_ : smax(l, x[31:0]); }
+        } else if x[63] == 1 { r_ = 0; } else if x < 0x10000 { r_ = smin(r_, x[31:0] + 1); }
+        let parts_n: u64 = ed_x_part[i] + ed_dx_part[i];
+        let passed_n: u1 = parts_n >= ed_by[i];
+        ed_x[i] = x + ed_dx[i] + zext(passed_n, 64);
+        ed_x_part[i] = passed_n == 1 ? parts_n - ed_by[i] : parts_n;
+      }
+    }
+    if slt(l, r_) == 0 { return; }
+    sp_x = l;
+    sp_y = y;
+    sp_n = r_ - l;
+    if ways_n != 0 {
+      let dx: u32 = f32_sub(f32_add(f32_from_i32(l), HALF_32), ref_x);
+      let dy: u32 = f32_sub(f32_add(f32_from_i32(y), HALF_32), ref_y);
+      for i: u32 in 0..WAYS { if i < ways_n { begin_way(zext(ways[i], 32), dx, dy); } }
+    }
+  }
+
+  // ----- dots -------------------------------------------------------------------------------------------------------
+
+  fn passes(way: u4, a: u32, b: u32) -> u1 {
+    match way {
+      1 => { return 0; }
+      2 => { return a < b; }
+      3 => { return a == b; }
+      4 => { return a <= b; }
+      5 => { return a > b; }
+      6 => { return a != b; }
+      7 => { return a >= b; }
+      _ => { return 1; }
+    }
+  }
+  fn stencil_after(way: u4, v: u8) -> u8 {
+    match way {
+      2 => { return 0; }
+      3 => { return st_ref; }
+      4 => { return v == 255 ? v : v + 1; }
+      5 => { return v == 0 ? v : v - 1; }
+      6 => { return ~v; }
+      7 => { return v + 1; }
+      8 => { return v - 1; }
+      _ => { return v; }
+    }
+  }
+  fn part8(v: u32) -> u32 { return v[31] == 1 ? 0 : (v >= 0x01000000 ? 255 : zext(v[23:16], 32)); }   // of a colour in parts of 2^16
+  fn times8(a: u32, b: u32) -> u32 { let p: u32 = a * b + 128; return (p + (p >> 8)) >> 8; }          // a * b / 255, to the nearest
+  fn hold8(v: u32) -> u32 { return v[31] == 1 ? 0 : min(v, 255); }
+  fn each_times(a: u32, b: u32) -> u32 {
+    return (times8(a >> 24, b >> 24) << 24) | (times8(zext(a[23:16], 32), zext(b[23:16], 32)) << 16) | (times8(zext(a[15:8], 32), zext(b[15:8], 32)) << 8) | times8(zext(a[7:0], 32), zext(b[7:0], 32));
+  }
+  fn each_plus(a: u32, b: u32) -> u32 {
+    let x: u32 = (a & 0x00FF00FF) + (b & 0x00FF00FF);
+    let y: u32 = ((a >> 8) & 0x00FF00FF) + ((b >> 8) & 0x00FF00FF);
+    let xo: u32 = ((x >> 8) & 0x00010001) * 255;
+    let yo: u32 = ((y >> 8) & 0x00010001) * 255;
+    return ((x | xo) & 0x00FF00FF) | (((y | yo) & 0x00FF00FF) << 8);
+  }
+  fn all_of(v: u32) -> u32 { return v * 0x01010101; }
+
+  // What is lost when a colour is made a whole number is spread over the dots about: before that, a dot's colour gets this of 16 parts more.
+  const DITHER: u4[16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+  reg dither: u1;
+  reg ra_whole: u1;            // the whole view lies in the picture
+  // Most shapes have one colour and need little else: 1 no more than that, 2 mixed with what is there, 3 a smooth line or point.
+  reg even: u2;
+  reg even_c: u32;             // its colour
+  reg even_fine: u64;
+  reg even_add: u32;           // for 2: what is added to each part of the colour that is there
+  reg even_left: u32;          // and how much of 256 of that stays; 0: all
+  proc ready_even() {
+    even = 0;
+    let dashed: u1 = dash_on == 1 && ra_line != 0;
+    let woven: u1 = weave_on == 1 && pg_kind == 3 && ra_line == 0;
+    if tx_n != 0 || fg_on == 1 || sc_on == 1 || al_on == 1 || z_on == 1 || st_on == 1 || dashed == 1 || woven == 1 || dither == 1 || ra_mask != NEVER || (bl_on == 0 && lo_on == 1) { return; }
+    if (step_i[0] | step_i[1] | step_i[2] | step_i[3]) != 0 { return; }
+    for i: u32 in 0..4 { if per_y[i][30:0] != 0 { return; } }
+    even_c = (part8(now_i[3]) << 24) | (part8(now_i[0]) << 16) | (part8(now_i[1]) << 8) | part8(now_i[2]);
+    if smooth_n != 0 { even = bl_on == 1 ? 3 : 0; return; }
+    if bl_on == 0 { even = 1; return; }
+    even_fine = (zext(fine8(now_i[3]), 64) << 48) | (zext(fine8(now_i[0]), 64) << 32) | (zext(fine8(now_i[1]), 64) << 16) | zext(fine8(now_i[2]), 64);
+    if bl_from == 5 && (bl_to == 2 || (bl_to == 6 && by_direct3d == 0 && bl_solid != 0)) && bl_op == 1 {
+      even = 2;
+      // Blending with nothing leaves what the shape itself has a part in.
+      even_add = blended(even_fine, 0);
+      even_left = bl_to == 2 ? 0 : 256 - (even_fine[63:56] == 0 ? 1 : zext(even_fine[63:56], 32));
+    }
+  }
+  fn added(a: u32, b: u32) -> u32 {            // each part of two colours, up to 255
+    let l: u32 = (a & 0xFF00FF) + (b & 0xFF00FF);
+    let h: u32 = ((a >> 8) & 0xFF00FF) + ((b >> 8) & 0xFF00FF);
+    let l_: u32 = l | ((l & 0x01000100) - ((l >> 8) & 0x00010001));
+    let h_: u32 = h | ((h & 0x01000100) - ((h >> 8) & 0x00010001));
+    return (l_ & 0xFF00FF) | ((h_ & 0xFF00FF) << 8);
+  }
+  proc draw_even(n: u32) {
+    let p: u32 = ra_colours + sp_y * ra_pitch + sp_x;
+    let c: u32 = even_c;
+    if even == 1 {
+      for i: u32 in 0..64 { if i < n { video[p + i] = c; } }
+    } else if even == 2 {
+      let more: u32 = even_add;
+      let left: u32 = even_left;
+      if left == 0 {
+        for i: u32 in 0..64 { if i < n { video[p + i] = added(video[p + i] | bl_solid, more); } }
+      } else {
+        for i: u32 in 0..64 {
+          if i < n {
+            let d: u32 = video[p + i] | bl_solid;
+            video[p + i] = more + ((((d & 0xFF00FF) * left) >> 8) & 0xFF00FF) + ((((d >> 8) & 0xFF00FF) * left) & 0xFF00FF00);
+          }
+        }
+      }
+    } else {
+      for i: u32 in 0..64 {
+        if i < n {
+          let own_a: u32 = times8(c >> 24, coverage(i));
+          if own_a != 0 { video[p + i] = blended(four((c & 0xFFFFFF) | (own_a << 24)), video[p + i] | bl_solid); }
+        }
+      }
+      let by: u32 = f32_from_i32(n);
+      now_f[16] = f32_add(now_f[16], f32_mul(per_x[16], by));
+      now_f[17] = f32_add(now_f[17], f32_mul(per_x[17], by));
+    }
+    sp_x = sp_x + n;
+    sp_n = sp_n - n;
+  }
+  proc draw_dots(n: u32) {
+    let y: u32 = sp_y;
+    let row: u32 = y * ra_pitch;
+    let deep: u1 = z_on == 1 || st_on == 1;
+    let odd: u1 = smooth_n != 0 || (dash_on == 1 && ra_line != 0) || (weave_on == 1 && pg_kind == 3 && ra_line == 0);
+    var x: u32 = sp_x;
+    var r8: u32 = now_i[0];
+    var g8_: u32 = now_i[1];
+    var b8: u32 = now_i[2];
+    var a8: u32 = now_i[3];
+    var f8: u32 = now_i[4];
+    var z: u64 = now_z;
+    let dr: u32 = step_i[0];
+    let dg: u32 = step_i[1];
+    let db: u32 = step_i[2];
+    let da: u32 = step_i[3];
+    let df: u32 = step_i[4];
+    for i: u32 in 0..64 {
+      if i < n {
+        var on: u1 = 1;
+        var z24: u32 = 0;
+        var old: u32 = 0;
+        var z_good: u1 = 1;
+        if deep == 1 {
+          z24 = z[63] == 1 ? 0 : (z[62:40] != 0 ? 0xFFFFFF : zext(z[39:16], 32));
+          old = video[ra_depths + row + x];
+          z_good = z_on == 0 || passes(z_way, z24, old & 0xFFFFFF) == 1;
+          on = z_good | st_on;
+        }
+        let more: u32 = dither == 1 ? zext(DITHER[((y & 3) << 2) + (x & 3)], 32) << 12 : 0;
+        var c: u32 = (part8(a8) << 24) | (part8(r8 + more) << 16) | (part8(g8_ + more) << 8) | part8(b8 + more);
+        if on == 1 && odd == 1 {
+          if smooth_n != 0 { c = (c & 0xFFFFFF) | (times8(c >> 24, coverage(i)) << 24); on = c[31:24] != 0; }
+          else if ra_line != 0 {
+            let at_n: u32 = ra_line == 1 ? x - dash_from : y - dash_from;
+            on = (dash_bits >> (((dash_n + (at_n[31] == 1 ? 0 - at_n : at_n)) / dash_each) & 15))[0];
+          } else { on = (gs[G_POLY_PATTERN + ((ra_height - 1 - y) & 31)] >> (31 - (x & 31)))[0]; }
+        }
+        if on == 1 {
+          var fine: u64 = 0;             // the same in parts of 256, for blending
+          if bl_on == 1 || fg_on == 1 { fine = smooth_n == 0 ? (zext(fine8(a8), 64) << 48) | (zext(fine8(r8), 64) << 32) | (zext(fine8(g8_), 64) << 16) | zext(fine8(b8), 64) : four(c); }
+          if tx_n != 0 { add_textures(i, c, r8, g8_, b8, smooth_n == 0 ? a8 : ((c >> 24) << 16) | 0xFFFF); c = tx_colour; fine = tx_fine; on = ~ra_keyed | (tx_found != 0); }
+          if sc_on == 1 { c = each_plus(c, (part8(now_i[5] + i * step_i[5]) << 16) | (part8(now_i[6] + i * step_i[6]) << 8) | part8(now_i[7] + i * step_i[7])); fine = four(c); }
+          if fg_on == 1 {
+            let left: u32 = fg_by_dot == 1 ? f32_int(f32_mul(fog_left(f32_add(now_f[4], f32_mul(per_x[4], f32_from_i32(i))) & 0x7FFFFFFF), 0x47800000)) : (f8[31] == 1 ? 0 : min((f8 >> 8) + (f8 >> 16), 65536));
+            var v4: u64 = fine & 0xFFFF000000000000;
+            for j: u32 in 0..3 {
+              let e: u32 = (zext((fine >> (j << 4))[15:0], 32) * left + zext((fg_fine >> (j << 4))[15:0], 32) * (65536 - left)) >> 16;
+              v4 = v4 | (zext(e, 64) << (j << 4));
+            }
+            fine = v4;
+            c = whole4(fine);
+          }
+          if al_on == 1 { on = passes(al_way, c >> 24, zext(al_ref, 32)); }
+          if on == 1 && deep == 1 {
+            var st_v: u32 = old >> 24;
+            if st_on == 1 {
+              let good: u1 = passes(st_way, zext(st_ref & st_mask, 32), st_v & zext(st_mask, 32));
+              let new_v: u8 = stencil_after(good == 0 ? st_fail : (z_good == 0 ? st_deep : st_pass), st_v[7:0]);
+              st_v = (st_v & zext(~st_write, 32)) | zext(new_v & st_write, 32);
+              on = good & z_good;
+            }
+            video[ra_depths + row + x] = (st_v << 24) | (on == 1 && z_on == 1 && z_write == 1 ? z24 : old & 0xFFFFFF);
+          }
+          if on == 1 {
+            let p: u32 = ra_colours + row + x;
+            if bl_on == 1 { c = blended(fine, video[p] | bl_solid); }
+            else if lo_on == 1 { c = with_bits(c & ~bl_solid, video[p]); }
+            video[p] = ra_mask == NEVER ? c : (c & ra_mask) | (video[p] & ~ra_mask);
+          }
+        }
+        x = x + 1;
+        r8 = r8 + dr;
+        g8_ = g8_ + dg;
+        b8 = b8 + db;
+        a8 = a8 + da;
+        f8 = f8 + df;
+        z = z + step_z;
+      }
+    }
+    sp_x = x;
+    sp_n = sp_n - n;
+    if sp_n != 0 {
+      now_i[0] = r8;
+      now_i[1] = g8_;
+      now_i[2] = b8;
+      now_i[3] = a8;
+      now_i[4] = f8;
+      for j: u32 in 5..8 { now_i[j] = now_i[j] + n * step_i[j]; }
+      now_z = z;
+      let by: u32 = f32_from_i32(n);
+      now_f[4] = f32_add(now_f[4], f32_mul(per_x[4], by));
+      for j: u32 in 9..WAYS { now_f[j] = f32_add(now_f[j], f32_mul(per_x[j], by)); }
+    }
+  }
+  fn mix8(a: u8, b: u8, n: u32) -> u32 {       // n of 255 parts of b, the rest of a
+    let p: u32 = zext(a, 32) * (255 - n) + zext(b, 32) * n + 128;
+    return (p + (p >> 8)) >> 8;
+  }
+  // How much of dot i of the row a smooth line or point covers, of 255.
+  fn coverage(i: u32) -> u32 {
+    let d: u32 = f32_from_i32(i);
+    let u: u32 = f32_add(now_f[16], f32_mul(per_x[16], d));
+    let v: u32 = f32_add(now_f[17], f32_mul(per_x[17], d));
+    if smooth_n == 2 { return part8(f32_int(f32_mul(f32_sub(smooth_w, f32_sqrt(f32_add(f32_mul(u, u), f32_mul(v, v)))), 0x4B7F0000)) + 0x8000); }
+    let side: u32 = f32_part(f32_sub(smooth_w, u & 0x7FFFFFFF));
+    let ends: u32 = f32_part(f32_min(f32_add(v, HALF_32), f32_sub(smooth_l, v)));
+    return f32_int(f32_mul(f32_mul(side, ends), 0x437F0000));
+  }
+  fn with_bits(s: u32, d: u32) -> u32 {
+    match lo_way {
+      0 => { return 0; }
+      1 => { return s & d; }
+      2 => { return s & ~d; }
+      3 => { return s; }
+      4 => { return ~s & d; }
+      5 => { return d; }
+      6 => { return s ^ d; }
+      7 => { return s | d; }
+      8 => { return ~(s | d); }
+      9 => { return ~(s ^ d); }
+      10 => { return ~d; }
+      11 => { return s | ~d; }
+      12 => { return ~s; }
+      13 => { return ~s | d; }
+      14 => { return ~(s & d); }
+      _ => { return 0xFFFFFFFF; }
+    }
+  }
+  fn fine8(v: u32) -> u32 { return v[31] == 1 ? 0 : (v >= 0x00FF0000 ? 0xFF00 : v >> 8); }
+  // How much of part i counts, of 65536. What is found from a colour is held a little below 1, as Windows' OpenGL has it.
+  fn share(way: u5, s: u64, d: u32, i: u32) -> u32 {
+    let own: u32 = zext((s >> (i << 4))[15:0], 32);
+    let alpha: u32 = zext(s[63:48], 32);
+    match way {
+      1 => { return 0; }
+      2 => { return 65536; }
+      3 => { return part_16(own); }
+      4 => { return left_16(own); }
+      5 => { return part_16(alpha); }
+      6 => { return left_16(alpha); }
+      7 => { return 65536 - left_16((d >> 24) << 8); }
+      8 => { return left_16((d >> 24) << 8); }
+      9 => { return part_16(((d >> (i << 3)) & 255) << 8); }
+      10 => { return left_16(((d >> (i << 3)) & 255) << 8); }
+      11 => { return i == 3 ? 65536 : min(part_16(alpha), left_16((d >> 24) << 8)); }
+      14 => { return part_16(((bl_colour >> (i << 3)) & 255) << 8); }
+      _ => { return left_16(((bl_colour >> (i << 3)) & 255) << 8); }
+    }
+  }
+  fn part_16(v: u32) -> u32 { let p: u32 = (v * 257) >> 8; return p + zext(by_direct3d & (p >= 0x8000), 32); }     // v of 255 * 256
+  fn left_16(v: u32) -> u32 { return v == 0 ? 65536 : part_16(0xFF00 - v); }
+  fn down1(v: u32) -> u32 { return v == 0 ? 0 : v - 1; }
+  fn blended(s: u64, d: u32) -> u32 {
+    if by_direct3d == 0 && bl_from == 5 && bl_to == 6 && (tx_n == 0 || tu[T_OP] != 2 || tu[T_OP_A] != 3) {
+      // Windows' OpenGL has a quicker way for this, which loses a little each time.
+      let a: u32 = down1(zext(s[63:56], 32));
+      let left: u32 = 255 - a;
+      return ((a * a + (d >> 24) * left) >> 8 << 24)
+        | ((((down1(zext(s[47:40], 32)) * a) >> 8) + ((zext(d[23:16], 32) * left) >> 8)) << 16)
+        | ((((down1(zext(s[31:24], 32)) * a) >> 8) + ((zext(d[15:8], 32) * left) >> 8)) << 8)
+        | (((down1(zext(s[15:8], 32)) * a) >> 8) + ((zext(d[7:0], 32) * left) >> 8));
+    }
+    var v: u32 = 0;
+    for i: u32 in 0..4 {
+      let own: u32 = zext((s >> (i << 4))[15:0], 32);
+      let there_: u32 = ((d >> (i << 3)) & 255) << 8;
+      if bl_op == 4 || bl_op == 5 { v = v | ((bl_op == 4 ? min(own, there_) : max(own, there_)) >> 8 << (i << 3)); }
+      else {
+        let a: u32 = (own * share(bl_from, s, d, i)) >> 8;
+        let b: u32 = (there_ * share(bl_to, s, d, i)) >> 8;
+        let e: u32 = bl_op == 1 ? a + b : (bl_op == 2 ? (a > b ? a - b : 0) : (b > a ? b - a : 0));
+        v = v | (min(e >> 16, 255) << (i << 3));
+      }
+    }
+    return v;
+  }
+
+  // ----- texels -----------------------------------------------------------------------------------------------------
+
+  // Texel number v along a side of n, for a place that may lie beyond its edges: 0xFFFFFFFF is the border.
+  fn wrapped(way: u32, v: u32, n: u32) -> u32 {
+    match way {
+      1 => { return (n & (n - 1)) == 0 ? v & (n - 1) : (v[31] == 1 ? n - 1 - (~v % n) : v % n); }
+      2 => { let w: u32 = v[31] == 1 ? ~v : v; let m: u32 = w % (n << 1); return m >= n ? (n << 1) - 1 - m : m; }
+      3 => { return v[31] == 1 ? 0 : min(v, n - 1); }
+      _ => { return v < n ? v : 0xFFFFFFFF; }
+    }
+  }
+  fn texel(t_n: u32, l: u32, x: u32, y: u32) -> u32 {
+    let u: u32 = wrapped(tu[t_n * TU + T_WRAP_U], x, tl_w[(t_n << 4) + l]);
+    let v: u32 = wrapped(tu[t_n * TU + T_WRAP_V], y, tl_h[(t_n << 4) + l]);
+    return u == 0xFFFFFFFF || v == 0xFFFFFFFF ? tu[t_n * TU + T_BORDER] : video[tl_at[(t_n << 4) + l] + v * tl_w[(t_n << 4) + l] + u];
+  }
+  // What a texture has at a place is four numbers in parts of 256, each in 16 bits.
+  fn four(c: u32) -> u64 {
+    let v: u64 = zext(c, 64);
+    return ((v & 0xFF) | ((v & 0xFF00) << 8) | ((v & 0xFF0000) << 16) | ((v & 0xFF000000) << 24)) << 8;
+  }
+  fn whole4(v: u64) -> u32 { return cat(v[63:56], v[47:40], v[31:24], v[15:8]); }
+  fn mix4(a: u64, b: u64, n: u32) -> u64 {     // n of 256 parts of b, the rest of a, for each
+    var v: u64 = 0;
+    for i: u32 in 0..4 {
+      let p: u32 = zext((a >> (i << 4))[15:0], 32) * (256 - n) + zext((b >> (i << 4))[15:0], 32) * n;
+      v = v | (zext(p[23:8], 64) << (i << 4));
+    }
+    return v;
+  }
+  // Of four texels: n of 65536 parts of the right ones, m of the lower ones.
+  fn mix_texels(a: u32, b: u32, c: u32, d: u32, n: u32, m: u32) -> u64 {
+    let nn: u64 = zext(n, 64);
+    let left_n: u64 = 65536 - nn;
+    let mm: u64 = zext(m, 64);
+    let top_n: u64 = 65536 - mm;
+    let e0: u64 = two_parts(a) * left_n + two_parts(b) * nn;
+    let e1: u64 = two_parts(a >> 8) * left_n + two_parts(b >> 8) * nn;
+    let f0: u64 = two_parts(c) * left_n + two_parts(d) * nn;
+    let f1: u64 = two_parts(c >> 8) * left_n + two_parts(d >> 8) * nn;
+    let b_: u64 = (e0 & 0xFFFFFFFF) * top_n + (f0 & 0xFFFFFFFF) * mm;
+    let g_: u64 = (e1 & 0xFFFFFFFF) * top_n + (f1 & 0xFFFFFFFF) * mm;
+    let r_: u64 = (e0 >> 32) * top_n + (f0 >> 32) * mm;
+    let a_: u64 = (e1 >> 32) * top_n + (f1 >> 32) * mm;
+    return cat(a_[39:24], r_[39:24], g_[39:24], b_[39:24]);
+  }
+  fn two_parts(c: u32) -> u64 { let v: u64 = zext(c, 64); return (v & 0xFF) | ((v & 0xFF0000) << 16); }
+  // What level l has at a place in parts of 2^16 of a texel of the largest level.
+  fn sampled(t_n: u32, l: u32, u: u32, v: u32, mixed_n: u1) -> u64 {
+    var x: u32 = sar(u, l);
+    var y: u32 = sar(v, l);
+    if l != 0 {                // a level may have fewer texels than half the one before
+      x = scaled_to(u, tl_w[t_n << 4], tl_w[(t_n << 4) + l]);
+      y = scaled_to(v, tl_h[t_n << 4], tl_h[(t_n << 4) + l]);
+    }
+    // GL_CLAMP holds the place itself between the edges.
+    if tu[t_n * TU + T_WRAP_U] == 5 { x = x[31] == 1 ? 0 : min(x, tl_w[(t_n << 4) + l] << 16); if mixed_n == 0 { x = min(x, (tl_w[(t_n << 4) + l] << 16) - 1); } }
+    if tu[t_n * TU + T_WRAP_V] == 5 { y = y[31] == 1 ? 0 : min(y, tl_h[(t_n << 4) + l] << 16); if mixed_n == 0 { y = min(y, (tl_h[(t_n << 4) + l] << 16) - 1); } }
+    if mixed_n == 0 {
+      let v4: u64 = four(texel(t_n, l, sar(x, 16), sar(y, 16)));
+      return tx_quick == 0 ? v4 : v4 - (((v4 + 0xFF00FF00FF00FF00) >> 16) & 0x0001000100010001);
+    }
+    x = x - 0x8000;
+    y = y - 0x8000;
+    let i: u32 = sar(x, 16);
+    let j: u32 = sar(y, 16);
+    return mix_texels(texel(t_n, l, i, j), texel(t_n, l, i + 1, j), texel(t_n, l, i, j + 1), texel(t_n, l, i + 1, j + 1), zext(x[15:0], 32), zext(y[15:0], 32));
+  }
+  fn scaled_to(u: u32, from: u32, to: u32) -> u32 { return ((sext(u, 64) * zext(to, 64)) / zext(from, 64))[31:0]; }
+  // The logarithm to the base 2 of a real number above 0, in parts of 256. Windows' OpenGL takes it as even between the powers of 2.
+  fn log2(a: u32) -> u32 {
+    let m: u32 = zext(a[22:15], 32);
+    return ((zext(a[30:23], 32) - 127) << 8) + m + (by_direct3d == 0 ? 0 : (m * (256 - m) * 88) >> 16);
+  }
+  reg tx_found: u32;           // what the last texture had
+  reg tx_colour: u32;
+  reg tx_fine: u64;            // the same in parts of 256
+  reg tx_product: u1;          // a texture alone, that the shape's colour is multiplied with
+  // `own` is the dot's own colour, and red_n to alpha_n are its parts in parts of 2^16.
+  proc add_textures(i: u32, own: u32, red_n: u32, green_n: u32, blue_n: u32, alpha_n: u32) {
+    var c: u32 = own;
+    var fine: u64 = four(own);
+    let d: u32 = f32_from_i32(i);
+    for t_n: u32 in 0..2 {
+      if t_n < tx_n && tu[t_n * TU + T_ON] == 1 {
+        let q0: u32 = 10 + t_n * 3;
+        let s_: u32 = f32_add(now_f[q0], f32_mul(per_x[q0], d));
+        let t_: u32 = f32_add(now_f[q0 + 1], f32_mul(per_x[q0 + 1], d));
+        let q_: u32 = f32_add(now_f[q0 + 2], f32_mul(per_x[q0 + 2], d));
+        // (The nicest of the quicker way comes to a little before the place.)
+        let by: u32 = f32_div(tx_quick == 1 && tx_level == 0 ? 0x3F7FFF00 : ONE_32, q_);
+        let w: u32 = f32_from_i32(tl_w[t_n << 4]);
+        let h: u32 = f32_from_i32(tl_h[t_n << 4]);
+        let u: u32 = f32_mul(f32_mul(s_, by), w);
+        let v: u32 = f32_mul(f32_mul(t_, by), h);
+        let uf: u32 = f32_floor16(u);
+        let vf: u32 = f32_floor16(v);
+        let mag: u1 = tu[t_n * TU + T_MAG][0];
+        let small: u1 = tu[t_n * TU + T_MIN][0];
+        let mip: u32 = tu[t_n * TU + T_MIP];
+        var found: u64 = 0;
+        if mip == 0 && mag == small {
+          found = sampled(t_n, 0, uf, vf, mag);
+        } else {
+          // How far a dot goes in the texture, to the right and downwards.
+          let ux: u32 = f32_mul(f32_sub(f32_mul(per_x[q0], w), f32_mul(u, per_x[q0 + 2])), by);
+          let vx_: u32 = f32_mul(f32_sub(f32_mul(per_x[q0 + 1], h), f32_mul(v, per_x[q0 + 2])), by);
+          let uy: u32 = f32_mul(f32_sub(f32_mul(per_y[q0], w), f32_mul(u, per_y[q0 + 2])), by);
+          let vy: u32 = f32_mul(f32_sub(f32_mul(per_y[q0 + 1], h), f32_mul(v, per_y[q0 + 2])), by);
+          let far2: u32 = f32_max(f32_add(f32_mul(ux, ux), f32_mul(vx_, vx_)), f32_add(f32_mul(uy, uy), f32_mul(vy, vy)));
+          let level: u32 = (far2[30:0] == 0 ? 0xFFFF0000 : sar(log2(far2), 1)) + f32_int(f32_mul(tu[t_n * TU + T_BIAS], 0x43800000));
+          let most: u32 = tu[t_n * TU + T_LEVELS] - 1;
+          if slt(mag == 1 && small == 0 && mip != 0 ? 128 : 0, level) == 0 { found = sampled(t_n, 0, uf, vf, mag); }
+          else if mip == 0 { found = sampled(t_n, 0, uf, vf, small); }
+          else if mip == 1 { found = sampled(t_n, min(level <= 128 ? 0 : (level + 127) >> 8, most), uf, vf, small); }
+          else {
+            let l: u32 = min(level >> 8, most);
+            found = sampled(t_n, l, uf, vf, small);
+            if l < most && level[7:0] != 0 { found = mix4(found, sampled(t_n, l + 1, uf, vf, small), zext(level[7:0], 32)); }
+          }
+        }
+        let found8: u32 = whole4(found);
+        if t_n == 0 && tx_product == 1 {
+          fine = (zext(tu[T_OP_A] == 4 ? part_of(found[63:48], alpha_n) : own >> 24 << 8, 64) << 48) | (zext(part_of(found[47:32], red_n), 64) << 32) | (zext(part_of(found[31:16], green_n), 64) << 16) | zext(part_of(found[15:0], blue_n), 64);
+          c = whole4(fine);
+        } else {
+          c = joined_with(t_n, own, c, found8);
+          fine = four(c);
+          if by_direct3d == 0 && tu[T_OP] == 2 { fine = (tu[T_OP_A] == 3 ? zext(fine8(alpha_n), 64) << 48 : fine & 0xFFFF000000000000) | ((found + (zext(tx_quick, 64) * 0x000100010001)) & 0xFFFFFFFFFFFF); }
+        }
+        tx_found = found8;
+      }
+    }
+    tx_colour = c;
+    tx_fine = fine;
+  }
+  fn part_of(v: u16, c: u32) -> u32 {          // of what a texture has, both in parts of 256
+    let h: u32 = c[31] == 1 ? 0 : min(c, 0xFF0000);
+    return ((zext(v, 64) * zext(h + (h >> 8) + (h >> 16) + ((h >> 16) == 255 ? 1 : 0), 64)) >> 24)[31:0];
+  }
+  fn f32_floor16(a: u32) -> u32 { return f64_add(f64_mul(f64_from_f32(a), 0x40F0000000000000), 0x4338000000000000)[31:0]; }
+  fn chosen(t_n: u32, what: u32, own: u32, before: u32, found: u32) -> u32 {
+    var v: u32 = 0;
+    match what & 15 {
+      0 => { v = own; }
+      1 => { v = before; }
+      2 => { v = found; }
+      3 => { v = tu[t_n * TU + T_FACTOR]; }
+      _ => { v = 0; }
+    }
+    if what[4] == 1 { v = ~v; }
+    return what[5] == 1 ? all_of(v >> 24) : v;
+  }
+  fn joined_with(t_n: u32, own: u32, before: u32, found: u32) -> u32 {
+    let b: u32 = t_n * TU;
+    let op: u32 = tu[b + T_OP];
+    let c: u32 = joined(op, chosen(t_n, tu[b + T_A1], own, before, found), chosen(t_n, tu[b + T_A2], own, before, found), op == 25 || op == 26 ? chosen(t_n, tu[b + T_A0], own, before, found) : 0, t_n, own, before, found);
+    if op == 24 { return c; }
+    let op_a: u32 = tu[b + T_OP_A];
+    let a: u32 = joined(op_a, chosen(t_n, tu[b + T_A1_A], own, before, found), chosen(t_n, tu[b + T_A2_A], own, before, found), op_a == 25 || op_a == 26 ? chosen(t_n, tu[b + T_A0_A], own, before, found) : 0, t_n, own, before, found);
+    return (c & 0xFFFFFF) | (a & 0xFF000000);
+  }
+  fn joined(op: u32, a: u32, b: u32, m: u32, t_n: u32, own: u32, before: u32, found: u32) -> u32 {
+    match op {
+      2 => { return a; }
+      3 => { return b; }
+      4 => { return each_times(a, b); }
+      5 => { let v: u32 = each_times(a, b); return each_plus(v, v); }
+      6 => { let v: u32 = each_times(a, b); let w: u32 = each_plus(v, v); return each_plus(w, w); }
+      7 => { return each_plus(a, b); }
+      8 | 9 => {
+        var v: u32 = 0;
+        for i: u32 in 0..4 { let e: u32 = ((a >> (i << 3)) & 255) + ((b >> (i << 3)) & 255) - 128; v = v | (hold8(op == 9 ? e << 1 : e) << (i << 3)); }
+        return v;
+      }
+      10 => { return ~each_plus(~a, b); }
+      11 => { return each_plus(a, each_times(~a, b)); }
+      12 => { return mix_by(b, a, all_of(own >> 24)); }
+      13 => { return mix_by(b, a, all_of(found >> 24)); }
+      14 => { return mix_by(b, a, all_of(tu[t_n * TU + T_FACTOR] >> 24)); }
+      15 => { return each_plus(a, each_times(b, ~all_of(found >> 24))); }
+      16 => { return mix_by(b, a, all_of(before >> 24)); }
+      18 => { return each_plus(a, each_times(all_of(a >> 24), b)); }
+      24 => {
+        var v: u32 = 0;
+        for i: u32 in 0..3 { v = v + (((a >> (i << 3)) & 255) - 128) * (((b >> (i << 3)) & 255) - 128); }
+        return all_of(v[31] == 1 ? 0 : min(v >> 6, 255));
+      }
+      25 => { return each_plus(m, each_times(a, b)); }
+      26 => { return mix_by(b, a, m); }
+      _ => { return before; }
+    }
+  }
+  fn mix_by(a: u32, b: u32, m: u32) -> u32 {   // m of b, the rest of a, each part by its own
+    var v: u32 = 0;
+    for i: u32 in 0..4 { v = v | (mix8((a >> (i << 3))[7:0], (b >> (i << 3))[7:0], (m >> (i << 3)) & 255) << (i << 3)); }
+    return v;
+  }
+
+  // ----- filling ----------------------------------------------------------------------------------------------------
+
+  reg cw_colour: u32;          // what the colours become, and cw_deep the depths
+  reg cw_deep: u32;
+  reg cw_deep_mask: u32;       // the bits of these that change
+  reg cw_x: u32;
+  reg cw_what: u2;             // 1 the colours, 2 the depths, 3 both
+  proc begin_fill(what: u2) {
+    if what == 0 || slt(ra_l, ra_r) == 0 || slt(ra_t, ra_b) == 0 { return; }
+    cw_what = what;
+    ra_kind = RA_CLEAR;
+    ra_y = ra_t;
+    ra_end = ra_b;
+    cw_x = ra_l;
+    ra_on = 1;
+  }
+  proc clear_step() {
+    let n: u32 = min(ra_r - cw_x, 256);
+    let p: u32 = ra_y * ra_pitch + cw_x;
+    if cw_what[0] == 1 {
+      let to: u32 = ra_colours + p;
+      if ra_mask == NEVER { for i: u32 in 0..256 { if i < n { video[to + i] = cw_colour; } } }
+      else { for i: u32 in 0..256 { if i < n { video[to + i] = (video[to + i] & ~ra_mask) | (cw_colour & ra_mask); } } }
+    }
+    if cw_what[1] == 1 {
+      let to: u32 = ra_depths + p;
+      if cw_deep_mask == NEVER { for i: u32 in 0..256 { if i < n { video[to + i] = cw_deep; } } }
+      else { for i: u32 in 0..256 { if i < n { video[to + i] = (video[to + i] & ~cw_deep_mask) | (cw_deep & cw_deep_mask); } } }
+    }
+    cw_x = cw_x + n;
+    if cw_x == ra_r {
+      cw_x = ra_l;
+      ra_y = ra_y + 1;
+      if ra_y == ra_end { ra_on = 0; }
+    }
+  }
+}

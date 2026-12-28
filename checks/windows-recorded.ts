@@ -13,8 +13,8 @@ import { libraries, OUT, type Program } from './windows-program.ts';
 import { RESULTS } from './windows-results.ts';
 
 export const SOURCES = [
-  'deflate/inflate', 'x86/x86', ...['windows-pc', 'memory', 'calls', 'files', 'loader', 'base', 'storage', 'texts', 'windows', 'messages', 'user', 'objects', 'blitter', 'shapes', 'fonts', 'draw', 'screen',
-    'dialogs', 'menus', 'directx', 'audio', 'others', 'hooks', 'images', 'crt', 'crt-texts', 'crt-numbers', 'crt-reals', 'crt-files', 'crt-time', 'api'].map((f) => `windows-pc/${f}`),
+  'webassembly/float', 'lua/elementary', 'deflate/inflate', 'x86/x86', ...['windows-pc', 'memory', 'calls', 'files', 'loader', 'base', 'storage', 'texts', 'windows', 'messages', 'user', 'objects', 'blitter', 'shapes', 'fonts', 'draw', 'screen',
+    'dialogs', 'menus', 'directx', 'audio', 'others', 'hooks', 'images', 'crt', 'crt-texts', 'crt-numbers', 'crt-reals', 'crt-files', 'crt-time', 'api', 'gl-lists', 'gl', 'gl-shapes', 'raster', 'gl-textures', 'gl-windows', 'gl-curves', 'glu'].map((f) => `windows-pc/${f}`),
 ].map((f) => `machines/${f}.ugm`);
 const [TICKS_MS, STEP_MS, LONGEST_MS] = [3200, 5, 2000];
 const ENDED = 4n;
@@ -23,18 +23,15 @@ const ENDED = 4n;
 export const resultsOf = (p: Program, told: Uint8Array): (string | null)[] =>
   p.cases.map(({ from, to, tidy }) => (to > told.length ? null : sha256(tidy ? tidy(told.slice(from, to)) : told.slice(from, to)).slice(0, 16)));
 
-export const windowsRecorded: Check = {
-  id: 'windows-recorded',
-  machine: 'windows-pc',
-  async run(env: CheckEnv): Promise<CheckResult> {
-    const m = wasm(elaborate(await Promise.all(SOURCES.map(async (file) => ({ file, text: await env.text(file) }))), 'windows_pc')) as WasmMachine;
-    const known = libraries(await env.text('machines/windows-pc/api.ugm'));
-    const cell = (name: string, at: number): number => Number(m.memValue(m.memSlot(name), at));
-    const bytes = (name: string, at: number, n: number): Uint8Array => Uint8Array.from({ length: n }, (_, i) => cell(name, at + i));
-    const waiting = m.held();
-    const items: ItemResult[] = [];
-    for (const sheet of SHEETS) {
-      const p = program(sheet, known);
+// A machine that runs such programs: it gives what a program told.
+export async function windows(env: CheckEnv): Promise<{ run(p: Program): Uint8Array; known: Map<string, string> }> {
+  const m = wasm(elaborate(await Promise.all(SOURCES.map(async (file) => ({ file, text: await env.text(file) }))), 'windows_pc')) as WasmMachine;
+  const cell = (name: string, at: number): number => Number(m.memValue(m.memSlot(name), at));
+  const bytes = (name: string, at: number, n: number): Uint8Array => Uint8Array.from({ length: n }, (_, i) => cell(name, at + i));
+  const waiting = m.held();
+  return {
+    known: libraries(await env.text('machines/windows-pc/api.ugm')),
+    run(p) {
       const file = p.build();
       m.hold(waiting);
       m.writeMemory(m.memSlot('file'), Uint32Array.from(file), 0);
@@ -42,7 +39,20 @@ export const windowsRecorded: Check = {
       for (let ms = 0; ms < LONGEST_MS && m.reg('doing') !== ENDED; ms += STEP_MS) m.run(TICKS_MS * STEP_MS, [], () => false);
       const files = m.heldMemory(m.memSlot('f_name'))!.length;
       const out = Array.from({ length: files }, (_, f) => f).find((f) => String.fromCharCode(...bytes('names', cell('f_name', f), cell('f_name_n', f))).toLowerCase().endsWith(`\\${OUT}`));
-      const got = resultsOf(p, out === undefined ? new Uint8Array(0) : bytes('disk', cell('f_at', out), cell('f_size', out)));
+      return out === undefined ? new Uint8Array(0) : bytes('disk', cell('f_at', out), cell('f_size', out));
+    },
+  };
+}
+
+export const windowsRecorded: Check = {
+  id: 'windows-recorded',
+  machine: 'windows-pc',
+  async run(env: CheckEnv): Promise<CheckResult> {
+    const { run, known } = await windows(env);
+    const items: ItemResult[] = [];
+    for (const sheet of SHEETS) {
+      const p = program(sheet, known);
+      const got = resultsOf(p, run(p));
       p.cases.forEach(({ name }, i) => {
         const same = got[i] !== null && got[i] === RESULTS[sheet.name][i];
         items.push({ id: `${sheet.name}: ${name}`, passed: same ? 1 : 0, total: 1, failures: same ? [] : [got[i] === null ? 'the program did not get there' : 'it told something else'] });

@@ -40,6 +40,12 @@
 // read their medium in parts, and dos_pc was given a CD-ROM drive and chips that answer at their own ports only. With the
 // drive and the boards before that, and without the name of the medium that a save changes, each board's canonical form is
 // the one pinned before too.
+//
+// Every pin was taken again when the x87 was given faster ways to normalize, round, divide, and take square roots, sines
+// and cosines (test/x87-host.test.ts and checks/x87-trans.ts compare its results), when what an instruction begins
+// with became a procedure of its own and the clocks of ENTER's levels were added in `clocks`, and when the x87 was given
+// its access to memory at once, which with TICK 0 is never taken (`fdirect` is 0). With these undone, each canonical form
+// is the one pinned before.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
@@ -49,20 +55,20 @@ import { canonicalHash } from './canonical.ts';
 
 // [the directory of machines/ whose sources the root needs, the root, the SHA-256 of its canonical form (above)].
 const PINS: [string, string, string][] = [
-  ['i8088', 'i8088', '864c165ecc5c10f4416c5e98ea97f7f8032899a7c62b9b0b5704979a94075881'],
-  ['i8088', 'i8088_bench', '0ffb75e37149f62d1922894fbff22dabfb8858b92af81b9734f01233a47be3b6'],
-  ['i386', 'i386', '0f78ec234abd9f0310b1edffd0b94e4d2d2457b4dfa6ec4a461b8bf2a60a5761'],
-  ['i386', 'i386ex', '7d7da0ab8862dcaf0fc14251b1205e51b571847681092ce6471a5eb9ff504109'],
-  ['i386', 'i386_bench', 'b874dc81b0e4c159dae1cd87ffa6ed867122ce65cbc441b8892346a2aba06ced'],
-  ['i386', 'i386_rom_bench', '8271128589d9a28cdb9fc797d3a06a59a7e850b4ac9426fb87f97ceaa2d0eae8'],
-  ['i387', 'i386_387', 'e639abfd15e63844c1e603cbf0c7c4c32125a70b7b1fb9928b79756a02a4692a'],
-  ['i387', 'i387_bench', '68bfe6395c2392a5ae68e6cc48b859d6ca6db74275d5edb94e295997c56af801'],
-  ['ibmpc', 'ibm_pc_xt', 'e7f23dd61ca3ee1f0fe575f9db8570b3a42ae491be105569a4441e4a8c7e57b0'],
-  ['ibmpc', 'ibm_pc_xt_ega', '454954cc4bb2ae3970a7b1d69ac4da269dc79296aa34adabc128cf2c1f8cc778'],
-  ['ibmpc', 'ibm_pc_xt_vga', 'f6ea69abbf5a6393e2ad14e4397ecb30c327501fa860ad823efa3e09c92fad66'],
-  ['ibmpc', 'ibm_pc_xt_vga_adlib', '00804b2bfb3f8f5910297c6be0e02ed657c3910bb45a1d52bbc2ed47e1341ddc'],
-  ['ibmpc', 'ibm_pc_xt_vga_sb', 'a31b6044d9778c2f8312acbdd8295e2b651e4c36c794775ea349abc6a05e7dea'],
-  ['dos-pc', 'dos_pc', 'a66d3c761db0126f3fdd0a56f61fe06e2966f333b97d4894178e7e7a686e7c42'],
+  ['i8088', 'i8088', '78ae301ce56d8e18f03401be5ed4f3e4fb59b06e41a61dc5b6af99e28138eeed'],
+  ['i8088', 'i8088_bench', '7f0a5a1040e67f343be579fc59561dae889557322d8e30c6f2a4bb22820b066a'],
+  ['i386', 'i386', '8524613d2b8b5426c22ad4514453ced0c8633b9c2092406e25a3ba5547fa235e'],
+  ['i386', 'i386ex', '8f52f71b563faf4ce8deeebf703a040519e0a8c5deb2b3570f866e230ad7f760'],
+  ['i386', 'i386_bench', '93790bb544ba82d41877536bc6e3c83d04aa0a5a6315529321f469f971992397'],
+  ['i386', 'i386_rom_bench', '6953edee49b8408643d9163008c85e605b992d137c9a01cfeabe7d6201238570'],
+  ['i387', 'i386_387', '724af114142a40596171dfc3d883f54516f85dfb047fe87ac6285b4cf1956b2d'],
+  ['i387', 'i387_bench', 'cb406ebff6e9a37954fa8adc64ed9adc9c09e3071251196f43ce41683acb4512'],
+  ['ibmpc', 'ibm_pc_xt', 'd61d33ba415ab7feb956804c7b18a2c9d19417f33ff82b9e42280d634161744b'],
+  ['ibmpc', 'ibm_pc_xt_ega', '0e2ce0973182c659711b7bb59efbd09d5c8584e1a27c13e932f70ba9eb87c021'],
+  ['ibmpc', 'ibm_pc_xt_vga', '7537d4810dbdf7822c9cf34f4d7beccba9f680e645faaa211e3af6afc737b5ee'],
+  ['ibmpc', 'ibm_pc_xt_vga_adlib', '28185f15b91093d7b7e553076403b290789a1e1c54dde2ce1c7c3d417c812418'],
+  ['ibmpc', 'ibm_pc_xt_vga_sb', '8bb0c88ac6e7aa90884586758d21d0e3ceb5eaf1d8c9441c56b78d30b3eefc89'],
+  ['dos-pc', 'dos_pc', '903f0fb1e5ad2c16b1f6e14842f9418c02c44207e40afd5fedfbf2b882ccbcce'],
 ];
 
 for (const [dir, root, pinned] of PINS) {

@@ -1,0 +1,870 @@
+// OpenGL's pictures: textures, dots that are drawn, copied and read, and the picture that a context draws and Windows shows.
+
+extend windows_pc {
+  // ----- video memory -----------------------------------------------------------------------------------------------
+
+  // The blocks of `video` that were given out, in the order in which they lie.
+  const VIDEO_BLOCKS: u32 = 8192;
+  mem vb_at: u32[VIDEO_BLOCKS];
+  mem vb_n: u32[VIDEO_BLOCKS];
+  reg vb_count: u32;
+  proc take_video(n: u32) {    // got: where n dots are free, or NEVER
+    var at_n: u32 = 0;
+    got = NEVER;
+    if vb_count == VIDEO_BLOCKS || n > (1 << VIDEO_BITS) { return; }
+    var i: u32 = VIDEO_BLOCKS;
+    for j: u32 in 0..VIDEO_BLOCKS {
+      if i == VIDEO_BLOCKS {
+        if j == vb_count { i = j; } else if vb_at[j] - at_n >= n { i = j; } else { at_n = vb_at[j] + vb_n[j]; }
+      }
+    }
+    if i == vb_count && (1 << VIDEO_BITS) - at_n < n { return; }
+    for j: u32 in 0..VIDEO_BLOCKS {
+      let l: u32 = vb_count - j;
+      if j < vb_count - i { vb_at[l] = vb_at[l - 1]; vb_n[l] = vb_n[l - 1]; }
+    }
+    vb_at[i] = at_n;
+    vb_n[i] = n;
+    vb_count = vb_count + 1;
+    got = at_n;
+  }
+  proc free_video(at_n: u32) {
+    var there_n: u1 = 0;
+    for j: u32 in 0..VIDEO_BLOCKS {
+      if j < vb_count {
+        if vb_at[j] == at_n { there_n = 1; }
+        if there_n == 1 && j + 1 < vb_count { vb_at[j] = vb_at[j + 1]; vb_n[j] = vb_n[j + 1]; }
+      }
+    }
+    if there_n == 1 { vb_count = vb_count - 1; }
+  }
+
+  // ----- textures ---------------------------------------------------------------------------------------------------
+
+  // Texture 0 is the one without a name for GL_TEXTURE_2D, and 1 the one for GL_TEXTURE_1D. Others lie where their names say, or up to 15 after.
+  const TEXTURES: u32 = 4096;
+  const TEXTURE_SIDE: u32 = 1024;
+  mem tx_name: u32[TEXTURES];
+  mem tx_dim: u2[TEXTURES];    // 0 it was never bound
+  mem tx_far: u32[TEXTURES];   // its filters and wraps: 15..0 when it is made smaller, then larger; 23..16 and 31..24 for s and t, from 0x2900
+  mem tx_near: u32[TEXTURES];
+  mem tx_edge: u32[TEXTURES * 4];              // the border's colour
+  mem tx_first: u32[TEXTURES];                 // its priority
+  const LEVELS: u32 = 16;
+  mem tv_at: u32[TEXTURES * LEVELS];           // where each level lies, plus 1
+  mem tv_size: u32[TEXTURES * LEVELS];         // its height, and its width above
+  mem tv_form: u16[TEXTURES * LEVELS];         // what the program asked it to hold
+  reg tx_next: u32 = 1;
+  proc begin_textures() {
+    for i: u32 in 0..TEXTURES { new_texture(i, 0); }
+    tx_dim[0] = 2;
+    tx_dim[1] = 1;
+  }
+  proc new_texture(i: u32, name: u32) {
+    tx_name[i] = name;
+    tx_dim[i] = 0;
+    tx_far[i] = 0x01012702;
+    tx_near[i] = 0x2601;
+    for j: u32 in 0..4 { tx_edge[(i << 2) + j] = 0; }
+    tx_first[i] = ONE_32;
+  }
+  fn texture_place(name: u32) -> u32 {         // or TEXTURES
+    if name == 0 { return TEXTURES; }
+    for i: u32 in 0..16 { let j: u32 = 2 + (name + i) % (TEXTURES - 2); if tx_name[j] == name { return j; } }
+    return TEXTURES;
+  }
+  proc name_texture(name: u32) {               // got: its place
+    got = texture_place(name);
+    if got != TEXTURES { return; }
+    for i: u32 in 0..16 { let j: u32 = 2 + (name + i) % (TEXTURES - 2); if tx_name[j] == 0 { new_texture(j, name); got = j; if name >= tx_next { tx_next = name + 1; } return; } }
+  }
+  proc drop_levels(i: u32) {
+    for l: u32 in 0..LEVELS { let j: u32 = i * LEVELS + l; if tv_at[j] != 0 { free_video(tv_at[j] - 1); tv_at[j] = 0; tv_size[j] = 0; } }
+  }
+  fn bound(target: u32) -> u32 {               // the place of the texture that commands for this target are about, or TEXTURES
+    if target == 0xDE1 { return gs[G_BOUND_2D] == 0 ? 0 : texture_place(gs[G_BOUND_2D]); }
+    if target == 0xDE0 { return gs[G_BOUND_1D] == 0 ? 1 : texture_place(gs[G_BOUND_1D]); }
+    return TEXTURES;
+  }
+  // glPushAttrib keeps the two bound textures' own numbers too.
+  proc keep_texture() {
+    for t_n: u32 in 0..2 {
+      let i: u32 = bound(t_n == 0 ? 0xDE1 : 0xDE0);
+      let q: u32 = G_TEX_KEPT + t_n * 6;
+      gs[q] = tx_far[i];
+      gs[q + 1] = tx_near[i];
+      for j: u32 in 0..4 { gs[q + 2 + j] = tx_edge[(i << 2) + j]; }
+    }
+  }
+  proc put_back_texture() {
+    for t_n: u32 in 0..2 {
+      let i: u32 = bound(t_n == 0 ? 0xDE1 : 0xDE0);
+      let q: u32 = G_TEX_KEPT + t_n * 6;
+      if i != TEXTURES {
+        tx_far[i] = gs[q];
+        tx_near[i] = gs[q + 1];
+        for j: u32 in 0..4 { tx_edge[(i << 2) + j] = gs[q + 2 + j]; }
+      }
+    }
+  }
+  proc texture_ways() {        // glTexParameter
+    let i: u32 = bound(ga[0]);
+    if i == TEXTURES { gl_fault(GL_ENUM); return; }
+    let v: u32 = f32_int(ga[2]);
+    gl_stale = 1;
+    match ga[1] {
+      0x2800 => { if v != 0x2600 && v != 0x2601 { gl_fault(GL_ENUM); return; } tx_near[i] = v; }
+      0x2801 => { if v != 0x2600 && v != 0x2601 && (v < 0x2700 || v > 0x2703) { gl_fault(GL_ENUM); return; } tx_far[i] = (tx_far[i] & 0xFFFF0000) | v; }
+      0x2802 | 0x2803 => {
+        if v != 0x2900 && v != 0x2901 { gl_fault(GL_ENUM); return; }
+        tx_far[i] = ga[1] == 0x2802 ? (tx_far[i] & 0xFF00FFFF) | ((v & 255) << 16) : (tx_far[i] & 0x00FFFFFF) | (v << 24);
+      }
+      0x1004 => { for j: u32 in 0..4 { tx_edge[(i << 2) + j] = f32_part(ga[2 + j]); } }
+      0x8066 => { tx_first[i] = f32_part(ga[2]); }
+      _ => { gl_fault(GL_ENUM); }
+    }
+  }
+  proc tell_texture() {        // glGetTexParameter
+    let i: u32 = bound(ga[0]);
+    if i == TEXTURES { gl_fault(GL_ENUM); return; }
+    match ga[1] {
+      0x2800 => { tell(0, tx_near[i]); }
+      0x2801 => { tell(0, tx_far[i] & 0xFFFF); }
+      0x2802 => { tell(0, 0x2900 + zext(tx_far[i][23:16], 32)); }
+      0x2803 => { tell(0, 0x2900 + zext(tx_far[i][31:24], 32)); }
+      0x1004 => { for j: u32 in 0..4 { tell(3, tx_edge[(i << 2) + j]); } }
+      0x8066 => { tell(3, tx_first[i]); }
+      0x8067 => { tell(1, 1); }
+      _ => { gl_fault(GL_ENUM); }
+    }
+  }
+  reg proxy_size: u32;         // what was asked about for the targets that hold nothing
+  reg proxy_form: u32;
+  proc tell_level() {          // glGetTexLevelParameter
+    let proxy: u1 = ga[0] == 0x8063 || ga[0] == 0x8064;
+    let i: u32 = proxy == 1 ? 0 : bound(ga[0]);
+    if i == TEXTURES { gl_fault(GL_ENUM); return; }
+    if ga[1] > 10 { gl_fault(GL_VALUE); return; }
+    let j: u32 = i * LEVELS + ga[1];
+    let size: u32 = proxy == 1 ? (proxy_size == 0 ? 0 : max(1, (proxy_size >> 16) >> ga[1]) << 16 | max(1, (proxy_size & 0xFFFF) >> ga[1])) : tv_size[j];
+    let form: u32 = proxy == 1 ? proxy_form : zext(tv_form[j], 32);
+    let base: u32 = size == 0 ? 0 : base_form(form);
+    match ga[2] {
+      0x1000 => { tell(0, size >> 16); }
+      0x1001 => { tell(0, size & 0xFFFF); }
+      0x1003 => { tell(0, size == 0 ? 1 : form); }
+      0x1005 => { tell(0, 0); }
+      0x805C | 0x805D | 0x805E => { tell(0, base == 0x1907 || base == 0x1908 ? 8 : 0); }
+      0x805F => { tell(0, base == 0x1908 || base == 0x1906 || base == 0x190A ? 8 : 0); }
+      0x8060 => { tell(0, base == 0x1909 || base == 0x190A ? 8 : 0); }
+      0x8061 => { tell(0, base == 0x8049 ? 8 : 0); }
+      _ => { gl_fault(GL_ENUM); }
+    }
+  }
+  // Which of the six kinds a texture's form is: GL_ALPHA, GL_LUMINANCE, GL_LUMINANCE_ALPHA, GL_INTENSITY, GL_RGB, GL_RGBA, or 0.
+  fn base_form(f: u32) -> u32 {
+    if f == 1 || f == 0x1909 || (f >= 0x803F && f <= 0x8042) { return 0x1909; }
+    if f == 2 || f == 0x190A || (f >= 0x8043 && f <= 0x8048) { return 0x190A; }
+    if f == 3 || f == 0x1907 || f == 0x2A10 || (f >= 0x804F && f <= 0x8054) { return 0x1907; }
+    if f == 4 || f == 0x1908 || (f >= 0x8055 && f <= 0x805B) { return 0x1908; }
+    if f == 0x1906 || (f >= 0x803B && f <= 0x803E) { return 0x1906; }
+    return f >= 0x8049 && f <= 0x804D ? 0x8049 : 0;
+  }
+  // What a texture of a kind keeps of a colour.
+  fn kept_of(base: u32, c: u32) -> u32 {
+    let r8: u32 = zext(c[23:16], 32);
+    match base {
+      0x1909 => { return 0xFF000000 | (r8 * 0x010101); }
+      0x190A => { return (c & 0xFF000000) | (r8 * 0x010101); }
+      0x1907 => { return c | 0xFF000000; }
+      0x1906 => { return c & 0xFF000000; }
+      0x8049 => { return r8 * 0x01010101; }
+      _ => { return c; }
+    }
+  }
+  fn pow2(v: u32) -> u1 { return v != 0 && (v & (v - 1)) == 0; }
+
+  // ----- rectangles of dots -----------------------------------------------------------------------------------------
+
+  // A piece of work on a rectangle, some dots in each tick: from the program's memory into a block of `video`, from the picture into one,
+  // from one, or the picture, into the program's memory. After that the block may be drawn (im_after).
+  reg im_on: u3;
+  const IM_IN: u3 = 1;
+  const IM_COPY: u3 = 2;
+  const IM_OUT: u3 = 3;
+  const IM_DRAW: u3 = 4;
+  const IM_DONE: u3 = 5;
+  reg im_after: u2;            // 1 the block is drawn as dots, 2 as a pattern of bits, and then given back
+  reg im_w: u32;
+  reg im_h: u32;
+  reg im_x: u32;
+  reg im_y: u32;
+  reg im_p: u32;               // the program's memory: the first dot, and the bytes from a row to the next
+  reg im_stride: u32;
+  reg im_form: u32;
+  reg im_type: u32;
+  reg im_swap: u1;
+  reg im_low: u1;              // the lowest bit of a byte comes first
+  reg im_bit: u32;             // the dots that are skipped before the first bit
+  reg im_v: u32;               // in `video`: the first dot, and from a row to the next, which may be upwards
+  reg im_v_next: u32;
+  reg im_from: u32;            // the same for what is copied
+  reg im_from_next: u32;
+  reg im_base: u32;            // the kind of texture that it becomes or is, or 0
+  reg im_solid: u1;            // the alpha that is read is 255
+  reg im_sum: u1;              // what is told as brightness is the sum of the colours
+  reg im_plain: u1;            // glPixelTransfer changes nothing
+  fn parts_of(form: u32) -> u32 {
+    match form {
+      0x1907 | 0x80E0 => { return 3; }
+      0x1908 | 0x80E1 => { return 4; }
+      0x190A => { return 2; }
+      0x1900 | 0x1901 | 0x1902 | 0x1903 | 0x1904 | 0x1905 | 0x1906 | 0x1909 => { return 1; }
+      _ => { return 0; }
+    }
+  }
+  fn type_size(t_n: u32) -> u32 { return t_n == 0x1400 || t_n == 0x1401 ? 1 : (t_n == 0x1402 || t_n == 0x1403 ? 2 : (t_n >= 0x1404 && t_n <= 0x1406 ? 4 : 0)); }
+  fn row_stride(w: u32, form: u32, kind: u32, align: u32) -> u32 {
+    let n: u32 = kind == 0x1A00 ? (w + 7) >> 3 : w * parts_of(form) * type_size(kind);
+    return (n + align - 1) & ~(align - 1);
+  }
+  // How many bytes such a rectangle takes, with what is skipped, whose storage ga[at_n] and the five after say.
+  fn image_bytes(w: u32, h: u32, form: u32, kind: u32, at_n: u32) -> u32 {
+    let stride: u32 = row_stride(ga[at_n + 2] == 0 ? w : ga[at_n + 2], form, kind, ga[at_n + 5]);
+    if w == 0 || h == 0 { return 0; }
+    return (h - 1 + ga[at_n + 3]) * stride + row_stride(w + ga[at_n + 4], form, kind, 1);
+  }
+  // Begins with the program's side: the storage is that of words at_n of ga, or with 40 of glPixelStore's for what is read.
+  proc image_side(w: u32, h: u32, form: u32, kind: u32, p: u32, at_n: u32) {
+    let out_n: u1 = at_n == 40;
+    let row: u32 = out_n == 1 ? gs[G_PACK + 2] : ga[at_n + 2];
+    let align: u32 = out_n == 1 ? gs[G_PACK + 5] : ga[at_n + 5];
+    let skip_y: u32 = out_n == 1 ? gs[G_PACK + 3] : ga[at_n + 3];
+    let skip_x: u32 = out_n == 1 ? gs[G_PACK + 4] : ga[at_n + 4];
+    im_swap = (out_n == 1 ? gs[G_PACK] : ga[at_n])[0];
+    im_low = (out_n == 1 ? gs[G_PACK + 1] : ga[at_n + 1])[0];
+    im_stride = row_stride(row == 0 ? w : row, form, kind, align);
+    im_p = p + skip_y * im_stride + (kind == 0x1A00 ? 0 : skip_x * parts_of(form) * type_size(kind));
+    im_bit = kind == 0x1A00 ? skip_x : 0;
+    im_form = form;
+    im_type = kind;
+    im_w = w;
+    im_h = h;
+    im_x = 0;
+    im_y = 0;
+    im_after = 0;
+    im_base = 0;
+    im_sum = 0;
+    im_solid = 0;
+    var plain: u1 = gs[G_MAP_COLOR] == 0;
+    for i: u32 in 0..4 { if gs[G_RED_SCALE + (i << 1) + (i == 0 ? 0 : 2)] != ONE_32 || gs[G_RED_SCALE + (i << 1) + (i == 0 ? 0 : 2) + 1][30:0] != 0 { plain = 0; } }
+    im_plain = plain;
+  }
+  fn turned2(v: u32) -> u32 { return im_swap == 1 ? (zext(v[7:0], 32) << 8) | zext(v[15:8], 32) : v; }
+  fn turned4(v: u32) -> u32 { return im_swap == 1 ? cat(v[7:0], v[15:8], v[23:16], v[31:24]) : v; }
+  // One part of a dot at p, of 255.
+  fn channel_at(p: u32) -> u32 {
+    match im_type {
+      0x1401 => { return g8(p); }
+      0x1400 => { let v: u32 = g8(p); return v[7] == 1 ? 0 : (v << 1) | (v >> 6); }
+      0x1403 => { return turned2(g16(p)) >> 8; }
+      0x1402 => { let v: u32 = turned2(g16(p)); return v[15] == 1 ? 0 : v >> 7; }
+      0x1405 => { return turned4(g32(p)) >> 24; }
+      0x1404 => { let v: u32 = turned4(g32(p)); return v[31] == 1 ? 0 : v >> 23; }
+      0x1406 => { return f32_int(f32_mul(f32_part(turned4(g32(p))), 0x437F0000)); }
+      _ => { return 0; }
+    }
+  }
+  fn index_at(p: u32, x: u32) -> u32 {
+    match im_type {
+      0x1A00 => { let i: u32 = im_bit + x; let v: u32 = g8(p + (i >> 3)); return zext((im_low == 1 ? v >> (i & 7) : v >> (7 - (i & 7)))[0], 32); }
+      0x1401 | 0x1400 => { return g8(p); }
+      0x1403 | 0x1402 => { return turned2(g16(p)); }
+      0x1406 => { return f32_int(turned4(g32(p))); }
+      _ => { return turned4(g32(p)); }
+    }
+  }
+  // Row j of a pattern of 32 dots each way, the first dot in bit 31.
+  fn stipple_row(p: u32, j: u32) -> u32 {
+    let from: u32 = p + (gs[G_UNPACK + 3] + j) * row_stride(gs[G_UNPACK + 2] == 0 ? 32 : gs[G_UNPACK + 2], 0x1900, 0x1A00, gs[G_UNPACK + 5]);
+    var v: u32 = 0;
+    for i: u32 in 0..32 {
+      let x: u32 = gs[G_UNPACK + 4] + i;
+      v = (v << 1) | ((g8(from + (x >> 3)) >> (gs[G_UNPACK + 1] == 1 ? x & 7 : 7 - (x & 7))) & 1);
+    }
+    return v;
+  }
+  // Dot x of a row that begins at p, as 0xAARRGGBB.
+  fn colour_at(p: u32, x: u32) -> u32 {
+    let size: u32 = type_size(im_type);
+    let q: u32 = p + (im_type == 0x1A00 ? 0 : x * size * parts_of(im_form));
+    let one: u32 = im_form == 0x1900 ? 0 : channel_at(q);
+    match im_form {
+      0x1908 => { return (channel_at(q + size * 3) << 24) | (one << 16) | (channel_at(q + size) << 8) | channel_at(q + size * 2); }
+      0x1907 => { return 0xFF000000 | (one << 16) | (channel_at(q + size) << 8) | channel_at(q + size * 2); }
+      0x80E1 => { return (channel_at(q + size * 3) << 24) | one | (channel_at(q + size) << 8) | (channel_at(q + size * 2) << 16); }
+      0x80E0 => { return 0xFF000000 | one | (channel_at(q + size) << 8) | (channel_at(q + size * 2) << 16); }
+      0x1909 => { return 0xFF000000 | (one * 0x010101); }
+      0x190A => { return (channel_at(q + size) << 24) | (one * 0x010101); }
+      0x1906 => { return one << 24; }
+      0x1903 => { return 0xFF000000 | (one << 16); }
+      0x1904 => { return 0xFF000000 | (one << 8); }
+      0x1905 => { return 0xFF000000 | one; }
+      _ => {                   // a number for which glPixelMap has the colours
+        let v: u32 = (gs[G_INDEX_SHIFT][31] == 1 ? index_at(q, x) >> (0 - gs[G_INDEX_SHIFT]) : index_at(q, x) << gs[G_INDEX_SHIFT]) + gs[G_INDEX_OFFSET];
+        return (mapped(5, v) << 24) | (mapped(2, v) << 16) | (mapped(3, v) << 8) | mapped(4, v);
+      }
+    }
+  }
+  // What glPixelTransfer makes of a colour.
+  fn transferred(c: u32) -> u32 {
+    if im_plain == 1 || im_form == 0x1900 { return c; }
+    var v: u32 = 0;
+    for i: u32 in 0..4 {
+      let at_n: u32 = G_RED_SCALE + (i << 1) + (i == 0 ? 0 : 2);
+      let from: u32 = i == 3 ? 24 : 16 - (i << 3);
+      let e: u32 = hold8(f32_int(f32_mul(f32_add(f32_mul(f32_div(f32_from_u32((c >> from) & 255), 0x437F0000), gs[at_n]), gs[at_n + 1]), 0x437F0000)));
+      v = v | ((gs[G_MAP_COLOR] == 1 ? mapped(6 + i, e * (map_n[6 + i] - 1) / 255) : e) << from);
+    }
+    return v;
+  }
+  proc put_channel(p: u32, v: u32) {
+    match im_type {
+      0x1401 => { p8(p, v); }
+      0x1400 => { p8(p, v >> 1); }
+      0x1403 => { p16(p, v * 257); }
+      0x1402 => { p16(p, turned2((v * 257) >> 1)); }
+      0x1405 => { p32(p, v * 0x01010101); }
+      0x1404 => { p32(p, turned4((v * 0x01010101) >> 1)); }
+      _ => { p32(p, turned4(f32_div(f32_from_u32(v), 0x437F0000))); }
+    }
+  }
+  proc put_dot_at(p: u32, x: u32, c: u32) {
+    let size: u32 = type_size(im_type);
+    let q: u32 = p + x * size * parts_of(im_form);
+    let r8: u32 = zext(c[23:16], 32);
+    let g_: u32 = zext(c[15:8], 32);
+    let b_: u32 = zext(c[7:0], 32);
+    match im_form {
+      0x1908 => { put_channel(q, r8); put_channel(q + size, g_); put_channel(q + size * 2, b_); put_channel(q + size * 3, c >> 24); }
+      0x1907 => { put_channel(q, r8); put_channel(q + size, g_); put_channel(q + size * 2, b_); }
+      0x80E1 => { put_channel(q, b_); put_channel(q + size, g_); put_channel(q + size * 2, r8); put_channel(q + size * 3, c >> 24); }
+      0x80E0 => { put_channel(q, b_); put_channel(q + size, g_); put_channel(q + size * 2, r8); }
+      0x1909 => { put_channel(q, im_sum == 1 ? min(r8 + g_ + b_, 255) : r8); }
+      0x190A => { put_channel(q, im_sum == 1 ? min(r8 + g_ + b_, 255) : r8); put_channel(q + size, c >> 24); }
+      0x1906 => { put_channel(q, c >> 24); }
+      0x1903 => { put_channel(q, r8); }
+      0x1904 => { put_channel(q, g_); }
+      0x1905 => { put_channel(q, b_); }
+      0x1902 => {              // the depth, which `video` has in 24 bits
+        let v: u32 = zext(c[23:0], 32);
+        match im_type {
+          0x1406 => { p32(q, turned4(f32_from_f64(f64_div(f64_from_int(0, zext(v, 64)), 0x416FFFFFE0000000)))); }
+          0x1405 => { p32(q, turned4((v << 8) | (v >> 16))); }
+          0x1404 => { p32(q, turned4(((v << 8) | (v >> 16)) >> 1)); }
+          0x1403 => { p16(q, turned2(v >> 8)); }
+          0x1402 => { p16(q, turned2(v >> 9)); }
+          0x1401 => { p8(q, v >> 16); }
+          _ => { p8(q, v >> 17); }
+        }
+      }
+      _ => {                   // the stencil
+        match im_type {
+          0x1406 => { p32(q, turned4(f32_from_u32(c >> 24))); }
+          0x1404 | 0x1405 => { p32(q, turned4(c >> 24)); }
+          0x1402 | 0x1403 => { p16(q, turned2(c >> 24)); }
+          _ => { p8(q, c >> 24); }
+        }
+      }
+    }
+  }
+  proc image_step() {
+    if im_on == IM_SCALE { scale_step(); return; }
+    if im_on == IM_DRAW { im_on = IM_DONE; draw_block(); return; }
+    if im_on == IM_DONE { im_on = 0; if im_after != 0 { free_video(im_v); gl_stale = 1; ra_keyed = 0; } return; }
+    if im_w == 0 || im_h == 0 || im_y == im_h { im_on = im_after != 0 ? IM_DRAW : 0; return; }
+    let n: u32 = min(im_w - im_x, 32);
+    let p: u32 = im_p + im_y * im_stride;
+    let v: u32 = im_v + im_y * im_v_next;
+    let from: u32 = im_from + im_y * im_from_next;
+    let solid: u32 = im_solid == 1 ? 0xFF000000 : 0;
+    for i: u32 in 0..32 {
+      if i < n {
+        let x: u32 = im_x + i;
+        match im_on {
+          IM_IN => { let c: u32 = transferred(colour_at(p, x)); video[v + x] = im_after == 2 ? (index_at(p, x) == 0 ? 0 : 0xFFFFFFFF) : (im_base == 0 ? c : kept_of(im_base, c)); }
+          IM_COPY => { let c: u32 = transferred(video[from + x] | solid); video[v + x] = im_base == 0 ? c : kept_of(im_base, c); }
+          // The brightness of a texture is told as its red.
+          _ => { put_dot_at(p, x, (im_base == 0x1909 || im_base == 0x190A || im_base == 0x8049 ? video[from + x] & 0xFFFF0000 : video[from + x]) | solid); }
+        }
+      }
+    }
+    if im_x + n == im_w { im_x = 0; im_y = im_y + 1; } else { im_x = im_x + n; }
+  }
+  // Where dot x, y of the picture is, y counted from below, and how far the row above it is.
+  fn picture_at(x: u32, y: u32) -> u32 { return ra_colours + (gl_tall - 1 - y) * ra_pitch + x; }
+
+  proc picture_command(op: u16) {
+    let a: u32 = ga[0];
+    match op {
+      glBindTexture => {
+        if a != 0xDE1 && a != 0xDE0 { gl_fault(GL_ENUM); return; }
+        let dim: u2 = a == 0xDE1 ? 2 : 1;
+        if ga[1] != 0 {
+          name_texture(ga[1]);
+          if got == TEXTURES { gl_fault(GL_MEMORY); return; }
+          if tx_dim[got] != 0 && tx_dim[got] != dim { gl_fault(GL_OPERATION); return; }
+          tx_dim[got] = dim;
+        }
+        gs[a == 0xDE1 ? G_BOUND_2D : G_BOUND_1D] = ga[1];
+        gl_stale = 1;
+      }
+      glGenTextures => {
+        if a[31] == 1 { gl_fault(GL_VALUE); return; }
+        for i: u32 in 0..TEXTURES { if i < a { let n: u32 = tx_next; name_texture(n); p32(ga[1] + (i << 2), n); } }
+      }
+      glDeleteTextures => {
+        for i: u32 in 0..TEXTURES {
+          if i < a {
+            let n: u32 = g32(ga[1] + (i << 2));
+            let j: u32 = texture_place(n);
+            if j != TEXTURES {
+              drop_levels(j);
+              new_texture(j, 0);
+              if gs[G_BOUND_2D] == n { gs[G_BOUND_2D] = 0; }
+              if gs[G_BOUND_1D] == n { gs[G_BOUND_1D] = 0; }
+              gl_stale = 1;
+            }
+          }
+        }
+      }
+      glIsTexture => { let j: u32 = texture_place(a); gl_gives = zext(j != TEXTURES && tx_dim[j] != 0, 32); }
+      glAreTexturesResident => { gl_gives = 1; }
+      glPrioritizeTextures => { for i: u32 in 0..256 { if i < a { let j: u32 = texture_place(g32(ga[1] + (i << 2))); if j != TEXTURES { tx_first[j] = f32_part(g32(ga[2] + (i << 2))); } } } }
+      glTexParameterfv => { texture_ways(); }
+      glTexImage2D => { new_level(a, ga[1], ga[2], ga[3], ga[4], ga[5], ga[6], ga[7], ga[8], 9); }
+      glTexImage1D => { new_level(a, ga[1], ga[2], ga[3], 1, ga[4], ga[5], ga[6], ga[7], 8); }
+      glTexSubImage2D => { part_level(a, ga[1], ga[2], ga[3], ga[4], ga[5]); if im_on != 0 { let v: u32 = im_v; let base: u32 = im_base; image_side(ga[4], ga[5], ga[6], ga[7], ga[8], 9); im_v = v; im_base = base; } }
+      glTexSubImage1D => { part_level(a, ga[1], ga[2], 0, ga[3], 1); if im_on != 0 { let v: u32 = im_v; let base: u32 = im_base; image_side(ga[3], 1, ga[4], ga[5], ga[6], 7); im_v = v; im_base = base; } }
+      glCopyTexImage2D => { new_level(a, ga[1], ga[2], ga[5], ga[6], ga[7], 0x1908, 0x1401, 0, 40); copy_from(ga[3], ga[4]); }
+      glCopyTexImage1D => { new_level(a, ga[1], ga[2], ga[5], 1, ga[6], 0x1908, 0x1401, 0, 40); copy_from(ga[3], ga[4]); }
+      glCopyTexSubImage2D => { part_level(a, ga[1], ga[2], ga[3], ga[6], ga[7]); copy_from(ga[4], ga[5]); }
+      glCopyTexSubImage1D => { part_level(a, ga[1], ga[2], 0, ga[5], 1); copy_from(ga[3], ga[4]); }
+      glGetTexImage => {
+        let j: u32 = bound(a) * LEVELS + ga[1];
+        if bound(a) == TEXTURES || parts_of(ga[2]) == 0 || type_size(ga[3]) == 0 { gl_fault(GL_ENUM); return; }
+        if ga[1] >= LEVELS { gl_fault(GL_VALUE); return; }
+        if tv_at[j] == 0 { return; }
+        image_side(tv_size[j] >> 16, tv_size[j] & 0xFFFF, ga[2], ga[3], ga[4], 40);
+        im_from = tv_at[j] - 1;
+        im_from_next = tv_size[j] >> 16;
+        im_base = base_form(zext(tv_form[j], 32));
+        im_on = IM_OUT;
+      }
+      glReadPixels => {
+        if parts_of(ga[4]) == 0 || type_size(ga[5]) == 0 { gl_fault(GL_ENUM); return; }
+        if ga[2][31] == 1 || ga[3][31] == 1 { gl_fault(GL_VALUE); return; }
+        image_side(ga[2], ga[3], ga[4], ga[5], ga[6], 40);
+        im_from = picture_at(ga[0], ga[1]);
+        if ga[4] == 0x1901 || ga[4] == 0x1902 {
+          if ra_depths == NEVER { gl_fault(GL_OPERATION); return; }
+          im_from = im_from - ra_colours + ra_depths;
+        }
+        im_from_next = 0 - ra_pitch;
+        im_sum = 1;
+        im_solid = gl_alphas == 0 && ga[4] != 0x1901 && ga[4] != 0x1902;
+        // Of a rectangle that goes beyond the picture, only what is in it.
+        im_w = slt(gl_wide, ga[0] + ga[2]) == 1 ? (slt(ga[0], gl_wide) == 1 ? gl_wide - ga[0] : 0) : ga[2];
+        im_h = slt(gl_tall, ga[1] + ga[3]) == 1 ? (slt(ga[1], gl_tall) == 1 ? gl_tall - ga[1] : 0) : ga[3];
+        if ga[0][31] == 1 { im_x = 0; im_w = 0; }
+        if ga[1][31] == 1 { im_h = 0; }
+        im_on = IM_OUT;
+      }
+      glDrawPixels => {
+        if ga[0][31] == 1 || ga[1][31] == 1 { gl_fault(GL_VALUE); return; }
+        if parts_of(ga[2]) == 0 || (type_size(ga[3]) == 0 && ga[3] != 0x1A00) { gl_fault(GL_ENUM); return; }
+        if gs[G_RP_VALID] == 0 || ga[2] == 0x1901 || ga[2] == 0x1902 { return; }
+        begin_block(ga[0], ga[1], 1);
+        if got == NEVER { return; }
+        image_side(ga[0], ga[1], ga[2], ga[3], ga[4], 5);
+        im_after = 1;
+        im_on = IM_IN;
+      }
+      glCopyPixels => {
+        if ga[2][31] == 1 || ga[3][31] == 1 { gl_fault(GL_VALUE); return; }
+        if ga[4] < 0x1800 || ga[4] > 0x1802 { gl_fault(GL_ENUM); return; }
+        if gs[G_RP_VALID] == 0 || ga[4] != 0x1800 { return; }
+        begin_block(ga[2], ga[3], 1);
+        if got == NEVER { return; }
+        for i: u32 in 0..6 { ga[10 + i] = i == 5 ? 1 : 0; }
+        image_side(ga[2], ga[3], 0x1908, 0x1401, 0, 10);
+        im_after = 1;
+        copy_from(ga[0], ga[1]);
+      }
+      _ => {                   // glBitmap
+        if ga[0][31] == 1 || ga[1][31] == 1 { gl_fault(GL_VALUE); return; }
+        if gs[G_RP_VALID] == 0 { return; }
+        bm_x = f32_sub(gs[G_RP], ga[2]);
+        bm_y = f32_sub(gs[G_RP + 1], ga[3]);
+        gs[G_RP] = f32_add(gs[G_RP], ga[4]);
+        gs[G_RP + 1] = f32_add(gs[G_RP + 1], ga[5]);
+        if ga[0] == 0 || ga[1] == 0 || ga[6] == 0 { return; }
+        begin_block(ga[0], ga[1], 2);
+        if got == NEVER { return; }
+        image_side(ga[0], ga[1], 0x1900, 0x1A00, ga[6], 7);
+        im_after = 2;
+        im_on = IM_IN;
+      }
+    }
+  }
+  reg bm_x: u32;
+  reg bm_y: u32;
+  proc begin_block(w: u32, h: u32, after: u2) {
+    take_video(w * h);
+    if got == NEVER { gl_fault(GL_MEMORY); return; }
+    im_v = got;
+    im_v_next = w;
+  }
+  proc copy_from(x: u32, y: u32) {
+    if im_on == 0 && im_after == 0 { return; }
+    im_from = picture_at(x, y);
+    im_from_next = 0 - ra_pitch;
+    im_solid = gl_alphas == 0;
+    im_form = 0x1908;
+    im_on = IM_COPY;
+  }
+  // A level of a texture is made, and filled from p when that is not 0.
+  proc new_level(target: u32, level: u32, form: u32, w0: u32, h0: u32, border: u32, from_form: u32, from_type: u32, p: u32, at_n: u32) {
+    im_on = 0;
+    im_after = 0;
+    let flat_n: u1 = target == 0xDE0 || target == 0x8063;
+    let w: u32 = w0 - (border << 1);
+    let h: u32 = flat_n == 1 ? 1 : h0 - (border << 1);
+    let proxy: u1 = target == 0x8063 || target == 0x8064;
+    let i: u32 = proxy == 1 ? 0 : bound(target);
+    if i == TEXTURES || parts_of(from_form) == 0 || (type_size(from_type) == 0 && from_type != 0x1A00) { gl_fault(GL_ENUM); return; }
+    if level > 10 || base_form(form) == 0 || border > 1 || pow2(w) == 0 || pow2(h) == 0 || w > TEXTURE_SIDE || h > TEXTURE_SIDE {
+      if proxy == 1 { proxy_size = 0; } else { gl_fault(GL_VALUE); }
+      return;
+    }
+    if proxy == 1 { proxy_size = (w << 16) | h; proxy_form = form; return; }
+    let j: u32 = i * LEVELS + level;
+    if tv_at[j] == 0 || tv_size[j] != ((w << 16) | h) {
+      if tv_at[j] != 0 { free_video(tv_at[j] - 1); tv_at[j] = 0; }
+      take_video(w * h);
+      if got == NEVER { gl_fault(GL_MEMORY); return; }
+      tv_at[j] = got + 1;
+      tv_size[j] = (w << 16) | h;
+    }
+    tv_form[j] = form[15:0];
+    gl_stale = 1;
+    if at_n == 40 { im_w = w; im_h = h; im_x = 0; im_y = 0; im_plain = 1; im_on = IM_COPY; }
+    else if p != 0 {
+      image_side(w0, h0, from_form, from_type, p, at_n);
+      im_on = IM_IN;
+      if border == 1 {
+        im_p = im_p + (flat_n == 1 ? 0 : im_stride) + parts_of(from_form) * type_size(from_type);
+        im_w = w;
+        im_h = h;
+      }
+    }
+    im_v = tv_at[j] - 1;
+    im_v_next = w;
+    im_base = base_form(form);
+  }
+  proc part_level(target: u32, level: u32, x: u32, y: u32, w: u32, h: u32) {
+    im_on = 0;
+    im_after = 0;
+    let i: u32 = bound(target);
+    if i == TEXTURES { gl_fault(GL_ENUM); return; }
+    let j: u32 = i * LEVELS + (level & 15);
+    if level > 10 { gl_fault(GL_VALUE); return; }
+    if tv_at[j] == 0 { gl_fault(GL_VALUE); return; }
+    if x > (tv_size[j] >> 16) || y > (tv_size[j] & 0xFFFF) || w > (tv_size[j] >> 16) - x || h > (tv_size[j] & 0xFFFF) - y { gl_fault(GL_VALUE); return; }
+    im_w = w;
+    im_h = h;
+    im_x = 0;
+    im_y = 0;
+    im_v_next = tv_size[j] >> 16;
+    im_v = tv_at[j] - 1 + y * im_v_next + x;
+    im_base = base_form(zext(tv_form[j], 32));
+    im_plain = 1;
+    im_on = IM_IN;
+  }
+  // The dots that lie in the block are drawn, as a texture of their own on a rectangle.
+  proc draw_block() {
+    if gl_stale == 1 { gl_stale = 0; tell_raster(); }
+    let bits: u1 = im_after == 2;
+    let zx: u32 = bits == 1 ? ONE_32 : gs[G_ZOOM_X];
+    let zy: u32 = bits == 1 ? ONE_32 : gs[G_ZOOM_Y];
+    // Where it begins, in dots, and where it ends.
+    let left: u32 = bits == 1 ? f32_from_i32(sar(f32_floor16(bm_x), 16)) : gs[G_RP];
+    let low: u32 = bits == 1 ? f32_from_i32(sar(f32_floor16(bm_y), 16)) : gs[G_RP + 1];
+    if zx[30:0] == 0 || zy[30:0] == 0 { return; }
+    let w: u32 = f32_from_i32(im_w);
+    let h: u32 = f32_from_i32(im_h);
+    let right: u32 = f32_add(left, f32_mul(w, zx));
+    let high: u32 = f32_add(low, f32_mul(h, zy));
+    let tall: u32 = f32_from_i32(gl_tall);
+    for i: u32 in 0..WAYS { per_x[i] = 0; per_y[i] = 0; at_ref[i] = ONE_32; }
+    for i: u32 in 0..4 { at_ref[i] = gs[G_RP_COLOR + i]; }
+    at_ref[8] = gs[G_RP + 2];
+    if fg_on == 1 { at_ref[4] = fg_by_dot == 1 ? gs[G_RP_DISTANCE] : fog_left(gs[G_RP_DISTANCE]); }
+    ref_x = left;
+    ref_y = f32_sub(tall, low);
+    at_ref[10] = 0;
+    at_ref[11] = 0;
+    per_x[10] = f32_div(ONE_32, f32_mul(zx, w));
+    per_y[11] = f32_neg(f32_div(ONE_32, f32_mul(zy, h)));
+    tx_n = 1;
+    tu[T_ON] = 1;
+    tu[T_WRAP_U] = 3;
+    tu[T_WRAP_V] = 3;
+    tu[T_MAG] = 0;
+    tu[T_MIN] = 0;
+    tu[T_MIP] = 0;
+    tu[T_OP] = bits == 1 ? 3 : 2;
+    tu[T_A1] = 2;
+    tu[T_A2] = 0;
+    tu[T_OP_A] = bits == 1 ? 3 : 2;
+    tu[T_A1_A] = 2;
+    tu[T_A2_A] = 0;
+    tl_at[0] = im_v;
+    tl_w[0] = im_w;
+    tl_h[0] = im_h;
+    sc_on = 0;
+    ra_keyed = bits;
+    ra_line = 0;
+    smooth_n = 0;
+    ready_ways();
+    let x0: u32 = fixed(left);
+    let x1: u32 = fixed(right);
+    let y0: u32 = fixed(f32_sub(tall, low));
+    let y1: u32 = fixed(f32_sub(tall, high));
+    let l: u32 = smin(x0, x1);
+    let r_: u32 = smax(x0, x1);
+    let t_n: u32 = smin(y0, y1);
+    let b: u32 = smax(y0, y1);
+    add_edge(0, l, t_n, r_, t_n, 0);
+    add_edge(1, r_, t_n, r_, b, 0);
+    add_edge(2, r_, b, l, b, 0);
+    add_edge(3, l, b, l, t_n, 0);
+    begin_edges(4, t_n, b);
+  }
+
+  // ----- what raster.ugm is told ------------------------------------------------------------------------------------
+
+  fn four8(at_n: u32) -> u32 {                 // four words of the context as a colour
+    return (part_255(gs[at_n + 3]) << 24) | (part_255(gs[at_n]) << 16) | (part_255(gs[at_n + 1]) << 8) | part_255(gs[at_n + 2]);
+  }
+  fn part_255(v: u32) -> u32 { return f64_add(f64_mul(f64_from_f32(v), 0x406FE00000000000), 0x4338000000000000)[31:0]; }
+  proc set_bounds(shapes: u1) {
+    var l: u32 = 0;
+    var t_n: u32 = 0;
+    var r_: u32 = gl_wide;
+    var b: u32 = gl_tall;
+    for i: u32 in 0..2 {
+      if i == 0 ? gs[G_SCISSOR_TEST] == 1 : shapes == 1 {
+        let q: u32 = i == 0 ? G_SCISSOR : G_VIEWPORT;
+        l = smax(l, gs[q]);
+        r_ = smin(r_, gs[q] + gs[q + 2]);
+        t_n = smax(t_n, gl_tall - gs[q + 1] - gs[q + 3]);
+        b = smin(b, gl_tall - gs[q + 1]);
+      }
+    }
+    ra_l = l;
+    ra_t = t_n;
+    ra_r = r_;
+    ra_b = b;
+  }
+  proc tell_raster() {
+    set_bounds(1);
+    ra_height = gl_tall;
+    ra_whole = gs[G_SCISSOR_TEST] == 0 && gs[G_VIEWPORT][31] == 0 && gs[G_VIEWPORT + 1][31] == 0 && gs[G_VIEWPORT] + gs[G_VIEWPORT + 2] <= gl_wide && gs[G_VIEWPORT + 1] + gs[G_VIEWPORT + 3] <= gl_tall;
+    ra_mask = gs[G_DRAW_BUFFER] == 0 ? 0 : (gs[G_COLOR_MASK] == 1 ? 0xFF0000 : 0) | (gs[G_COLOR_MASK + 1] == 1 ? 0xFF00 : 0) | (gs[G_COLOR_MASK + 2] == 1 ? 0xFF : 0) | (gs[G_COLOR_MASK + 3] == 1 ? 0xFF000000 : 0);
+    z_on = gs[G_DEPTH_TEST][0] & (ra_depths != NEVER);
+    z_way = gs[G_DEPTH_FUNC][3:0] + 1;
+    z_write = gs[G_DEPTH_MASK][0];
+    st_on = gs[G_STENCIL_TEST][0] & (ra_depths != NEVER && gl_stencils != 0);
+    st_way = gs[G_STENCIL_FUNC][3:0] + 1;
+    st_ref = gs[G_STENCIL_REF][7:0];
+    st_mask = gs[G_STENCIL_VALUE_MASK][7:0];
+    st_write = gs[G_STENCIL_MASK][7:0];
+    st_fail = stencil_way(gs[G_STENCIL_FAIL])[3:0];
+    st_deep = stencil_way(gs[G_STENCIL_ZFAIL])[3:0];
+    st_pass = stencil_way(gs[G_STENCIL_ZPASS])[3:0];
+    al_on = gs[G_ALPHA_TEST][0];
+    al_way = gs[G_ALPHA_FUNC][3:0] + 1;
+    al_ref = part_255(gs[G_ALPHA_REF])[7:0];
+    bl_on = gs[G_BLEND][0] & ~gs[G_LOGIC_OP][0];
+    bl_from = blend_way(gs[G_BLEND_SRC], 1)[4:0];
+    bl_to = blend_way(gs[G_BLEND_DST], 0)[4:0];
+    bl_op = 1;
+    bl_solid = gl_alphas == 0 ? 0xFF000000 : 0;
+    lo_on = gs[G_LOGIC_OP][0];
+    lo_way = gs[G_LOGIC_OP_MODE][3:0];
+    ra_flat = gs[G_SHADE] == 0x1D00;
+    sc_on = 0;
+    of_slope = gs[G_OFFSET_FACTOR];
+    of_units = gs[G_OFFSET_UNITS];
+    dash_on = gs[G_LINE_STIPPLE][0];
+    dash_bits = gs[G_LINE_PATTERN][15:0];
+    dash_each = gs[G_LINE_REPEAT];
+    weave_on = gs[G_POLYGON_STIPPLE][0];
+    ln_width = f32_lt(0x41200000, gs[G_LINE_WIDTH]) == 1 ? 0x41200000 : gs[G_LINE_WIDTH];
+    ln_smooth = gs[G_LINE_SMOOTH][0];
+    pt_size = f32_lt(0x41200000, gs[G_POINT_SIZE]) == 1 ? 0x41200000 : gs[G_POINT_SIZE];
+    pt_smooth = gs[G_POINT_SMOOTH][0];
+    near_zero = 0;
+    by_direct3d = 0;
+    let two: u32 = 0x3F000000;
+    // Windows' OpenGL makes the view smaller by 1/256 of a dot at each edge.
+    let half_w: u32 = f32_mul(f32_from_i32(gs[G_VIEWPORT + 2]), two);
+    let half_h: u32 = f32_mul(f32_from_i32(gs[G_VIEWPORT + 3]), two);
+    vp_w = f32_sub(half_w, 0x3B800000);
+    vp_h = f32_sub(half_h, 0x3B800000);
+    vp_x = f32_add(f32_from_i32(gs[G_VIEWPORT]), half_w);
+    vp_y = f32_sub(f32_from_i32(gl_tall - gs[G_VIEWPORT + 1]), half_h);
+    vp_deep = f32_mul(f32_sub(gs[G_DEPTH_RANGE + 1], gs[G_DEPTH_RANGE]), two);
+    vp_near = f32_mul(f32_add(gs[G_DEPTH_RANGE + 1], gs[G_DEPTH_RANGE]), two);
+    use_texture();
+    // Unless the program asks for the nicest fog, Windows' OpenGL has it in the colours of the corners. With a texture that would be too soon.
+    fg_by_dot = gs[G_HINTS + 4] == 0x1102;
+    tx_nicest = gs[G_HINTS] == 0x1102;
+    fg_on = gs[G_FOG][0] & (fg_by_dot == 1 || gl_texture != 0);
+    fg_fine = 0;
+    for i: u32 in 0..3 { fg_fine = fg_fine | (zext(f32_int(f32_mul(f32_part(gs[G_FOG_COLOR + i]), 0x477F0000)), 64) << ((2 - i) << 4)); }
+  }
+  // The texture that is on, when all levels are there that its filter needs.
+  proc use_texture() {
+    let i: u32 = gs[G_TEXTURE_2D] == 1 ? bound(0xDE1) : (gs[G_TEXTURE_1D] == 1 ? bound(0xDE0) : TEXTURES);
+    gl_texture = 0;
+    tx_n = 0;
+    if i == TEXTURES { return; }
+    let small: u32 = tx_far[i] & 0xFFFF;
+    let b: u32 = i * LEVELS;
+    if tv_at[b] == 0 { return; }
+    var n: u32 = 0;
+    var w: u32 = tv_size[b] >> 16;
+    var h: u32 = tv_size[b] & 0xFFFF;
+    for l: u32 in 0..11 {
+      if n == l && (l == 0 || small >= 0x2700) {
+        if tv_at[b + l] == 0 || tv_size[b + l] != ((w << 16) | h) { return; }
+        tl_at[l] = tv_at[b + l] - 1;
+        tl_w[l] = w;
+        tl_h[l] = h;
+        if w != 1 || h != 1 { n = l + 1; }
+        w = max(w >> 1, 1);
+        h = max(h >> 1, 1);
+        tu[T_LEVELS] = l + 1;
+      }
+    }
+    gl_texture = i + 1;
+    tx_n = 1;
+    tu[T_ON] = 1;
+    tu[T_WRAP_U] = tx_far[i][16] == 1 ? 1 : 5;
+    tu[T_WRAP_V] = tx_dim[i] == 1 || tx_far[i][24] == 1 ? 1 : 5;
+    tu[T_MAG] = tx_near[i] & 1;
+    tu[T_MIN] = small & 1;
+    tu[T_MIP] = small < 0x2700 ? 0 : (small < 0x2702 ? 1 : 2);
+    tu[T_BIAS] = 0;
+    let base: u32 = base_form(zext(tv_form[b], 32));
+    let e: u32 = i << 2;
+    tu[T_BORDER] = kept_of(base, (part_255(tx_edge[e + 3]) << 24) | (part_255(tx_edge[e]) << 16) | (part_255(tx_edge[e + 1]) << 8) | part_255(tx_edge[e + 2]));
+    tu[T_FACTOR] = four8(G_ENV_COLOR);
+    // What the texture does to the colour, and to the alpha.
+    var c: u32 = 4;
+    var al: u32 = base == 0x1907 || base == 0x1909 ? 3 : 4;
+    match gs[G_ENV_MODE] {
+      0x1E01 => { c = 2; al = base == 0x1909 ? 3 : 2; }   // Windows' OpenGL gives what has no alpha 1
+      0x2101 => { c = base == 0x1907 ? 2 : (base == 0x1908 ? 13 : 3); al = 3; }
+      0xBE2 => { c = 26; if base == 0x8049 { al = 26; } }
+      _ => {}
+    }
+    if base == 0x1906 { c = 3; }
+    tu[T_OP] = c;
+    tu[T_A1] = c == 26 ? 3 : 2;
+    tu[T_A2] = 0;
+    tu[T_A0] = 2;
+    tu[T_OP_A] = al;
+    tu[T_A1_A] = al == 26 ? 3 : 2;
+    tu[T_A2_A] = 0;
+    tu[T_A0_A] = 2;
+  }
+  proc begin_clear(what: u32) {
+    if (what & 0xFFFFB8FF) != 0 { gl_fault(GL_VALUE); return; }
+    if gs[G_RENDER_MODE] != 0x1C00 { return; }
+    if gl_stale == 1 { tell_raster(); }
+    gl_stale = 1;
+    set_bounds(0);
+    cw_colour = four8(G_CLEAR);
+    cw_deep = zext(f64_add(f64_mul(f64_from_f32(gs[G_DEPTH_CLEAR]), 0x416FFFFFE0000000), 0x4338000000000000)[23:0], 32) | (gs[G_STENCIL_CLEAR] << 24);
+    cw_deep_mask = (what[8] == 1 && gs[G_DEPTH_MASK] == 1 ? 0xFFFFFF : 0) | (what[10] == 1 ? gs[G_STENCIL_MASK] << 24 : 0);
+    begin_fill(cat(cw_deep_mask != 0 && ra_depths != NEVER, what[14] & (ra_mask != 0)));
+  }
+
+  // ----- the picture and Windows ------------------------------------------------------------------------------------
+
+  // The dots of the picture are 32 bits, and so are those of bitmaps whose B_BITS has this bit, which lie in `video`.
+  const IN_VIDEO: u32 = 1024;
+  const GL_PICTURE: u32 = 26;  // the object that is the current context's picture
+  reg gl_dc: u32;              // the device context that it is shown in
+  reg gl_wide: u32;
+  reg gl_tall: u32;
+  reg gl_double: u32;          // it is shown when the program says so
+  reg gl_alphas: u32;
+  reg gl_depths: u32;
+  reg gl_stencils: u32;
+  reg gl_form: u32;            // the form of dots
+  proc gl_measure() {          // wide_n, tall_n: how large the window or the bitmap is
+    let d: u32 = o[object_at(gl_dc) << 3] << 6;
+    let w: u32 = dcs[d + D_WIN];
+    if w != NEVER {
+      wide_n = w_cw[w];
+      tall_n = w_ch[w];
+    } else {
+      let q: u32 = object_at(dcs[d + D_BMP]) << 3;
+      wide_n = o[q + B_W];
+      tall_n = o[q + B_H];
+    }
+  }
+  reg wide_n: u32;
+  reg tall_n: u32;
+  proc gl_new_picture() {      // of the size that was measured
+    if gl_wide != 0 { free_video(ra_colours); if ra_depths != NEVER { free_video(ra_depths); } }
+    gl_wide = 0;
+    gl_tall = 0;
+    ra_depths = NEVER;
+    let w: u32 = max(wide_n, 1);
+    let h: u32 = max(tall_n, 1);
+    take_video(w * h);
+    if got == NEVER { return; }
+    ra_colours = got;
+    ra_pitch = w;
+    if gl_depths != 0 { take_video(w * h); ra_depths = got; }
+    gl_wide = w;
+    gl_tall = h;
+    let q: u32 = GL_PICTURE << 3;
+    o_kind[GL_PICTURE] = O_BITMAP;
+    o[q + B_AT] = ra_colours;
+    o[q + B_W] = w;
+    o[q + B_H] = h;
+    o[q + B_PITCH] = w;
+    o[q + B_BITS] = 32 | IN_VIDEO;
+    gl_stale = 1;
+  }
+  proc gl_show() { if gl_double == 0 { show_video(); } }
+  proc show_video() {
+    if gl_wide == 0 || is_kind(gl_dc, O_DC) == 0 { return; }
+    draw_on(gl_dc);
+    add_job(SRCCOPY | (1 << J_FROM), drawn(), dc_v(D_X), dc_v(D_Y), gl_wide, gl_tall, 0);
+    job_more(GL_PICTURE, 0, 0, gl_wide, gl_tall, 0);
+  }
+  // What a bitmap holds is what the picture begins with.
+  proc take_picture() {
+    draw_on(gl_dc);
+    clip_all(0, 0, gl_wide, gl_tall);
+    add_job(SRCCOPY | (1 << J_FROM), GL_PICTURE, 0, 0, gl_wide, gl_tall, 0);
+    job_more(drawn(), 0, 0, gl_wide, gl_tall, 0);
+  }
+}

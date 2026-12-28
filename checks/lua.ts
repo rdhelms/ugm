@@ -15,7 +15,7 @@ const FILES = ['webassembly/float', 'lua/elementary', 'lua/library', 'lua/pico8'
 export async function luaDesign(env: Pick<CheckEnv, 'text'>, library?: string, root = 'lua_bench'): Promise<Design> {
   const sources = await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) })));
   if (library !== undefined) {
-    sources[2].text = `const LIBRARY_BYTES: u32 = ${library.length - 1};\nconst LIBRARY: u8[LIBRARY_BYTES] = [${[...latin1.encode(library.slice(0, -1))].join(', ')}];\nconst LIBRARY_END_BYTES: u32 = 1;\nconst LIBRARY_END: u8[LIBRARY_END_BYTES] = [${library.charCodeAt(library.length - 1)}];\n`;
+    sources[2].text = `const LIBRARY_BYTES: u32 = ${library.length - 1};\nconst LIBRARY: u8[LIBRARY_BYTES] = [${[...latin1.encode(library.slice(0, -1))].join(', ')}];\nconst LIBRARY_LAST_BYTES: u32 = 1;\nconst LIBRARY_LAST: u8[LIBRARY_LAST_BYTES] = [${library.charCodeAt(library.length - 1)}];\n`;
   }
   return elaborate(sources, root);
 }
