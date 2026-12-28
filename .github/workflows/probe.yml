@@ -12,3 +12,8 @@ jobs:
         with:
           node-version: 24
       - run: node probe/probe.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: told
+          path: told
