@@ -302,7 +302,7 @@ component truetype(FROM: u32 = 65536, TO: u32 = 65536) {
       if how[1] == 1 {
         x = mul16(x, scale);
         y = mul16(y, scale);
-        if how[2] == 1 && plain == 0 { y = nearest(y); if sharp == 1 { x = nearest(x); } }
+        if how[2] == 1 && plain == 0 && control[0] == 0 { y = nearest(y); if sharp == 1 { x = nearest(x); } }
       } else {
         // A point of the part comes to where one of the parts before it is.
         let k: u32 = POINTS + lv_points[level] + (words == 1 ? b16(p + 4) : zext(source[p + 4], 32));

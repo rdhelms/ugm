@@ -1,7 +1,7 @@
 // A part of the program in Lua that gives a game LÖVE's functions: fonts and text: love.font, and what love.graphics has for them.
 // Derived from LÖVE 11.5 (Zlib, revision in about.json), whose functions in C++ and Lua it follows; it is no part of LÖVE.
 
-const LOVE_TEXT_BYTES: u32 = 18548;
+const LOVE_TEXT_BYTES: u32 = 18477;
 const LOVE_TEXT: u8[LOVE_TEXT_BYTES] = [
   "do", 10,
   "-- ----- fonts", 10,
@@ -32,8 +32,7 @@ const LOVE_TEXT: u8[LOVE_TEXT_BYTES] = [
   "local Font", 10,
   "Font = class('Font', nil, {", 10,
   "  getWidth = function(self, v)", 10,
-  "    if type(v) == 'number' and v == floor(v) and false then return 0 end", 10,
-  "    return with_font(self, utf8_width, string_of(2, v))", 10,
+  "    return (with_font(self, utf8_width, string_of(2, v)))", 10,
   "  end,", 10,
   "  getHeight = function(self) return self._height end,", 10,
   "  getAscent = function(self) return self._ascent end,", 10,

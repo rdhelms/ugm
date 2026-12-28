@@ -1,5 +1,95 @@
 {
   "machine": "love",
   "original": false,
-  "claims": []
+  "claims": [
+    {
+      "id": "fast-tiers-agree",
+      "subject": "love",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), love runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that love uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs love). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "love-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "functions-answer-as-the-original",
+      "subject": "love",
+      "statement": "On the WebAssembly tier (src/wasm.ts), 10 programs print on love the lines that they print on LÖVE 11.5, but for 22 of the 697: 18 lines say how letters look with the settings light and mono of a font, and 4 are messages of errors that name another argument than the original does. The programs print what LÖVE's functions answer and the errors that they raise: those of its modules audio, data, event, filesystem, font, graphics, image, keyboard, math, mouse, sound, system, thread, timer and window. The first 48 bits of the SHA-256 of each line are compared.",
+      "evidence": "trace",
+      "source": {
+        "name": "What LÖVE 11.5 prints for the programs ANSWERS of checks/love-programs.ts, recorded by test/love.test.ts, which runs it",
+        "url": "https://github.com/love2d/love/releases/tag/11.5",
+        "revision": "11.5",
+        "licence": "LÖVE: zlib licence, fetched when a test runs and never stored here. UGM's programs: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/love2d/love/releases/tag/11.5"
+        }
+      },
+      "check": "love-answers",
+      "expect": {
+        "unit": "line",
+        "total": 697,
+        "passing": 675
+      }
+    },
+    {
+      "id": "test-pictures-as-the-original",
+      "subject": "love",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the third pictures that 4 programs draw on love have the same colour as on LÖVE 11.5 at every dot in 1,026 of 1,200 squares of 40 by 40 dots. The programs draw shapes and lines, text, pictures and canvases, and particles, turned, stretched, cut and mixed in LÖVE's ways. LÖVE drew with Mesa 25.2.8 (llvmpipe), without a graphics card; which colours a dot gets at the edge of a shape or in a stretched picture is the graphics card's choice, so other computers show other colours there. The first 48 bits of the SHA-256 of each square's colours are compared.",
+      "evidence": "trace",
+      "source": {
+        "name": "What LÖVE 11.5 draws for the programs SCENES of checks/love-programs.ts, recorded by test/love.test.ts, which runs it",
+        "url": "https://github.com/love2d/love/releases/tag/11.5",
+        "revision": "11.5",
+        "licence": "LÖVE: zlib licence, fetched when a test runs and never stored here. UGM's programs: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/love2d/love/releases/tag/11.5"
+        }
+      },
+      "check": "love-scenes",
+      "expect": {
+        "unit": "square of 40 by 40 dots",
+        "total": 1200,
+        "passing": 1026
+      }
+    },
+    {
+      "id": "games-as-on-the-original",
+      "subject": "love",
+      "statement": "On the WebAssembly tier (src/wasm.ts), 3 of 4 published games, Mr. Rescue, Neon Phase and Fox Flux, show on love in all of 12 pictures the same colour as on LÖVE 11.5 at every dot. The pictures are every 100th of the first 1,200, and both runs get the same keys, the same clock and the same start of the pseudo-random numbers. The fourth game, Gravity Wars, is drawn with smoothed edges (msaa) on LÖVE 11.5 and without them on love, so all of its 12 pictures differ. LÖVE drew with Mesa 25.2.8 (llvmpipe), without a graphics card. The first 48 bits of the SHA-256 of each picture's colours are compared.",
+      "evidence": "trace",
+      "source": {
+        "name": "What LÖVE 11.5 draws for the games that checks/love.ts names, recorded by test/love.test.ts, which runs it",
+        "url": "https://github.com/love2d/love/releases/tag/11.5",
+        "revision": "11.5",
+        "licence": "LÖVE: zlib licence, fetched when a test runs and never stored here. The games: licences in their own files (machines/love/setups.json has those of Mr. Rescue, Neon Phase and Gravity Wars; Fox Flux: ISC, CC-BY-SA-4.0 and CC-BY-SA-3.0), fetched when a check runs and never stored here",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/love2d/love/releases/tag/11.5"
+        }
+      },
+      "check": "love-games",
+      "expect": {
+        "unit": "picture",
+        "total": 48,
+        "passing": 36
+      }
+    }
+  ]
 }
