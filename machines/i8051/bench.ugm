@@ -1,0 +1,29 @@
+// An 8051 with 4,096 bytes of program memory and 256 bytes outside, each seen again at every address above, for checks of
+// the processor alone. The lines are the root's inputs.
+component i8051_bench {
+  in res: u1;
+  in int0: u1;
+  in int1: u1;
+  in p0_in: u8;
+  in p1_in: u8;
+  in p2_in: u8;
+  in p3_in: u8;
+  inst cpu: i8051;
+  mem rom: u8[4096];
+  mem outside: u8[256];
+
+  comb {
+    cpu.clock_enable = 1;
+    cpu.res = res;
+    cpu.int0 = int0;
+    cpu.int1 = int1;
+    cpu.program = rom[cpu.pc_out[11:0]];
+    cpu.bus_in = outside[cpu.address[7:0]];
+    cpu.p0_in = p0_in;
+    cpu.p1_in = p1_in;
+    cpu.p2_in = p2_in;
+    cpu.p3_in = p3_in;
+  }
+
+  tick { if cpu.write { outside[cpu.address[7:0]] = cpu.data; } }
+}

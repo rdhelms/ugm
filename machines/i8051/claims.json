@@ -1,0 +1,52 @@
+{
+  "machine": "i8051",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame",
+      "subject": "i8051",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 35 units of checks/i8051-mame.ts (the opcodes in groups of eight, an instruction with interrupts, the lines of the interrupts and of the timers, and a reset), the 256 cases of the unit, each with registers, flags, memories, timers and lines from a pseudo-random sequence, make the accesses outside, take the number of cycles, and leave the registers, the interrupts that are served and all of the RAM that they do in MAME's MCS-51, compared by the SHA-256 of all of a unit's results. Not compared: OV after ADD and ADDC, which MAME never sets; the two cycles that an interrupt takes, which MAME does not count; and what MAME does otherwise than Intel's manual says, which no case has and checks/i8051-mame.ts lists. Not described: the serial port and the lower power of PCON.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's MCS-51 (src/devices/cpu/mcs51), driven by test/i8051-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/mcs51/mcs51.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's MCS-51 (src/devices/cpu/mcs51) at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/mcs51/mcs51.cpp"
+        }
+      },
+      "check": "i8051-mame",
+      "expect": {
+        "unit": "group of opcodes",
+        "total": 35,
+        "passing": 35
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "i8051",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), i8051 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that i8051 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs i8051).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "i8051-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

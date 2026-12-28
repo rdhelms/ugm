@@ -362,3 +362,68 @@ component hang_on {
     pcm_right = board.pcm_right;
   }
 }
+
+// Space Harrier's board. An 8751 of its own interrupts the first 68000: the bits 2..0 of its port 1 are the level, inverted, and 6 and 5..3 the bits 20 and 18..16 of the address that its memory outside starts at.
+// As in MAME, the byte that it writes at 040385 is lost, because it would undo what the 68000 has just put there; what keeps the two apart on the board is not known.
+component space_harrier {
+  in p1: u16;
+  in p2: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+
+  inst board: hang_on_board(HARRIER = 1, OWN = 1);
+  inst own: sega_own_processor;
+
+  reg turns: u1;
+
+  wire fm: u16;
+  wire ssg: u16;
+  wire pcm_left: u16;
+  wire pcm_right: u16;
+
+  host clock main(ticks = 10000000);
+  host video screen(memory = board.screen, width = 320, height = 224, frame = board.frame);
+  host audio fm(samples = 4000000, seconds = 72, strobe = board.fm_strobe, channels = [fm]);
+  host audio ssg(samples = 4000000, seconds = 16, strobe = board.ssg_strobe, channels = [ssg]);
+  host audio sampled(samples = 4000000, seconds = 64, strobe = board.pcm_strobe, channels = [pcm_left, pcm_right]);
+  host media maincpu(memory = board.maincpu);
+  host media subcpu(memory = board.subcpu);
+  host media tiles(memory = board.tiles);
+  host media sprites(memory = board.sprites);
+  host media zoom(memory = board.zoom);
+  host media road(memory = board.road);
+  host media soundcpu(memory = board.soundcpu);
+  host media pcm(memory = board.pcm);
+  host media facts(memory = board.facts);
+  host media wiring(memory = board.wiring);
+  host media turns(memory = board.turns);
+  host media own(memory = own.program);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    board.motion_x = motion_x;
+    board.motion_y = motion_y;
+    let at: u24 = cat(3'd0, own.p1[6], 1'b0, own.p1[5:3], own.a[15:1], ~own.a[0]);
+    let lost: u1 = own.move == 1 && at == 0x040385;
+    board.own_a = at;
+    board.own_move = lost == 1 ? 2'd0 : own.move;
+    board.own_din = own.dout;
+    board.own_level = own.p1_turns != turns ? ~own.p1[2:0] : 3'd0;
+    own.blank = board.blank;
+    own.int1 = 0;
+    own.p1_in = 0xFF;
+    own.moved = lost == 1 || board.own_moved == 1;
+    own.din = board.own_dout;
+    fm = board.fm;
+    ssg = board.ssg;
+    pcm_left = board.pcm_left;
+    pcm_right = board.pcm_right;
+  }
+
+  tick {
+    turns = own.p1_turns;
+  }
+}

@@ -38,8 +38,11 @@ for (const [text, opcode] of Object.entries({
   'OUT DBB,A': 0x02, 'IN A,DBB': 0x22, 'JOBF page': 0x86, 'MOV STS,A': 0x90, 'JNIBF page': 0xd6, 'EN DMA': 0xe5, 'EN FLAGS': 0xf5,
 })) form(text, opcode);
 
+// What an assembler with this syntax gives its instructions to: `at` is where the instruction starts, and names have their values in pass 2.
+export type Statement = { name: string; operands: string[]; at: number; pass: number; put: (...bytes: number[]) => void; value: (e: string) => number; fail: (why: string) => Error };
+
 // The bytes of `source` from address 0 on, `length` of them, 0 where it puts none.
-export function assemble8048(source: string, length: number): Uint8Array {
+export function assembleWith(instruction: (s: Statement) => void, source: string, length: number): Uint8Array {
   const names = new Map<string, number>();
   let out = new Uint8Array(length);
   for (const pass of [1, 2]) {
@@ -80,25 +83,29 @@ export function assemble8048(source: string, length: number): Uint8Array {
       if (name === '.ORG') { at = value(rest); return; }
       if (name === '.BYTE') { put(...rest.split(',').map(value)); return; }
       const operands = rest === '' ? [] : rest.split(',').map((x) => x.trim());
-      const last = operands.at(-1) ?? '';
-      const plain = [name, operands.join(',').toUpperCase()].filter((x) => x).join(' ');
-      if (FORMS.has(plain)) return put(FORMS.get(plain)!);
-      const written = (as: string): number | undefined => FORMS.get(`${name} ${[...operands.slice(0, -1).map((x) => x.toUpperCase()), as].join(',')}`);
-      if (last.startsWith('#')) {
-        const opcode = written('#');
-        if (opcode !== undefined) return put(opcode, value(last.slice(1)) & 0xff);
-      }
-      const near = written('page');
-      if (near !== undefined) {
-        const to = value(last);
-        if (pass === 2 && to >> 8 !== (at + 1) >> 8) throw fail(`${to} is in another page than ${at + 1}`);
-        return put(near, to & 0xff);
-      }
-      const far = written('far');
-      if (far === undefined) throw fail('no such instruction');
-      const to = value(last);
-      put(far | ((to >> 3) & 0xe0), to & 0xff);
+      instruction({ name, operands, at, pass, put, value, fail });
     });
   }
   return out;
 }
+
+export const assemble8048 = (source: string, length: number): Uint8Array => assembleWith(({ name, operands, at, pass, put, value, fail }) => {
+  const last = operands.at(-1) ?? '';
+  const plain = [name, operands.join(',').toUpperCase()].filter((x) => x).join(' ');
+  if (FORMS.has(plain)) return put(FORMS.get(plain)!);
+  const written = (as: string): number | undefined => FORMS.get(`${name} ${[...operands.slice(0, -1).map((x) => x.toUpperCase()), as].join(',')}`);
+  if (last.startsWith('#')) {
+    const opcode = written('#');
+    if (opcode !== undefined) return put(opcode, value(last.slice(1)) & 0xff);
+  }
+  const near = written('page');
+  if (near !== undefined) {
+    const to = value(last);
+    if (pass === 2 && to >> 8 !== (at + 1) >> 8) throw fail(`${to} is in another page than ${at + 1}`);
+    return put(near, to & 0xff);
+  }
+  const far = written('far');
+  if (far === undefined) throw fail('no such instruction');
+  const to = value(last);
+  put(far | ((to >> 3) & 0xe0), to & 0xff);
+}, source, length);
