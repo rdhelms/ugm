@@ -1,8 +1,9 @@
 // A part of the program in Lua that gives a game LÖVE's functions: love.graphics, love.image and the Transform of love.math.
 // Derived from LÖVE 11.5 (Zlib, revision in about.json), whose functions in C++ and Lua it follows; it is no part of LÖVE.
 
-const LOVE_GRAPHICS_BYTES: u32 = 45134;
+const LOVE_GRAPHICS_BYTES: u32 = 45386;
 const LOVE_GRAPHICS: u8[LOVE_GRAPHICS_BYTES] = [
+  "local png_rows, sums = host(29), host(63)", 10,
   "local G, FILTERS, ALIGNS, set_point, pop_matrix, get_matrix, get_colour, window, S, states, screen_stencil, screen_owner, first_state, mix,", 10,
   "  tell_target, set_colour_native, tell_line, times, values, its_matrix, Drawable, get_dot, copy_part, ImageData, new_image_data, Image,", 10,
   "  set_raw, get_raw, batch_draw, packed_colour, sprite, a_colour", 10,
@@ -495,17 +496,19 @@ const LOVE_GRAPHICS: u8[LOVE_GRAPHICS_BYTES] = [
   "  end,", 10,
   "  encode = function(self, format, name)", 10,
   "    one_of('encoded image format', PICTURE_FORMATS, string_of(2, format))", 10,
-  "    local w, h, s = self[3], self[4], self:_string()", 10,
+  "    local w, h = self[3], self[4]", 10,
   "    local out", 10,
   "    if format == 'tga' then", 10,
-  "      out = '\0\0\2\0\0\0\0\0\0\0\0\0' .. little(w, 2) .. little(h, 2) .. '\32\32' .. s:gsub('(.)(.)(.)(.)', '%3%2%1%4')", 10,
+  "      out = '\0\0\2\0\0\0\0\0\0\0\0\0' .. little(w, 2) .. little(h, 2) .. '\32\32' .. self:_string():gsub('(.)(.)(.)(.)', '%3%2%1%4')", 10,
   "    else", 10,
-  "      local lines = {}", 10,
-  "      for y = 0, h - 1 do lines[y + 1] = '\0' .. sub(s, y * w * 4 + 1, (y + 1) * w * 4) end", 10,
-  "      local function piece(kind, v) return little(#v, 4):reverse() .. kind .. v .. little(crc(kind .. v), 4):reverse() end", 10,
-  "      local all = concat(lines)", 10,
-  "      out = '\137PNG\r\n\26\n' .. piece('IHDR', little(w, 4):reverse() .. little(h, 4):reverse() .. '\8\6\0\0\0')", 10,
-  "        .. piece('IDAT', '\120\1' .. stored(all) .. little(adler(all), 4):reverse()) .. piece('IEND', '')", 10,
+  "      -- The dots are not made smaller. The file is put together outside the program's memory.", 10,
+  "      local size = h * (w * 4 + 6)", 10,
+  "      if w > 16383 or size + 63 > BYTES then error('UGM cannot write a picture this large as a PNG file.', 2) end", 10,
+  "      local head = 'IHDR' .. little(w, 4):reverse() .. little(h, 4):reverse() .. '\8\6\0\0\0'", 10,
+  "      put_bytes('\137PNG\r\n\26\n\0\0\0\13' .. head .. little(crc(head), 4):reverse() .. little(size + 6, 4):reverse() .. 'IDAT\120\1', 0)", 10,
+  "      put_bytes(little(png_rows(self[2], w, h, 43), 4):reverse(), 43 + size)", 10,
+  "      put_bytes(little(sums(37, size + 10, 0, 1), 4):reverse() .. '\0\0\0\0IEND\174B`\130', 47 + size)", 10,
+  "      out = take(blank(size + 63), size + 63, 0)", 10,
   "    end", 10,
   "    if name then", 10,
   "      local ok, message = FS.write(name, out)", 10,

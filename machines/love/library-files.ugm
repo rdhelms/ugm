@@ -1,7 +1,7 @@
 // A part of the program in Lua that gives a game LÖVE's functions: love.data and love.filesystem.
 // Derived from LÖVE 11.5 (Zlib, revision in about.json), whose functions in C++ and Lua it follows; it is no part of LÖVE.
 
-const LOVE_FILES_BYTES: u32 = 23595;
+const LOVE_FILES_BYTES: u32 = 23365;
 const LOVE_FILES: u8[LOVE_FILES_BYTES] = [
   "local Data, FileData, text_of, adler, crc, little, stored, FS, File, data_of", 10,
   "do", 10,
@@ -99,25 +99,17 @@ const LOVE_FILES: u8[LOVE_FILES_BYTES] = [
   "-- What is packed here is packed without making it smaller: every program that unpacks understands it, and it is the same afterwards.", 10,
   "local PACKED = names_of('lz4', 'zlib', 'gzip', 'deflate')", 10,
   "local bit = require('bit')", 10,
-  "function adler(s)", 10,
-  "  local a, b = 1, 0", 10,
-  "  for i = 1, #s do a = (a + byte(s, i)) % 65521 b = (b + a) % 65521 end", 10,
-  "  return b * 65536 + a", 10,
-  "end", 10,
-  "local crcs", 10,
-  "function crc(s)", 10,
-  "  if not crcs then", 10,
-  "    crcs = {}", 10,
-  "    for i = 0, 255 do", 10,
-  "      local c = i", 10,
-  "      for _ = 1, 8 do c = bit.band(c, 1) == 1 and bit.bxor(bit.rshift(c, 1), 0xEDB88320) or bit.rshift(c, 1) end", 10,
-  "      crcs[i] = c", 10,
-  "    end", 10,
+  "local sums_there = host(63)", 10,
+  "local function sums_of(s)", 10,
+  "  local c, a = 0, 1", 10,
+  "  for at = 1, #s, 1048576 do", 10,
+  "    local n = put_bytes(sub(s, at, at + 1048575), 0)", 10,
+  "    c, a = sums_there(0, n, c, a)", 10,
   "  end", 10,
-  "  local c = -1", 10,
-  "  for i = 1, #s do c = bit.bxor(bit.rshift(c, 8), crcs[bit.band(bit.bxor(c, byte(s, i)), 255)]) end", 10,
-  "  return bit.bnot(c) % 4294967296", 10,
+  "  return c, a", 10,
   "end", 10,
+  "function adler(s) return select(2, sums_of(s)) end", 10,
+  "function crc(s) return (sums_of(s)) end", 10,
   "function little(v, n) local t = {} for i = 1, n do t[i] = char(floor(v / 256 ^ (i - 1)) % 256) end return concat(t) end", 10,
   "function stored(s)", 10,
   "  local parts = {}", 10,

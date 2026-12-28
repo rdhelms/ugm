@@ -284,6 +284,20 @@ component love(
   reg second: u1;                // the first part of the call is done
   reg so_far: u32;                   // how far it is
   proc again_later() { second = 1; }
+  reg adler_a: u32;
+  reg adler_b: u32;
+  reg crc: u32;
+  proc adler_add(v: u8) {
+    let a: u32 = adler_a + zext(v, 32);
+    adler_a = a >= 65521 ? a - 65521 : a;
+    let b: u32 = adler_b + adler_a;
+    adler_b = b >= 65521 ? b - 65521 : b;
+  }
+  proc crc_add(v: u8) {
+    var c: u32 = crc ^ zext(v, 32);
+    for k: u32 in 0..8 { c = c[0] == 1 ? (c >> 1) ^ 0xEDB88320 : c >> 1; }
+    crc = c;
+  }
   proc serve() {
     let f: u8 = val[call_at][7:0];
     given = top - call_at - 1;
@@ -438,6 +452,28 @@ component love(
       }
       27 => { if f64_lt(f64_div(f64_from_int(0, ticks), TICKS_IN_SECOND), num(0)) == 0 { nothing(); } }          // (seconds): waits until then
       28 => { answer_int(0, POOL); answer_int(1, DOTS); answer_int(2, BYTES); answer_int(3, FONTS); answer_int(4, VERA_BYTES); answer_int(5, CODED); give(6); }
+      29 => {                    // (from, wide, high, to): a picture's dots go to `bytes` as the rows of a PNG file, unpacked; its Adler-32
+        let row_n: u32 = int(1) * 4 + 1;
+        let to: u32 = int(3) + so_far * (row_n + 5);
+        if so_far == 0 { adler_a = 1; adler_b = 0; }
+        bytes[to] = so_far + 1 == int(2) ? 1 : 0;
+        bytes[to + 1] = row_n[7:0];
+        bytes[to + 2] = row_n[15:8];
+        bytes[to + 3] = ~row_n[7:0];
+        bytes[to + 4] = ~row_n[15:8];
+        bytes[to + 5] = 0;
+        adler_add(0);
+        for i: u32 in 0..16384 {
+          if i < int(1) {
+            let d: u32 = dots[int(0) + so_far * int(1) + i];
+            let at: u32 = to + 6 + i * 4;
+            bytes[at] = d[23:16]; bytes[at + 1] = d[15:8]; bytes[at + 2] = d[7:0]; bytes[at + 3] = d[31:24];
+            adler_add(d[23:16]); adler_add(d[15:8]); adler_add(d[7:0]); adler_add(d[31:24]);
+          }
+        }
+        so_far = so_far + 1;
+        if so_far >= int(2) { give_number(f64_from_int(0, zext(adler_b * 65536 + adler_a, 64))); }
+      }
       _ => { nothing(); }
     }
   }
@@ -647,6 +683,17 @@ component love(
       60 => { mesh_step(); }
       61 => { place(num(0), num(1), num(2), num(3), num(4), num(5), num(6), num(7), num(8)); for i: u32 in 0..6 { answer(i, own[i]); } give(6); }
       62 => { for i: u32 in 0..4 { answer(i, single(colour[i])); } give(4); }
+      63 => {                    // (from, how many, CRC-32, Adler-32): what the two become after a part of `bytes`
+        if so_far == 0 { crc = ~int(2); adler_a = int(3) & 0xFFFF; adler_b = int(3) >> 16; }
+        for i: u32 in 0..4096 {
+          if so_far < int(1) { crc_add(bytes[int(0) + so_far]); adler_add(bytes[int(0) + so_far]); so_far = so_far + 1; }
+        }
+        if so_far >= int(1) {
+          answer(0, f64_from_int(0, zext(~crc, 64)));
+          answer(1, f64_from_int(0, zext(adler_b * 65536 + adler_a, 64)));
+          give(2);
+        }
+      }
       64 => {                    // (where, x, y, its place in the texture, red, green, blue, opacity): a corner of a Mesh
         for i: u32 in 0..4 { keep_single(int(0) + i, num(1 + i)); }
         dots[int(0) + 4] = cat(cut(num(8))[7:0], cut(num(5))[7:0], cut(num(6))[7:0], cut(num(7))[7:0]);

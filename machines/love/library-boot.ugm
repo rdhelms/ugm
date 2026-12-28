@@ -1,7 +1,7 @@
 // A part of the program in Lua that gives a game LÖVE's functions: the life of a game.
 // Derived from LÖVE 11.5 (Zlib, revision in about.json), whose functions in C++ and Lua it follows; it is no part of LÖVE.
 
-const LOVE_BOOT_BYTES: u32 = 8597;
+const LOVE_BOOT_BYTES: u32 = 8683;
 const LOVE_BOOT: u8[LOVE_BOOT_BYTES] = [
   "-- ----- the game's life", 10,
   10,
@@ -204,8 +204,8 @@ const LOVE_BOOT: u8[LOVE_BOOT_BYTES] = [
   "  if ok then step = main end", 10,
   "end", 10,
   "while step do", 10,
-  "  local _, answer = xpcall(step, failed)", 10,
-  "  if answer then break end", 10,
+  "  local ok, answer = xpcall(step, failed)", 10,
+  "  if not ok and answer == 'not enough memory' and not in_error then failed(answer) elseif answer then break end", 10,
   "end", 10,
   "if love.audio then love.audio.stop() end", 10,
   "if unsaved then save_files() end", 10,
