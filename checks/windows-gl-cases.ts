@@ -41,15 +41,14 @@ const GL = {
 const SIDE = 48;
 type On = { dc: There; bits: There; context: There };
 
-// A bitmap in memory with SIDE dots a side, or w by h, and a context of OpenGL that draws there.
-function begin(p: Program, w = SIDE, h = SIDE, depth = 32): On {
+// A bitmap in memory with SIDE dots a side and a context of OpenGL that draws there.
+function begin(p: Program): On {
   const dc = p.call('CreateCompatibleDC', 0);
   const at = p.space(4);
-  const masks = depth === 16 ? words(0xF800, 0x7E0, 0x1F) : new Uint8Array(0);
-  const bitmap = p.call('CreateDIBSection', dc, joined(words(40, w, h), halves(1, depth), words(depth === 16 ? 3 : 0, 0, 0, 0, 0, 0), masks), 0, at, 0, 0);
+  const bitmap = p.call('CreateDIBSection', dc, joined(words(40, SIDE, SIDE), halves(1, 32), words(0, 0, 0, 0, 0, 0)), 0, at, 0, 0);
   p.call('SelectObject', dc, bitmap);
   // To be drawn on a bitmap, with OpenGL and with GDI; 8 bits of stencil and 32 of depth.
-  const form = joined(halves(40, 1), words(0x38), Uint8Array.of(0, depth, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 8, 0, 0, 0), words(0, 0, 0));
+  const form = joined(halves(40, 1), words(0x38), Uint8Array.of(0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 8, 0, 0, 0), words(0, 0, 0));
   p.call('SetPixelFormat', dc, p.call('ChoosePixelFormat', dc, form), form);
   const context = p.call('wglCreateContext', dc);
   p.call('wglMakeCurrent', dc, context);
@@ -61,15 +60,15 @@ function finish(p: Program, on: On): void {
   p.call('DeleteDC', on.dc);
 }
 // Tells every dot.
-function shown(p: Program, on: On, w = SIDE, h = SIDE, depth = 32): void {
+function shown(p: Program, on: On): void {
   p.call('glFinish');
-  p.copy(on.bits, Math.ceil(w * depth / 32) * 4 * h);
+  p.copy(on.bits, SIDE * SIDE * 4, 'dots');
 }
 // Dots as the units of the coordinates, from the lower left.
-function flat(p: Program, w = SIDE, h = SIDE): void {
+function flat(p: Program): void {
   p.call('glMatrixMode', GL.PROJECTION);
   p.call('glLoadIdentity');
-  p.call('glOrtho', ...d(0), ...d(w), ...d(0), ...d(h), ...d(-1), ...d(1));
+  p.call('glOrtho', ...d(0), ...d(SIDE), ...d(0), ...d(SIDE), ...d(-1), ...d(1));
   p.call('glMatrixMode', GL.MODELVIEW);
   p.call('glLoadIdentity');
 }
@@ -142,7 +141,7 @@ const fragments = pictures('OpenGL: what becomes of a dot', 2, 5, {
   'colours blended': (p, c) => { wipe(p, 0.25, 0.5, 0.75, 0.5); for (let i = 0; i < 4; i++) { set(p, true, GL.BLEND); p.call('glBlendFunc', c.one(FROM), c.one(TO)); p.call('glShadeModel', GL.FLAT); each(p, GL.TRIANGLES, 3, () => { colour(p, c); spot(p, c); }); } },
   'colours blended by their alpha': (p, c) => { wipe(p, 0.25, 0.5, 0.75, 0.5); set(p, true, GL.BLEND); p.call('glBlendFunc', GL.SRC_ALPHA, c.one([GL.ONE, GL.ONE_MINUS_SRC_ALPHA])); each(p, GL.TRIANGLES, 6, () => { colour(p, c); spot(p, c); }); },
   'alphas compared': (p, c) => { set(p, true, GL.ALPHA_TEST); p.call('glAlphaFunc', c.one(COMPARE), f(part(c))); each(p, GL.TRIANGLES, 6, () => { colour(p, c); spot(p, c); }); },
-  'a stencil': (p, c) => { set(p, true, GL.STENCIL_TEST); set(p, true, GL.DEPTH_TEST); const OPS = [GL.KEEP, GL.ZERO, GL.REPLACE, GL.INCR, GL.DECR, GL.INVERT]; p.call('glShadeModel', GL.FLAT); for (let i = 0; i < 5; i++) { p.call('glStencilFunc', i < 2 ? GL.ALWAYS : c.one(COMPARE), c.below(4), 255); p.call('glStencilOp', c.one(OPS), c.one(OPS), i < 2 ? GL.REPLACE : c.one(OPS)); each(p, GL.TRIANGLES, 3, () => { colour(p, c); spot(p, c, c.from(-8, 8) / 16); }); } p.value('glReadPixels', 0, 0, SIDE, SIDE, GL.STENCIL_INDEX, GL.UNSIGNED_BYTE, p.tell(SIDE * SIDE)); },
+  'a stencil': (p, c) => { set(p, true, GL.STENCIL_TEST); set(p, true, GL.DEPTH_TEST); const OPS = [GL.KEEP, GL.ZERO, GL.REPLACE, GL.INCR, GL.DECR, GL.INVERT]; p.call('glShadeModel', GL.FLAT); for (let i = 0; i < 5; i++) { p.call('glStencilFunc', i < 2 ? GL.ALWAYS : c.one(COMPARE), c.below(4), 255); p.call('glStencilOp', c.one(OPS), c.one(OPS), i < 2 ? GL.REPLACE : c.one(OPS)); each(p, GL.TRIANGLES, 3, () => { colour(p, c); spot(p, c, c.from(-8, 8) / 16); }); } p.call('glReadPixels', 0, 0, SIDE, SIDE, GL.STENCIL_INDEX, GL.UNSIGNED_BYTE, p.tell(SIDE * SIDE)); },
   'a part of the picture': (p, c) => { set(p, true, GL.SCISSOR_TEST); p.call('glScissor', c.below(20), c.below(20), c.below(30), c.below(30)); wipe(p, 0, 0, 1); each(p, GL.TRIANGLES, 6, () => { colour(p, c); spot(p, c); }); },
   'some of the colours': (p, c) => { wipe(p, 0.5, 0.5, 0.5); p.call('glColorMask', c.below(2), c.below(2), c.below(2), 1); each(p, GL.TRIANGLES, 6, () => { colour(p, c); spot(p, c); }); wipe(p, 0.2, 0.3, 0.4); },
   'operations on bits': (p, c) => { wipe(p, 0.3, 0.6, 0.9); set(p, true, GL.COLOR_LOGIC_OP); p.call('glShadeModel', GL.FLAT); for (let i = 0; i < 3; i++) { p.call('glLogicOp', 0x1500 + c.below(16)); each(p, GL.TRIANGLES, 3, () => { colour(p, c); spot(p, c); }); } },
@@ -202,14 +201,14 @@ const lights = pictures('OpenGL: light', 4, 6, {
 // Pictures of a fixed form copied to and from the program's memory.
 const dots = pictures('OpenGL: rectangles of dots', 5, 4, {
   'dots drawn': (p, c) => { const form = c.one(FORMS); p.call('glPixelStorei', GL.UNPACK_ALIGNMENT, c.one([1, 4])); p.call('glRasterPos2f', f(place(c, 20)), f(place(c, 20))); if (c.below(2)) p.call('glPixelZoom', f(c.one([1, 2, -1, 1.5])), f(c.one([1, 2, -1, 1.5]))); p.call('glDrawPixels', 15, 11, form[0], GL.UNSIGNED_BYTE, noise(c.below(1000), 1024)); },
-  'a pattern of bits': (p, c) => { for (let i = 0; i < 4; i++) { colour(p, c); p.call('glRasterPos2f', f(place(c, 30) + 4), f(place(c, 30) + 4)); p.call('glPixelStorei', GL.UNPACK_ALIGNMENT, c.one([1, 4])); p.call('glBitmap', 13, 9, f(c.below(3)), f(c.below(3)), f(14), f(0), noise(i, 64)); } p.call('glGetFloatv', 0xB07, p.tell(16)); },
+  'a pattern of bits': (p, c) => { for (let i = 0; i < 4; i++) { colour(p, c); p.call('glRasterPos2f', f(place(c, 30) + 4), f(place(c, 30) + 4)); p.call('glPixelStorei', GL.UNPACK_ALIGNMENT, c.one([1, 4])); p.call('glBitmap', 13, 9, f(c.below(3)), f(c.below(3)), f(14), f(0), noise(i, 64)); } p.call('glGetFloatv', 0xB07, p.tell(16, 'reals')); },
   'dots copied': (p, c) => { each(p, GL.TRIANGLES, 9, () => { colour(p, c); spot(p, c); }); p.call('glRasterPos2i', c.below(20), c.below(20)); p.call('glCopyPixels', c.below(20), c.below(20), 20, 15, 0x1800); },
-  'dots read': (p, c) => { wipe(p, 0.2, 0.4, 0.6, 0.8); set(p, true, GL.DEPTH_TEST); each(p, GL.TRIANGLES, 6, () => { colour(p, c); spot(p, c, c.from(-16, 16) / 16); }); for (const [form, n] of FORMS) p.value('glReadPixels', 5, 6, 9, 7, form, GL.UNSIGNED_BYTE, p.tell(12 * 7 * n)); p.value('glReadPixels', 5, 6, 9, 7, GL.RGB, GL.FLOAT, p.tell(9 * 7 * 12)); p.value('glReadPixels', 5, 6, 9, 7, GL.DEPTH_COMPONENT, GL.UNSIGNED_INT, p.tell(9 * 7 * 4)); },
+  'dots read': (p, c) => { wipe(p, 0.2, 0.4, 0.6, 0.8); set(p, true, GL.DEPTH_TEST); each(p, GL.TRIANGLES, 6, () => { colour(p, c); spot(p, c, c.from(-16, 16) / 16); }); for (const [form, n] of FORMS) p.call('glReadPixels', 5, 6, 9, 7, form, GL.UNSIGNED_BYTE, p.tell(12 * 7 * n, 'bytes')); p.call('glReadPixels', 5, 6, 9, 7, GL.RGB, GL.FLOAT, p.tell(9 * 7 * 12, 'reals')); p.call('glReadPixels', 5, 6, 9, 7, GL.DEPTH_COMPONENT, GL.FLOAT, p.tell(9 * 7 * 4, 'reals')); },
 });
 
 // What a function tells in one byte.
 const truth = (p: Program, name: string, ...args: Argument[]): void => { p.copy(p.call(name, ...args).at, 1); };
-const read = (p: Program, what: number, n: number): void => { p.call('glGetFloatv', what, p.tell(n * 4)); };
+const read = (p: Program, what: number, n: number): void => { p.call('glGetFloatv', what, p.tell(n * 4, 'reals')); };
 const state: Sheet = {
   name: 'OpenGL: what a program is told',
   make(p) {
@@ -334,7 +333,7 @@ const lists: Sheet = {
     });
     picture('levels made by GLU', 8, (_, c) => {
       set(p, true, GL.TEXTURE_2D); p.value('gluBuild2DMipmaps', GL.TEXTURE_2D, 3, 16, 16, GL.RGB, GL.UNSIGNED_BYTE, noise(9, 768)); p.call('glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.REPLACE);
-      for (const l of [1, 2, 3, 4]) p.call('glGetTexImage', GL.TEXTURE_2D, l, GL.RGBA, GL.UNSIGNED_BYTE, p.tell((16 >> l) ** 2 * 4)); p.value('gluBuild2DMipmaps', GL.TEXTURE_2D, 4, 13, 9, GL.RGBA, GL.UNSIGNED_BYTE, noise(9, 768)); p.call('glGetTexImage', GL.TEXTURE_2D, 0, GL.RGBA, GL.UNSIGNED_BYTE, p.tell(1024)); void c;
+      for (const l of [1, 2, 3, 4]) p.call('glGetTexImage', GL.TEXTURE_2D, l, GL.RGBA, GL.UNSIGNED_BYTE, p.tell((16 >> l) ** 2 * 4, 'bytes')); p.value('gluBuild2DMipmaps', GL.TEXTURE_2D, 4, 13, 9, GL.RGBA, GL.UNSIGNED_BYTE, noise(9, 768)); p.call('glGetTexImage', GL.TEXTURE_2D, 0, GL.RGBA, GL.UNSIGNED_BYTE, p.tell(1024, 'bytes')); void c;
     });
     picture('a sphere, a cylinder and a disk', 9, () => {
       perspective(p); p.call('glTranslatef', f(0), f(0), f(-4)); set(p, true, GL.LIGHTING); set(p, true, GL.LIGHT0); set(p, true, GL.DEPTH_TEST);
@@ -342,7 +341,7 @@ const lists: Sheet = {
     });
     picture('places on the screen', 10, (_, c) => {
       const m = p.space(128), n = p.space(128), v = p.space(16); perspective(p); p.call('glTranslatef', f(1), f(2), f(-5)); p.call('glGetDoublev', 0xBA6, m); p.call('glGetDoublev', 0xBA7, n); p.call('glGetIntegerv', 0xBA2, v);
-      for (let i = 0; i < 3; i++) { const x = [c.from(-9, 9) / 8, c.from(-9, 9) / 8, c.from(-9, 9) / 8].flatMap(d); p.value('gluProject', ...x, m, n, v, p.tell(8), p.tell(8), p.tell(8)); p.value('gluUnProject', ...[c.below(40), c.below(40), 0.5].flatMap(d), m, n, v, p.tell(8), p.tell(8), p.tell(8)); }
+      for (let i = 0; i < 3; i++) { const x = [c.from(-9, 9) / 8, c.from(-9, 9) / 8, c.from(-9, 9) / 8].flatMap(d); p.value('gluProject', ...x, m, n, v, p.tell(8, 'doubles'), p.tell(8, 'doubles'), p.tell(8, 'doubles')); p.value('gluUnProject', ...[c.below(40), c.below(40), 0.5].flatMap(d), m, n, v, p.tell(8, 'doubles'), p.tell(8, 'doubles'), p.tell(8, 'doubles')); }
     });
     picture('letters of a font as lists', 11, (_p, _c, on) => {
       p.value('wglUseFontBitmapsA', on.dc, 32, 96, 1000); truth(p, 'glIsList', 1000); truth(p, 'glIsList', 1095); truth(p, 'glIsList', 1096);
@@ -350,14 +349,12 @@ const lists: Sheet = {
   },
 };
 
-export const OPENGL: Sheet[] = [state, matrices, shapes, fragments, textures, lights, dots, lists];
-
-// Temporary: questions about what the cases above do not show clearly.
+// Pictures whose colours say what they were made of: the place in a texture, its level, how glossy.
 const plain = (p: Program, l: number, side: number, texel: (x: number, y: number) => number[]): void => {
   p.call('glTexImage2D', GL.TEXTURE_2D, l, GL.RGBA, side, side, 0, GL.RGBA, GL.UNSIGNED_BYTE, Uint8Array.from(Array.from({ length: side * side }, (_, i) => texel(i % side, Math.floor(i / side))).flat()));
 };
 const nearest = (p: Program): void => { set(p, true, GL.TEXTURE_2D); for (const w of [GL.TEXTURE_MAG_FILTER, GL.TEXTURE_MIN_FILTER]) p.call('glTexParameteri', GL.TEXTURE_2D, w, GL.NEAREST); };
-export const QUESTIONS: Sheet[] = [pictures('OpenGL: questions', 9, 6, {
+const closer = pictures('OpenGL: textures, fog and gloss closer', 9, 6, {
   'places in a texture': (p, c) => { perspective(p); nearest(p); plain(p, 0, 64, (x, y) => [x * 4, y * 4, 255, 255]); p.call('glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.REPLACE); each(p, GL.TRIANGLES, 3, () => { mapped(p, c, 2); p.call('glVertex3f', ...far(c)); }); },
   'places in a texture on a floor': (p, c) => { perspective(p); nearest(p); plain(p, 0, 64, (x, y) => [x * 4, y * 4, 255, 255]); p.call('glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.REPLACE); const [a, b] = [c.from(1, 8) / 8, c.from(8, 40) / 8]; for (const [x, z, u, v] of [[-2, -a, 0, 0], [2, -a, 1, 0], [2, -a - b, 1, 1], [-2, -a - b, 0, 1]]) { if (u + v === 0) p.call('glBegin', GL.QUADS); p.call('glTexCoord2f', f(u), f(v)); p.call('glVertex3f', f(x), f(-0.5), f(z)); } p.call('glEnd'); },
   'fog and a texture': (p, c) => { set(p, true, GL.FOG); p.call('glFogi', GL.FOG_MODE, c.one([GL.LINEAR, GL.EXP])); p.call('glFogf', GL.FOG_START, f(-0.5)); p.call('glFogf', GL.FOG_END, f(0.75)); p.call('glFogfv', GL.FOG_COLOR, floats(0.25, 0.5, 1, 1)); p.call('glHint', GL.FOG_HINT, c.one([GL.FASTEST, GL.NICEST, 0x1100])); if (c.below(4) !== 0) { nearest(p); plain(p, 0, 2, (x, y) => [x * 100 + 100, y * 200, 50, 255]); } each(p, GL.TRIANGLES, 6, () => { mapped(p, c); colour(p, c); spot(p, c, c.from(-16, 16) / 16); }); },
@@ -369,4 +366,7 @@ export const QUESTIONS: Sheet[] = [pictures('OpenGL: questions', 9, 6, {
     const from = c.below(100);
     for (let y = 0; y < 8; y++) { p.call('glMaterialf', GL.FRONT, GL.SHININESS, f([0.5, 1, 2, 5, 10, 30, 64, 128][y])); p.call('glBegin', GL.POINTS); for (let x = 0; x < 48; x++) { const e = (from * 7 + x * 21) / 1024 / (y < 4 ? 1 : 4); p.call('glNormal3f', f(Math.sin(e)), f(0), f(Math.cos(e))); p.call('glVertex2f', f(x + 0.5), f(y + 0.5)); } p.call('glEnd'); }
   },
-})];
+  'places in a texture on a floor, with a hint': (p, c) => { perspective(p); nearest(p); p.call('glHint', GL.PERSPECTIVE_CORRECTION_HINT, c.one([GL.NICEST, GL.FASTEST])); plain(p, 0, 64, (x, y) => [x * 4, y * 4, 255, 255]); p.call('glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.REPLACE); const [a, b] = [c.from(1, 8) / 8, c.from(8, 40) / 8]; for (const [x, z, u, v] of [[-2, -a, 0, 0], [2, -a, 1, 0], [2, -a - b, 1, 1], [-2, -a - b, 0, 1]]) { if (u + v === 0) p.call('glBegin', GL.QUADS); p.call('glTexCoord2f', f(u), f(v)); p.call('glVertex3f', f(x), f(-0.5), f(z)); } p.call('glEnd'); },
+});
+
+export const OPENGL: Sheet[] = [state, matrices, shapes, fragments, textures, lights, dots, lists, closer];

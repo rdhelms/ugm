@@ -16,7 +16,10 @@ export const OUT = 'out.bin';
 // finds in its memory at an address when it makes the call.
 export type There = { at: number };
 export type Argument = number | string | Uint8Array | There;
-export type Case = { name: string; from: number; to: number; tidy?: (told: Uint8Array) => Uint8Array };
+// A part of what a case tells that need not be the same to the last bit (windows-near.ts), and what is there: dots of a picture, 4
+// bytes each, of which the last means nothing; numbers of one byte each; real numbers of 4 bytes or of 8.
+export type Near = { at: number; n: number; as: 'dots' | 'bytes' | 'reals' | 'doubles' };
+export type Case = { name: string; from: number; to: number; tidy?: (told: Uint8Array) => Uint8Array; near: Near[] };
 
 export const wide = (text: string): Uint8Array => new Uint8Array(Uint16Array.from([...text, '\0'], (c) => c.charCodeAt(0)).buffer);
 export const words = (...v: number[]): Uint8Array => new Uint8Array(Uint32Array.from(v, (x) => x >>> 0).buffer);
@@ -41,6 +44,7 @@ const le = (v: number, n = 4): number[] => Array.from({ length: n }, (_, i) => M
 export class Program {
   readonly cases: Case[] = [];
   private readonly bytes: number[] = [];
+  private near: Near[] = [];                           // of the case that has begun
   private readonly texts = new Map<string, number>();
   private readonly calls: number[] = [];
   private readonly functions = new Map<string, number>(); // the place, in memory, of each function's address
@@ -115,8 +119,9 @@ export class Program {
     return { at };
   }
   // n bytes of what the program tells, for a function to write to.
-  tell(n: number): number {
+  tell(n: number, as?: Near['as']): number {
     const at = this.tells;
+    if (as) this.near.push({ at: at - this.told - this.begun, n, as });
     this.tells += (n + 3) & ~3;
     if (this.tells > this.told + 0x200000) throw new Error('a program that tells more than it can');
     return at;
@@ -130,7 +135,7 @@ export class Program {
   truth(target: string | number, ...args: Argument[]): void { this.add(target, this.tell(4), this.zero, args); }
   differs(from: There, target: string | number, ...args: Argument[]): void { this.add(target, this.tell(4), from.at, args); }
   // Tells n bytes of memory as they are at this moment; a text of at most n characters.
-  copy(from: Argument, n: number): void { this.call('RtlMoveMemory', this.tell(n), from, n); }
+  copy(from: Argument, n: number, as?: Near['as']): void { this.call('RtlMoveMemory', this.tell(n, as), from, n); }
   string(from: Argument, n = 64): void { this.call('lstrcpynA', this.tell(n), from, n); }
   put(to: Argument, bytes: Uint8Array): void { this.call('RtlMoveMemory', to, bytes, bytes.length); }
   // Tells the messages that `notes` gets from here on, up to n: of each its number and what the mask leaves of its two arguments.
@@ -164,13 +169,14 @@ export class Program {
     const written = this.cases.at(-1)?.to ?? 0;
     const to = this.tells - this.told;
     if (this.cases.some((c) => c.name === name)) throw new Error(`two cases are named ${name}`);
-    this.cases.push({ name, from, to, tidy });
+    this.cases.push({ name, from, to, tidy, near: this.near });
+    this.near = [];
     this.begun = to;
     if (to > written) this.call('WriteFile', this.file, this.told + written, to - written, this.space(4), 0);
   }
 
   // Leaves out what was told since the last case: it is not what a case compares.
-  drop(): void { this.begun = this.tells - this.told; }
+  drop(): void { this.begun = this.tells - this.told; this.near = []; }
 
   build(): Uint8Array {
     this.call('CloseHandle', this.file);
