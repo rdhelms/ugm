@@ -1,0 +1,640 @@
+// The Intel 8080 central processing unit, described state by state.
+//
+// Source: Intel's "8080 Microcomputer Systems User's Manual" (September 1975): the instruction set, the machine cycles
+// of each instruction, their states, and the status byte of each kind of machine cycle.
+//
+// One tick is one state (one period of the clock). After a tick the outputs show the pins as they are at the end of
+// phase 2 of that state:
+//
+//   state   outputs
+//   T1      sync is 1; addr is the address of the cycle; data is the cycle's status byte
+//   T2      in a cycle that reads, dbin is 1; in one that writes, data is the byte written
+//   T3      in a cycle that reads, data is the byte that was read from `din`; in one that writes, wr is 1 and data is
+//           the byte written
+//   T4, T5  nothing outside happens
+//
+// The status bytes: FETCH, an opcode; READ and WRITE, a byte of memory; POP and PUSH, a byte of the stack; IN and OUT, a
+// port, whose number stands on both halves of addr; HALT; and TAKE and TAKE_HALTED, an interrupt's acknowledge. In DAD's
+// two cycles that add, nothing outside happens, and sync stays 0. wr is 1 while the pin WR is low.
+//
+// Interrupts. In the last state of an instruction, `int` = 1 is accepted when interrupts are enabled and the instruction
+// is not EI. The next cycle is then an acknowledge, which does not advance PC, and `din` in it is the opcode that the
+// processor runs: with RST n, 11 states in all. The other bytes of a longer instruction are read in acknowledge cycles
+// too. Accepting one disables interrupts. `inte` follows in the first state of the next opcode fetch or acknowledge.
+// After HLT the processor waits, with `wait` = 1, until it accepts an interrupt or is reset.
+//
+// `clock_enable` = 0 stops the processor for one tick, as when a board holds its clock. While `reset` is 1 the
+// processor keeps PC at 0 with interrupts disabled; the first tick after it starts the opcode fetch at 0.
+//
+// Not described: the inputs READY and HOLD, and what the pins show in T4 and T5.
+//
+// Evidence: claims.json.
+component i8080 {
+  const FETCH: u8 = 0xA2;
+  const READ: u8 = 0x82;
+  const WRITE: u8 = 0x00;
+  const POP: u8 = 0x86;
+  const PUSH: u8 = 0x04;
+  const IN: u8 = 0x42;
+  const OUT: u8 = 0x10;
+  const HALT: u8 = 0x8A;
+  const TAKE: u8 = 0x23;
+  const TAKE_HALTED: u8 = 0x2B;
+
+  // The flags of a result v: sign (bit 7), zero (6), auxiliary carry (4), even parity (2) and carry (0). Bit 1 is
+  // always 1, and bits 5 and 3 are always 0.
+  fn flags_of(v: u8, aux: u1, carry: u1) -> u8 {
+    let p4: u8 = v ^ (v >> 4);
+    let p2: u8 = p4 ^ (p4 >> 2);
+    return cat(v[7], v == 0, 1'b0, aux, 1'b0, !(p2[1] ^ p2[0]), 1'b1, carry);
+  }
+
+  // ADD ADC SUB SBB ANA XRA ORA CMP, by bits 5..3 of their opcodes. Returns cat(flags, result).
+  fn alu8(sel: u3, x: u8, y: u8, carry: u1) -> u16 {
+    match sel {
+      0 | 1 => {
+        let sum: u9 = zext(x, 9) + zext(y, 9) + zext(sel[0] & carry, 9);
+        return cat(flags_of(sum[7:0], (x ^ y ^ sum[7:0])[4], sum[8]), sum[7:0]);
+      }
+      4 => { return cat(flags_of(x & y, (x | y)[3], 0), x & y); }
+      5 => { return cat(flags_of(x ^ y, 0, 0), x ^ y); }
+      6 => { return cat(flags_of(x | y, 0, 0), x | y); }
+      _ => {
+        let rest: u9 = zext(x, 9) - zext(y, 9) - zext(sel == 3 ? carry : 1'd0, 9);
+        return cat(flags_of(rest[7:0], !(x ^ y ^ rest[7:0])[4], rest[8]), rest[7:0]);
+      }
+    }
+  }
+
+  // INR (down = 0) and DCR (down = 1); carry keeps its value. Returns cat(flags, result).
+  fn count8(x: u8, down: u1, carry: u1) -> u16 {
+    let v: u8 = down == 1 ? x - 1 : x + 1;
+    return cat(flags_of(v, down == 1 ? x[3:0] != 0 : x[3:0] == 15, carry), v);
+  }
+
+  // DAA. Returns cat(flags, result).
+  fn decimal(x: u8, fl: u8) -> u16 {
+    let high: u1 = fl[0] | (x > 0x99);
+    let v: u8 = x + (fl[4] == 1 || x[3:0] > 9 ? 8'h06 : 8'd0) + (high == 1 ? 8'h60 : 8'd0);
+    return cat(flags_of(v, (x ^ v)[4], high), v);
+  }
+
+  // 1 for the instructions whose opcode fetch takes five states.
+  fn fetch_of_five(o: u8) -> u1 {
+    if o[7:6] == 1 {
+      return o[5:3] != 6 && o[2:0] != 6; // MOV between registers
+    }
+    if o[7:6] == 0 {
+      return o[2:0] == 3 || (o[2:1] == 2 && o[5:3] != 6); // INX, DCX; INR and DCR of a register
+    }
+    if o[7:6] == 3 {
+      return o[2:0] == 0 || o[2:0] == 4 || o[2:0] == 5 || o[2:0] == 7 || o == 0xE9 || o == 0xF9;
+    }
+    return 0;
+  }
+
+  in din: u8;
+  in int: u1;
+  in clock_enable: u1;
+  in reset: u1;
+  out addr: u16;
+  out data: u8;
+  out sync: u1;
+  out dbin: u1;
+  out wr: u1;
+  out wait: u1;
+  out inte: u1;
+  out status: u8;     // the status byte of the machine cycle in progress, which a board keeps from T1
+  out cycle_ends: u1; // the machine cycle in progress has had its last state
+
+  // ----- the programmer's registers -----
+  reg pc: u16;
+  reg sp: u16;
+  reg a: u8;
+  reg f: u8 = 0x02;
+  reg bc: u16;
+  reg de: u16;
+  reg hl: u16;
+  reg enabled: u1;  // interrupts are enabled
+  reg after_ei: u1; // the instruction that ended last is EI
+  reg halted: u1;
+
+  // ----- the machine cycle in progress -----
+  reg kind: u8 = FETCH; // its status byte
+  reg inside: u1;       // 1 in DAD's cycles, which the outside does not see
+  reg state: u3 = 4;    // its states completed
+  reg states: u3 = 4;   // its states in all
+  reg abus: u16;
+  reg dbus: u8;
+  reg enabled_pin: u1;
+
+  // ----- the machine cycle that comes next -----
+  reg next_kind: u8 = FETCH;
+  reg next_inside: u1;
+  reg next_addr: u16;
+  reg next_data: u8;
+
+  // ----- the instruction in progress -----
+  reg opcode: u8;
+  reg step: u3;   // its machine cycles completed after the one that gave the opcode; 7 while an acknowledge gives it
+  reg taking: u1; // an interrupt's acknowledge gave its opcode
+  reg low: u8;    // the first of two bytes read
+  reg target: u16; // where a call goes, or what XTHL read
+
+  comb {
+    addr = abus;
+    data = dbus;
+    status = kind;
+    sync = state == 1 && inside == 0;
+    dbin = state == 2 && kind[1] == 1 && kind != HALT && inside == 0;
+    wr = state == 3 && kind[1] == 0 && inside == 0;
+    wait = kind == HALT && state == 3;
+    inte = enabled_pin;
+    cycle_ends = state == states;
+  }
+
+  tick {
+    if clock_enable == 0 {
+      return;
+    }
+    if reset == 1 {
+      pc = 0;
+      enabled = 0;
+      enabled_pin = 0;
+      after_ei = 0;
+      halted = 0;
+      taking = 0;
+      kind = FETCH;
+      inside = 0;
+      state = 4;
+      states = 4;
+      next_kind = FETCH;
+      next_inside = 0;
+      return;
+    }
+    if state == states && !(kind == HALT && halted == 1) {
+      begin();
+    } else if state != states {
+      state = state + 1;
+      if state == 2 && kind[1] == 0 {
+        dbus = next_data;
+      }
+      if state == 3 && kind[1] == 1 && kind != HALT && inside == 0 {
+        dbus = din;
+      }
+      if state == 4 && opcode_cycle() == 1 {
+        opcode = dbus;
+        step = 0;
+        states = fetch_of_five(dbus) == 1 ? 3'd5 : 3'd4;
+      }
+    }
+    if state == states {
+      if halted == 1 {
+        accept();
+      } else {
+        advance();
+      }
+    }
+  }
+
+  // 1 in the cycle that gives the opcode, a fetch or the first acknowledge of an interrupt.
+  fn opcode_cycle() -> u1 {
+    return kind == FETCH || (kind[1:0] == 3 && step == 7);
+  }
+
+  proc begin() {
+    kind = next_kind;
+    inside = next_inside;
+    state = 1;
+    states = 3;
+    if next_kind == FETCH || next_kind[1:0] == 3 {
+      abus = pc;
+      enabled_pin = enabled;
+      if next_kind == FETCH {
+        pc = pc + 1;
+      }
+    } else if next_inside == 0 {
+      abus = next_addr;
+    }
+    if next_inside == 0 {
+      dbus = next_kind;
+    }
+    if opcode_cycle() == 1 {
+      states = 4;
+    }
+    if next_kind == PUSH && opcode == 0xE3 && step == 4 {
+      states = 5; // XTHL's last cycle
+    }
+  }
+
+  // ----- the machine cycle that comes next, chosen by the instruction -----
+  proc cycle(k: u8, at: u16, v: u8) {
+    next_kind = k;
+    next_inside = 0;
+    next_addr = at;
+    next_data = v;
+  }
+  proc read(at: u16) { cycle(READ, at, 0); }
+  proc write(at: u16, v: u8) { cycle(WRITE, at, v); }
+  proc push(v: u8) { sp = sp - 1; cycle(PUSH, sp, v); }
+  proc pop() { cycle(POP, sp, 0); sp = sp + 1; }
+  // The next byte of the instruction.
+  proc operand() {
+    if taking == 1 {
+      cycle(TAKE, pc, 0);
+    } else {
+      read(pc);
+      pc = pc + 1;
+    }
+  }
+  proc add() { next_inside = 1; next_kind = READ; }
+
+  // The instruction has ended.
+  proc done() {
+    taking = 0;
+    next_kind = FETCH;
+    next_inside = 0;
+    accept();
+    after_ei = 0;
+  }
+
+  proc accept() {
+    if int == 1 && enabled == 1 && after_ei == 0 {
+      next_kind = halted == 1 ? TAKE_HALTED : TAKE;
+      enabled = 0;
+      halted = 0;
+      taking = 1;
+      step = 7;
+    }
+  }
+
+  // ----- registers by their encoding in opcodes -----
+  // B C D E H L - A
+  fn get8(sel: u3) -> u8 {
+    match sel {
+      0 => { return bc[15:8]; }
+      1 => { return bc[7:0]; }
+      2 => { return de[15:8]; }
+      3 => { return de[7:0]; }
+      4 => { return hl[15:8]; }
+      5 => { return hl[7:0]; }
+      6 => { return 0; }
+      _ => { return a; }
+    }
+  }
+  proc set8(sel: u3, v: u8) {
+    match sel {
+      0 => { bc[15:8] = v; }
+      1 => { bc[7:0] = v; }
+      2 => { de[15:8] = v; }
+      3 => { de[7:0] = v; }
+      4 => { hl[15:8] = v; }
+      5 => { hl[7:0] = v; }
+      6 => { }
+      _ => { a = v; }
+    }
+  }
+  // BC DE HL SP
+  fn pair(sel: u2) -> u16 {
+    match sel {
+      0 => { return bc; }
+      1 => { return de; }
+      2 => { return hl; }
+      _ => { return sp; }
+    }
+  }
+  proc set_pair(sel: u2, v: u16) {
+    match sel {
+      0 => { bc = v; }
+      1 => { de = v; }
+      2 => { hl = v; }
+      _ => { sp = v; }
+    }
+  }
+  // The conditions NZ Z NC C PO PE P M.
+  fn holds(cc: u3) -> u1 {
+    match cc[2:1] {
+      0 => { return f[6] == cc[0]; }
+      1 => { return f[0] == cc[0]; }
+      2 => { return f[2] == cc[0]; }
+      _ => { return f[7] == cc[0]; }
+    }
+  }
+  proc alu(sel: u3, y: u8) {
+    let r: u16 = alu8(sel, a, y, f[0]);
+    f = r[15:8];
+    if sel != 7 {
+      a = r[7:0];
+    }
+  }
+
+  // ----- instructions -----
+  // A machine cycle has had its last state: the instruction takes its next step.
+  proc advance() {
+    let s: u3 = step;
+    step = step + 1;
+    match opcode[7:6] {
+      0 => { first_quarter(s); }
+      1 => { // MOV and HLT
+        if opcode == 0x76 {
+          if s == 0 {
+            cycle(HALT, pc - 1, 0);
+          } else {
+            halted = 1;
+            after_ei = 0;
+            accept();
+          }
+        } else if opcode[2:0] == 6 {
+          if s == 0 {
+            read(hl);
+          } else {
+            set8(opcode[5:3], dbus);
+            done();
+          }
+        } else if opcode[5:3] == 6 {
+          if s == 0 {
+            write(hl, get8(opcode[2:0]));
+          } else {
+            done();
+          }
+        } else {
+          set8(opcode[5:3], get8(opcode[2:0]));
+          done();
+        }
+      }
+      2 => {
+        if opcode[2:0] == 6 && s == 0 {
+          read(hl);
+        } else {
+          alu(opcode[5:3], opcode[2:0] == 6 ? dbus : get8(opcode[2:0]));
+          done();
+        }
+      }
+      _ => { last_quarter(s); }
+    }
+  }
+
+  // The opcodes 00 to 3F.
+  proc first_quarter(s: u3) {
+    let y: u3 = opcode[5:3];
+    let p: u2 = opcode[5:4];
+    match opcode[2:0] {
+      0 => { done(); } // NOP
+      1 => {
+        if opcode[3] == 0 { // LXI
+          match s {
+            0 => { operand(); }
+            1 => { low = dbus; operand(); }
+            _ => { set_pair(p, cat(dbus, low)); done(); }
+          }
+        } else { // DAD
+          if s < 2 {
+            add();
+          } else {
+            let sum: u17 = zext(hl, 17) + zext(pair(p), 17);
+            hl = sum[15:0];
+            f[0] = sum[16];
+            done();
+          }
+        }
+      }
+      2 => { stores(s); }
+      3 => { // INX, DCX
+        set_pair(p, opcode[3] == 1 ? pair(p) - 1 : pair(p) + 1);
+        done();
+      }
+      4 | 5 => { // INR, DCR
+        if y != 6 {
+          let r: u16 = count8(get8(y), opcode[0], f[0]);
+          f = r[15:8];
+          set8(y, r[7:0]);
+          done();
+        } else if s == 0 {
+          read(hl);
+        } else if s == 1 {
+          let r: u16 = count8(dbus, opcode[0], f[0]);
+          f = r[15:8];
+          write(hl, r[7:0]);
+        } else {
+          done();
+        }
+      }
+      6 => { // MVI
+        if s == 0 {
+          operand();
+        } else if y == 6 && s == 1 {
+          write(hl, dbus);
+        } else {
+          set8(y, dbus);
+          done();
+        }
+      }
+      _ => {
+        match y {
+          0 => { f[0] = a[7]; a = cat(a[6:0], a[7]); } // RLC
+          1 => { f[0] = a[0]; a = cat(a[0], a[7:1]); } // RRC
+          2 => { let old: u8 = a; a = cat(old[6:0], f[0]); f[0] = old[7]; } // RAL
+          3 => { let old: u8 = a; a = cat(f[0], old[7:1]); f[0] = old[0]; } // RAR
+          4 => { let r: u16 = decimal(a, f); f = r[15:8]; a = r[7:0]; } // DAA
+          5 => { a = ~a; } // CMA
+          6 => { f[0] = 1; } // STC
+          _ => { f[0] = !f[0]; } // CMC
+        }
+        done();
+      }
+    }
+  }
+
+  // STAX, LDAX, SHLD, LHLD, STA and LDA.
+  proc stores(s: u3) {
+    if opcode[5] == 0 {
+      let at: u16 = opcode[4] == 1 ? de : bc;
+      if s == 0 {
+        if opcode[3] == 1 {
+          read(at);
+        } else {
+          write(at, a);
+        }
+      } else {
+        if opcode[3] == 1 {
+          a = dbus;
+        }
+        done();
+      }
+      return;
+    }
+    let pairs: u1 = opcode[4] == 0;
+    match s {
+      0 => { operand(); }
+      1 => { low = dbus; operand(); }
+      2 => {
+        if opcode[3] == 1 {
+          read(cat(dbus, low));
+        } else {
+          write(cat(dbus, low), pairs == 1 ? hl[7:0] : a);
+        }
+      }
+      3 => {
+        if pairs == 0 {
+          if opcode[3] == 1 {
+            a = dbus;
+          }
+          done();
+        } else if opcode[3] == 1 {
+          hl[7:0] = dbus;
+          read(next_addr + 1);
+        } else {
+          write(next_addr + 1, hl[15:8]);
+        }
+      }
+      _ => {
+        if opcode[3] == 1 {
+          hl[15:8] = dbus;
+        }
+        done();
+      }
+    }
+  }
+
+  // The opcodes C0 to FF.
+  proc last_quarter(s: u3) {
+    let y: u3 = opcode[5:3];
+    let p: u2 = opcode[5:4];
+    match opcode[2:0] {
+      0 => { // the returns on a condition
+        if s == 0 && holds(y) == 0 {
+          done();
+        } else {
+          return_from(s);
+        }
+      }
+      1 => {
+        if opcode[3] == 0 { // POP
+          match s {
+            0 => { pop(); }
+            1 => { low = dbus; pop(); }
+            _ => {
+              if p == 3 {
+                a = dbus;
+                f = (low & 0xD5) | 0x02;
+              } else {
+                set_pair(p, cat(dbus, low));
+              }
+              done();
+            }
+          }
+        } else if p[1] == 0 { // RET
+          return_from(s);
+        } else {
+          if p[0] == 0 {
+            pc = hl; // PCHL
+          } else {
+            sp = hl; // SPHL
+          }
+          done();
+        }
+      }
+      2 => { jump(s, holds(y)); }
+      3 => { others(s); }
+      4 => { call(s, holds(y)); }
+      5 => {
+        if opcode[3] == 1 { // CALL
+          call(s, 1);
+        } else { // PUSH
+          let v: u16 = p == 3 ? cat(a, f) : pair(p);
+          match s {
+            0 => { push(v[15:8]); }
+            1 => { push(v[7:0]); }
+            _ => { done(); }
+          }
+        }
+      }
+      6 => { // the operations with a byte of the instruction
+        if s == 0 {
+          operand();
+        } else {
+          alu(y, dbus);
+          done();
+        }
+      }
+      _ => { // RST
+        match s {
+          0 => { push(pc[15:8]); }
+          1 => { push(pc[7:0]); }
+          _ => { pc = cat(10'd0, y, 3'd0); done(); }
+        }
+      }
+    }
+  }
+
+  proc return_from(s: u3) {
+    match s {
+      0 => { pop(); }
+      1 => { low = dbus; pop(); }
+      _ => { pc = cat(dbus, low); done(); }
+    }
+  }
+
+  // A jump reads its address also when it does not go there.
+  proc jump(s: u3, taken: u1) {
+    match s {
+      0 => { operand(); }
+      1 => { low = dbus; operand(); }
+      _ => {
+        if taken == 1 {
+          pc = cat(dbus, low);
+        }
+        done();
+      }
+    }
+  }
+
+  proc call(s: u3, taken: u1) {
+    match s {
+      0 => { operand(); }
+      1 => { low = dbus; operand(); }
+      2 => {
+        if taken == 1 {
+          opcode = 0xCD; // the call goes on whatever the condition
+          push(pc[15:8]);
+          target = cat(dbus, low);
+        } else {
+          done();
+        }
+      }
+      3 => { push(pc[7:0]); }
+      _ => { pc = target; done(); }
+    }
+  }
+
+  // JMP, OUT, IN, XTHL, XCHG, DI and EI.
+  proc others(s: u3) {
+    match opcode[5:3] {
+      0 | 1 => { jump(s, 1); }
+      2 | 3 => {
+        if s == 0 {
+          operand();
+        } else if s == 1 {
+          cycle(opcode[3] == 1 ? IN : OUT, cat(dbus, dbus), a);
+        } else {
+          if opcode[3] == 1 {
+            a = dbus;
+          }
+          done();
+        }
+      }
+      4 => { // XTHL
+        match s {
+          0 => { pop(); }
+          1 => { low = dbus; pop(); }
+          2 => { target = cat(dbus, low); push(hl[15:8]); }
+          3 => { push(hl[7:0]); }
+          _ => { hl = target; done(); }
+        }
+      }
+      5 => { let old: u16 = de; de = hl; hl = old; done(); } // XCHG
+      6 => { enabled = 0; done(); }
+      _ => { enabled = 1; after_ei = 1; done(); after_ei = 1; }
+    }
+  }
+}

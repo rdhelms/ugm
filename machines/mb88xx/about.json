@@ -1,0 +1,52 @@
+{
+  "machine": "mb88xx",
+  "name": "Fujitsu MB8840 processors",
+  "summary": "Fujitsu's 4-bit computers of 1977 in one chip, with program, RAM, timer and ports: the MB8841 to MB8844. The helper chips of Namco's arcade boards of about 1980 are such processors.",
+  "partOf": [
+    "Namco's helper chips"
+  ],
+  "parts": {
+    "mb88xx": {
+      "name": "MB8840 processor",
+      "about": "The registers, the flags, the ports, the timer, the serial port and what each instruction does.",
+      "members": {
+        "ram": "RAM",
+        "stack": "The stack"
+      }
+    },
+    "mb8841_bench": {
+      "name": "MB8841 test bench",
+      "about": "The processor with 2 KiB of program and 128 half bytes of RAM, for running its tests.",
+      "members": {
+        "cpu": "Processor (MB8841)",
+        "rom": "Program memory"
+      }
+    },
+    "mb8843_bench": {
+      "name": "MB8843 test bench",
+      "about": "The processor with 1 KiB of program and 64 half bytes of RAM, for running its tests.",
+      "members": {
+        "cpu": "Processor (MB8843)",
+        "rom": "Program memory"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's mb88xx.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/mb88xx/mb88xx.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Ernesto Corvi",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's mb88xx.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/mb88xx/mb88xx.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Ernesto Corvi",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

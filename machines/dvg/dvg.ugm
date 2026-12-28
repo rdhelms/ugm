@@ -1,0 +1,218 @@
+// Atari's Digital Vector Generator of 1979, the part of the boards of Lunar Lander, Asteroids and Asteroids Deluxe that draws their lines: it follows a program of its own in memory that the board's processor writes, and moves the
+// beam of a monitor by counting.
+//
+// Derived from MAME's avgdvg.cpp and avgdvg.h (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: one tick is one cycle of its clock, 1.512 MHz on those boards. In each it takes a state: 4 bits, which `prom` gives for the last state (bits 3..0), the instruction (bits 6..4, 0 for the instructions 0 to 7) and whether it
+//   ran (bit 7). A state of 8 or more does one of the eight things below, by its bits 2..0, with the byte `din` of the memory at `address` in the same tick.
+// - `go` = 1 starts its program from the beginning, and is the first cycle of that; it runs until it halts, and `halted` is 1 from the tick on in which it does. `power` = 1 halts it.
+// - The instructions, bits 15..12 of a program's word, with a PROM that takes the states in the order that the game's programs expect: 0 to 9 draw a line, and the instruction and the scale say how long it takes; 10 puts the beam
+//   at a place and gives the scale; 11 halts; 12 calls and 14 jumps to the word that bits 11..0 number; 13 returns; 15 draws a short line, of one word.
+// - A line: two chains of rate multipliers let through as many of the clock's cycles as the 10 bits of its length across and up say, spread evenly, and each moves the beam's place by one, by the direction (bit 10 of each).
+// - A place has 12 bits, of which 0 to 1023 are on the screen: where bit 10 is 1 the beam is dark, so that a line ends as it leaves the screen, and begins as it comes in. `moves` and `lit` are as machines/vector-monitor takes them,
+//   with `across` and `up` the place and `bright` how bright the line is, 0 for one that is not seen.
+//
+// Not described: the board's switch that turns the picture around for the second player of a table's cabinet, and the generator's own reset by the processor, which none of those boards has.
+component dvg {
+  in power: u1;
+  in go: u1;
+  in din: u8;
+  out address: u13;
+  out halted: u1;
+  out moves: u1;
+  out lit: u1;
+  out across: u12;
+  out up: u12;
+  out bright: u4;
+
+  mem prom: u8[256];
+  mem stack: u12[4];
+
+  reg state: u4;
+  reg halting: u1;       // the last state left it halted
+  reg halt: u1;
+  reg on: u1;            // it was ever started
+  reg pc: u12;
+  reg sp: u2;
+  reg dvx: u12;          // what the words' bits 11..0 were
+  reg dvy: u12;
+  reg op: u4;
+  reg scale: u4;
+  reg intensity: u4;
+  reg x: u12;
+  reg y: u12;
+  reg count: u12;        // of the rate multipliers
+  reg left: u11;         // the cycles of the line that are left, that which ends it not counted
+  reg drawing: u1;
+
+  wire does: u4;         // the instruction, its bits 11..0, and whether it draws, which `go` = 1 makes 0 at once
+  wire for_y: u12;
+  wire draws: u1;
+  wire next: u4;
+  wire takes: u1;        // it takes a state, and does what that says
+  wire begins: u1;       // a line
+  wire lasts: u11;       // for how many cycles
+  wire counts: u1;
+  wire across_moves: u1;
+  wire up_moves: u1;
+  wire to_x: u12;
+  wire to_y: u12;
+  wire leaves: u1;
+  wire enters: u1;
+
+  // How many of the count's lowest bits are 1.
+  fn ones(c: u12) -> u4 {
+    for i: u4 in 0..12 {
+      if (c >> i)[0] == 0 {
+        return i;
+      }
+    }
+    return 12;
+  }
+
+  // Whether the multiplier of a length lets this cycle through.
+  fn through(length: u12, c: u12) -> u1 {
+    let n: u4 = ones(c);
+    return n <= 9 ? (length >> (9 - n))[0] : 1'b0;
+  }
+
+  fn step(place: u12, by: u12, goes: u1) -> u12 {
+    return goes == 0 ? place : by[10] == 1 ? place - 1 : place + 1;
+  }
+
+  comb {
+    does = go == 1 ? 4'd0 : op;
+    for_y = go == 1 ? 12'd0 : dvy;
+    draws = go == 0 && drawing == 1;
+    next = prom[cat(~halting, does[3] == 1 ? does[2:0] : 3'd0, state)][3:0];
+    address = cat(pc, next[0]);
+    takes = power == 0 && (on == 1 || go == 1) && draws == 0 && next[3] == 1;
+    begins = takes == 1 && next[2:0] == 2;
+    halted = halt == 1 || takes == 1 && next[2:0] == 3 && does[0] == 1;
+    let more: u4 = does == 15 ? cat(1'b0, dvx[11], ~dvx[11], for_y[11]) : does;
+    let by: u4 = scale + more;
+    lasts = by >= 10 ? 11'd0 : 11'd2 << by;
+
+    let long_x: u12 = begins == 1 && does == 15 ? cat(dvx[11:8], 8'd0) : dvx;
+    let long_y: u12 = begins == 1 && does == 15 ? cat(for_y[11:8], 8'd0) : for_y;
+    let c: u12 = begins == 1 ? 12'd0 : count;
+    counts = begins == 1 && lasts != 0 || draws == 1 && left != 0;
+    across_moves = counts == 1 && through(long_x, c) == 1;
+    up_moves = counts == 1 && through(long_y, c) == 1;
+    to_x = step(x, long_x, across_moves);
+    to_y = step(y, long_y, up_moves);
+
+    // The places are seen where bit 10 is 0; across changes before up.
+    let side_in: u1 = y[10] == 0 && x[10] == 1 && to_x[10] == 0;
+    let side_out: u1 = y[10] == 0 && x[10] == 0 && to_x[10] == 1;
+    let edge_in: u1 = to_x[10] == 0 && y[10] == 1 && to_y[10] == 0;
+    let edge_out: u1 = to_x[10] == 0 && y[10] == 0 && to_y[10] == 1;
+    enters = side_in == 1 || edge_in == 1;
+    leaves = side_out == 1 || edge_out == 1;
+    let ends: u1 = begins == 1 && lasts == 0 || draws == 1 && left == 0;
+    let placed: u1 = takes == 1 && next[2:0] == 3 && does[0] == 0;
+    across = placed == 1 ? dvx : side_out == 1 || ends == 1 ? x : to_x;
+    up = placed == 1 ? for_y : edge_in == 1 ? to_y : y;
+    let seen: u1 = (across | up)[10] == 0;
+    let drawn: u1 = (leaves == 1 || ends == 1) && seen == 1;
+    moves = enters == 1 || placed == 1 && seen == 1 || drawn == 1 && intensity == 0;
+    lit = drawn == 1 && intensity != 0;
+    bright = intensity;
+  }
+
+  tick {
+    if power == 1 {
+      halt = 1;
+      halting = 0;
+      on = 0;
+      state = 0;
+      dvy = 0;
+      op = 0;
+      drawing = 0;
+      return;
+    }
+    if go == 1 {
+      on = 1;
+      halt = 0;
+      dvy = 0;
+      op = 0;
+      drawing = 0;
+    }
+    if on == 1 {
+      x = to_x;
+      y = to_y;
+      if drawing == 1 {
+        count = count + 1;
+        if left == 0 {
+          drawing = 0;
+        } else {
+          left = left - 1;
+        }
+      } else {
+        state = next;
+        if begins == 1 {
+          drawing = lasts != 0;
+          left = lasts - 1;
+          count = 1;
+          if op == 15 {
+            dvx = cat(dvx[11:8], 8'd0);
+            dvy = cat(dvy[11:8], 8'd0);
+          }
+        }
+        if takes == 1 {
+          match next[2:0] {
+            0 => {
+              if op[0] == 0 {
+                sp = sp + 1;
+                stack[sp] = pc;
+              }
+            }
+            1 => {
+              if op[0] == 1 {
+                pc = stack[sp];
+                sp = sp - 1;
+              } else {
+                pc = dvy;
+              }
+            }
+            3 => {
+              halt = op[0];
+              if op[0] == 0 {
+                x = dvx;
+                y = dvy;
+              }
+            }
+            4 => {
+              dvy = cat(dvy[11:8], op == 15 ? 8'd0 : din);
+              if op == 15 {
+                dvx = cat(din[3:0], dvx[7:0]);
+                intensity = din[7:4];
+              }
+              pc = pc + 1;
+            }
+            5 => {
+              op = din[7:4];
+              dvy = cat(din[3:0], op == 15 ? 8'd0 : dvy[7:0]);
+              if op == 15 {
+                dvx = cat(dvx[11:8], 8'd0);
+              }
+            }
+            6 => {
+              dvx = cat(dvx[11:8], op == 15 ? 8'd0 : din);
+              if op[1] == 1 && op[3] == 1 {
+                scale = intensity;
+              }
+              pc = pc + 1;
+            }
+            7 => {
+              dvx = cat(din[3:0], dvx[7:0]);
+              intensity = din[7:4];
+            }
+            _ => { }
+          }
+        }
+        halting = halt;
+      }
+    }
+  }
+}

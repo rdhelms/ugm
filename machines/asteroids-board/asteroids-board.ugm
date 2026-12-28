@@ -1,0 +1,357 @@
+// Atari's arcade boards of Lunar Lander and Asteroids of 1979 and of Asteroids Deluxe of 1980: a 6502, the Digital Vector Generator (machines/dvg), which draws the picture as lines on a monitor (machines/vector-monitor), and
+// circuits for the sounds (sound.ugm); Asteroids Deluxe also has a POKEY (machines/pokey) and an ER2055 (machines/er2055) for the best scores.
+//
+// Derived from MAME's asteroid.cpp, asteroid.h, asteroid_m.cpp, asteroid_a.cpp and pokey.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - GAME: 0 Asteroids, 1 Asteroids Deluxe, 2 Lunar Lander.
+// - Time: one tick is one cycle of the 6502, the generator and the POKEY, 12.096 MHz / 8.
+// - The interrupt (NMI) comes each 6144 ticks, 246 times a second, but not while the switch for the test is on.
+// - Addresses, of which bit 15 counts for nothing:
+//     0000-03FF  RAM; its pages 2 and 3 change places while the output for that is 1. Lunar Lander has 256 bytes, which repeat up to 1FFF
+//     2000-2007  read: bit 7 is one of 8 bits, by the address: the first controls, whether the generator runs, and bit 8 of the count of cycles, which the programs measure time by. Lunar Lander has them all in one byte at 2000
+//     2400-2407  read: likewise the second controls
+//     2800-2803  read: bits 1 and 0 are two of the DIP switches, by the address
+//     2C00       read: Lunar Lander's thrust     2C00-2C0F  Asteroids Deluxe: the POKEY, whose pots are DIP switches
+//     2C40-2C7F  read, Asteroids Deluxe: the byte that the ER2055 read last, or that was written last for it
+//     3000       written: starts the generator
+//     3200       written: bit 2 changes the RAM's pages      3200-323F  Asteroids Deluxe: a byte and its address for the ER2055
+//     3600       written: the explosion          3A00  the beat, or Asteroids Deluxe: the ER2055's pins, bit 0 its clock, bit 1 C2, bit 2 not C1, bit 3 its select
+//     3C00-3C07  written: bit 7 goes to one of 8 outputs, by the address: the sounds, and Asteroids Deluxe's 4 changes the RAM's pages. Lunar Lander has its sounds in one byte at 3C00
+//     3E00       written: the noise begins anew
+//     4000-47FF  RAM, and up to 5FFF ROM, which the generator reads too, as its words 000 to FFF
+//     4800-7FFF  ROM `maincpu`
+//   What is not listed reads as 0. The watchdog, written at 3400, the lamps and the coin counters are not described, nor the table's cabinet in which the picture turns around for the second player.
+// - The generator's place 0 to 1023 across and up: the monitor of Asteroids shows 118 to 906 of those up, and that of Lunar Lander all below 783, as MAME has it.
+component asteroids_board(GAME: u2 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in turned: u32;        // the pedal, a byte, among the bits that the wiring has for it
+  out frame: u1;
+  out strobe: u1;        // `sound` has a new value: 47250 times a second
+  out sound: u16;
+  out level: u32;        // the sound in each tick, in two's complement
+
+  mem maincpu: u8[32768];
+  mem wiring: u8[32];
+  mem ram: u8[1024];
+  mem lines: u8[2048];   // the RAM that the generator reads
+
+  const DELUXE: u1 = GAME == 1;
+  const LANDER: u1 = GAME == 2;
+  const PERIOD: u16 = GAME == 2 ? 36864 : 24576;    // of the pictures given to the host, 41 or 61.5 a second
+
+  inst cpu: mos6502;
+  inst vectors: dvg;
+  inst screen: vector_monitor(WIDTH = 1044, HEIGHT = GAME == 2 ? 32'd800 : 32'd788, LEFT = 10, BASE = GAME == 2 ? 12'd782 : 12'd906);
+  inst sounds: asteroids_sound(GAME = GAME);
+  inst pokey: atari_pokey;
+  inst earom: er2055(NEW = 0);
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst axes: cabinet_turns(wiring[i] = wiring[i]);
+
+  reg power: u1 = 1;     // the first cycle since power-on
+  reg cycles: u9 = 511;
+  reg until: u13 = 2;        // the interrupt: ticks since the last
+  reg interrupts: u1;
+  reg shown: u16;        // ticks since a picture was given to the host
+  reg outputs: u8;
+  reg pages: u1;
+  reg blast: u8;
+  reg beat: u5;
+  reg quiet: u1;
+  reg scores_at: u6;
+  reg scores_byte: u8;
+  reg scores_pins: u4;
+  reg clocks: u6;        // of the sound: each tick 2 of 63
+  reg volumes: u16;      // of the POKEY, for which the two that follow hold
+  reg to: u32 = 16777216;     // where the voltage of its output goes, 2^24 for the supply's
+  reg part: u32 = 18937;      // and how far in a tick
+  reg output: u32 = 16777216;
+  reg place: u5;
+  reg total: u32;
+  reg value: u16;
+
+  wire a: u15;
+  wire writes: u1;
+  wire switches: u32;
+  wire in0: u8;
+  wire step: u1;
+  wire at_pokey: u1;
+
+  // Where the processor's address is in the RAM.
+  fn cell(at: u15) -> u10 {
+    return LANDER == 1 ? zext(at[7:0], 10) : cat(at[9], at[8] ^ (at[9] & pages), at[7:0]);
+  }
+
+  // Eight switches as a POKEY's pots: one that is open never charges.
+  fn pots_of(s: u8) -> u64 {
+    return cat(s[7] == 1 ? 8'hFF : 8'h00, s[6] == 1 ? 8'hFF : 8'h00, s[5] == 1 ? 8'hFF : 8'h00, s[4] == 1 ? 8'hFF : 8'h00,
+               s[3] == 1 ? 8'hFF : 8'h00, s[2] == 1 ? 8'hFF : 8'h00, s[1] == 1 ? 8'hFF : 8'h00, s[0] == 1 ? 8'hFF : 8'h00);
+  }
+
+  fn one(bit: u1) -> u8 {
+    return bit == 1 ? 8'h80 : 8'h7F;
+  }
+
+  fn given() -> u8 {
+    if a[14] == 1 {
+      return a[14:11] == 8 ? lines[a[10:0]] : maincpu[a];
+    }
+    if a[13] == 0 {
+      return LANDER == 1 || a < 0x400 ? ram[cell(a)] : 8'h00;
+    }
+    if a[12:3] == 0 {
+      return LANDER == 1 ? (a[2:0] == 0 ? in0 : 8'h00) : one((in0 >> a[2:0])[0]);
+    }
+    if a[12:3] == 0x80 {
+      return one((switches >> (8 + zext(a[2:0], 5)))[0]);
+    }
+    if a[12:2] == 0x200 {
+      return cat(6'h3F, (switches >> (16 + zext(cat(~a[1:0], 1'b0), 5)))[1:0]);
+    }
+    if LANDER == 1 && a == 0x2C00 {
+      return switches[31:24];
+    }
+    if at_pokey == 1 {
+      return pokey.dout;
+    }
+    return DELUXE == 1 && a[12:6] == 0x31 ? scores_byte : 8'h00;
+  }
+
+  comb {
+    a = cpu.addr[14:0];
+    writes = cpu.rw == 0;
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    axes.values = turned;
+    switches = panel.switches ^ axes.switches;
+    let count: u1 = cycles[8];
+    let own: u8 = switches[7:0];
+    in0 = LANDER == 1 ? cat(own[7], count, own[5:1], vectors.halted) : cat(own[7:3], ~vectors.halted, count, own[0]);
+
+    cpu.clock_enable = 1;
+    cpu.res = power;
+    cpu.nmi = interrupts;
+    cpu.irq = 0;
+    cpu.rdy = 1;
+    cpu.so = 0;
+    cpu.din = given();
+
+    vectors.power = power;
+    vectors.go = writes == 1 && a == 0x3000;
+    let read: u13 = vectors.address;
+    vectors.din = read[12:11] == 0 ? lines[read[10:0]] : maincpu[cat(2'b10, read)];
+    screen.starts = vectors.go == 1 && vectors.halted == 1;
+    screen.moves = vectors.moves;
+    screen.lit = vectors.lit == 1 && vectors.across[11] == 0 && vectors.up[11] == 0;
+    screen.across = cat(vectors.across[9:0], 1'b0);
+    screen.up = cat(vectors.up[9:0], 1'b0);
+    screen.colour = 12'hFFF;
+    screen.bright = cat(vectors.bright, 4'd0);
+    frame = shown == 0;
+
+    at_pokey = DELUXE == 1 && a[14:4] == 0x2C0;
+    pokey.access = at_pokey;
+    pokey.rw = cpu.rw;
+    pokey.rs = a[3:0];
+    pokey.din = cpu.dout;
+    pokey.key = 0;
+    pokey.key2 = 0;
+    pokey.pots = pots_of(switches[31:24]);
+    pokey.sin = 1;
+    pokey.clock_in = 1;
+
+    earom.selected = scores_pins[3];
+    earom.c1 = ~scores_pins[2];
+    earom.c2 = scores_pins[1];
+    earom.clk = scores_pins[0];
+    earom.address = scores_at;
+    earom.din = scores_byte;
+
+    step = clocks >= 61;
+    sounds.step = step;
+    sounds.quiet = quiet;
+    sounds.explode = LANDER == 1 ? outputs : blast;
+    sounds.thrust = outputs[2:0];
+    sounds.beat = beat;
+    sounds.switches = outputs[5:0];
+    sounds.tones = outputs[5:4];
+
+    // MAME's 65534 for all that sounds at once, and on Asteroids 1.4 of it
+    let circuits: u32 = sar(sext(sounds.result, 64) * (DELUXE == 1 ? 64'd2684273 : LANDER == 1 ? 64'd2653754 : 64'd3147617), 32)[31:0];
+    let whole: u32 = DELUXE == 1 ? circuits + sar(output - CIRCUIT_VOLT, 9) : circuits;
+    level = sgt(whole, 32'd32767) ? 32'd32767 : slt(whole, 0 - 32'd32768) ? 0 - 32'd32768 : whole;
+    strobe = place == 0;
+    sound = value;
+  }
+
+  tick {
+    power = 0;
+    cycles = cycles + 1;
+    quiet = 0;
+    interrupts = 0;
+    if until == 6143 {
+      until = 0;
+      interrupts = LANDER == 1 ? in0[1] : ~in0[7];
+    } else {
+      until = until + 1;
+    }
+    shown = shown + 1 == PERIOD ? 0 : shown + 1;
+    clocks = step == 1 ? clocks - 61 : clocks + 2;
+
+    if place == 31 {
+      value = sar(total + level, 5)[15:0];
+      total = 0;
+    } else {
+      total = total + level;
+    }
+    place = place + 1;
+
+    // The POKEY's output is held up by 10 kilohms, beside 15 nF, and pulled down by its volumes' conductances.
+    if DELUXE == 1 {
+      output = circuit_toward(output, to, part);
+      if pokey.volumes != volumes {
+        volumes = pokey.volumes;
+        let all: u32 = CIRCUIT_VOLT + (zext(pokey_conductance(pokey.volumes), 40) * 100 / 33)[31:0];
+        to = (64'd281474976710656 / zext(all, 64))[31:0];
+        let x: u32 = ((zext(all, 64) * 18937439) >> 24)[31:0];
+        part = x - ((zext(x, 64) * zext(x, 64)) >> 33)[31:0];
+      }
+    }
+
+    if earom.read == 1 {
+      scores_byte = earom.dout;
+    }
+    if writes == 1 {
+      let d: u8 = cpu.dout;
+      if a[14:13] == 0 && (LANDER == 1 || a < 0x400) {
+        ram[cell(a)] = d;
+      }
+      if a[14:11] == 8 {
+        lines[a[10:0]] = d;
+      }
+      if a[14:6] == 0xC8 && DELUXE == 1 {
+        scores_at = a[5:0];
+        scores_byte = d;
+      }
+      if a == 0x3200 && DELUXE == 0 {
+        pages = d[2];
+      }
+      if a == 0x3600 {
+        blast = d;
+      }
+      if a == 0x3A00 {
+        if DELUXE == 1 {
+          scores_pins = d[3:0];
+        } else {
+          beat = d[4:0];
+        }
+      }
+      if a[14:3] == 0x780 {
+        if LANDER == 1 {
+          outputs = a[2:0] == 0 ? d : outputs;
+        } else {
+          outputs = (outputs & ~(8'd1 << a[2:0])) | (zext(d[7], 8) << a[2:0]);
+          if DELUXE == 1 {
+            pages = outputs[4];
+          }
+        }
+      }
+      if a == 0x3E00 {
+        quiet = 1;
+      }
+    }
+  }
+}
+
+component asteroids {
+  in p1: u16;
+  in p2: u16;
+
+  inst board: asteroids_board;
+
+  wire sound: u16;
+
+  host clock main(ticks = 1512000);
+  host video screen(memory = board.screen.picture, width = 1044, height = 788, frame = board.frame);
+  host audio sound(samples = 47250, seconds = 1, strobe = board.strobe, channels = [sound]);
+  host media maincpu(memory = board.maincpu);
+  host media prom(memory = board.vectors.prom);
+  host media wiring(memory = board.wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Fire", "Thrust", "Hyperspace", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Fire", "Thrust", "Hyperspace", "Start", "Coin"]);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    board.turned = 0;
+    sound = board.sound;
+  }
+}
+
+component asteroids_deluxe {
+  in p1: u16;
+  in p2: u16;
+
+  inst board: asteroids_board(GAME = 1);
+
+  wire sound: u16;
+
+  host clock main(ticks = 1512000);
+  host video screen(memory = board.screen.picture, width = 1044, height = 788, frame = board.frame);
+  host audio sound(samples = 47250, seconds = 1, strobe = board.strobe, channels = [sound]);
+  host media maincpu(memory = board.maincpu);
+  host media prom(memory = board.vectors.prom);
+  host media wiring(memory = board.wiring);
+  host save scores(memory = board.earom.kept);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Fire", "Thrust", "Shield", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Fire", "Thrust", "Shield", "Start", "Coin"]);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    board.turned = 0;
+    sound = board.sound;
+  }
+}
+
+component lunar_lander {
+  in p1: u16;
+  in p2: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+
+  mem turns: u8[48];
+
+  inst board: asteroids_board(GAME = 2);
+  inst axes: cabinet_axes(axes[i] = turns[i]);
+
+  wire sound: u16;
+
+  host clock main(ticks = 1512000);
+  host video screen(memory = board.screen.picture, width = 1044, height = 800, frame = board.frame);
+  host audio sound(samples = 47250, seconds = 1, strobe = board.strobe, channels = [sound]);
+  host media maincpu(memory = board.maincpu);
+  host media prom(memory = board.vectors.prom);
+  host media wiring(memory = board.wiring);
+  host media turns(memory = turns);
+  host pointer mouse(video = screen, motion_x = motion_x, motion_y = motion_y);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Abort", "Thrust", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [12, 13], labels = ["Start", "Coin"]);
+
+  comb {
+    axes.p1 = p1;
+    axes.p2 = p2;
+    axes.p3 = 0;
+    axes.p4 = 0;
+    axes.motion_x = motion_x;
+    axes.motion_y = motion_y;
+    axes.step = board.frame;
+    board.p1 = p1;
+    board.p2 = p2;
+    board.turned = axes.values;
+    sound = board.sound;
+  }
+}

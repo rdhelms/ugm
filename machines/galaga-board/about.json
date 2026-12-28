@@ -1,0 +1,124 @@
+{
+  "machine": "galaga-board",
+  "name": "Namco Galaga board",
+  "summary": "Namco's arcade boards of Galaga of 1981 and Dig Dug of 1982: three Z80s, a layer of tiles, 64 sprites, Namco's sound generator, and helper chips that each run a small program of their own. They have no program of their own: they run the ROMs that you supply.",
+  "games": [
+    "Galaga",
+    "Dig Dug"
+  ],
+  "parts": {
+    "galaga": {
+      "name": "Galaga board",
+      "about": "The board of Galaga, in its cabinet.",
+      "members": {
+        "board": "The board"
+      }
+    },
+    "dig_dug": {
+      "name": "Dig Dug board",
+      "about": "The board of Dig Dug, in its cabinet.",
+      "members": {
+        "board": "The board"
+      }
+    },
+    "galaga_board": {
+      "name": "Board",
+      "about": "What the boards of the two games share, and where they differ.",
+      "members": {
+        "first": "First processor (Z80)",
+        "second": "Second processor (Z80)",
+        "third": "Third processor (Z80)",
+        "panel": "Cabinet wiring",
+        "voices": "Sound generator",
+        "n06": "The way to the helper chips (06XX)",
+        "n51": "Controls and coins (51XX)",
+        "n53": "Switches (53XX)",
+        "n54": "Explosions (54XX)",
+        "earom": "Best scores (ER2055)",
+        "high": "Filter of the explosions' first wave",
+        "middle": "Filter of the explosions' second wave",
+        "low": "Filter of the explosions' third wave",
+        "speaker": "The explosions' amplifier",
+        "maincpu": "First processor's ROM",
+        "sub": "Second processor's ROM",
+        "sub2": "Third processor's ROM",
+        "gfx1": "Tile ROM",
+        "gfx2": "Sprite ROM",
+        "gfx3": "Ground tile ROM",
+        "gfx4": "Ground map ROM",
+        "proms": "Colour ROMs",
+        "namco": "Waveform ROM",
+        "wiring": "Which control is which switch",
+        "ram": "Memory",
+        "screen": "Picture",
+        "line_sprite": "The sprites of the line that is drawn"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's galaga.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/galaga.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's galaga.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/galaga.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's galaga_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/galaga_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's galaga_a.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/galaga_a.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Derrick Renaud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's starfield_05xx.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/starfield_05xx.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Robert Hildinger",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's digdug.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/digdug.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's digdug.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/digdug.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's 74259.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/74259.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:AJR",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

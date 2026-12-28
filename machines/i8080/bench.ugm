@@ -1,0 +1,27 @@
+// An 8080 with 64 KiB of RAM and 256 ports, each of which reads the byte last written to it: the machine that the
+// SingleStepTests 8080 corpus assumes. The interrupt input comes from outside, and so does the byte that is on the data
+// bus in an acknowledge.
+component i8080_bench {
+  inst cpu: i8080;
+  mem ram: u8[65536];
+  mem ports: u8[256];
+  in int: u1;
+  in vector: u8;
+
+  comb {
+    cpu.int = int;
+    cpu.clock_enable = 1;
+    cpu.reset = 0;
+    cpu.din = cpu.status[1:0] == 3 ? vector : cpu.status == 0x42 ? ports[cpu.addr[7:0]] : ram[cpu.addr];
+  }
+
+  tick {
+    if cpu.wr == 1 {
+      if cpu.status == 0x10 {
+        ports[cpu.addr[7:0]] = cpu.data;
+      } else {
+        ram[cpu.addr] = cpu.data;
+      }
+    }
+  }
+}

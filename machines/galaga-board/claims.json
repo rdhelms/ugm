@@ -1,0 +1,121 @@
+{
+  "machine": "galaga-board",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-galaga",
+      "subject": "galaga_board",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 5 runs of checks/galaga-mame.ts, UGM's own programs for the three Z80s and for the helper chips, run from power-on as the files of the games' sets, give exactly what MAME's own drivers for these boards give for them: every frame's picture as the monitor shows it, and after the last frame all 5 KiB of the Z80s' memory. Three draw 110 frames, one with random tiles, sprites and colours on each of the two boards and one with the stars of Galaga, which move at random speeds. Two, one on each board, keep what the controls, held at random, and the switches read through the 06XX, the 51XX and, on Dig Dug, the 53XX, when the interrupts of the three Z80s come, and on Dig Dug what the ER2055 gives. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's drivers for these boards (src/mame/namco/galaga.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/galaga.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's galaga.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/galaga.cpp"
+        }
+      },
+      "check": "galaga-mame",
+      "expect": {
+        "unit": "run",
+        "total": 5,
+        "passing": 5
+      }
+    },
+    {
+      "id": "sounds-like-mame-galaga",
+      "subject": "galaga_board",
+      "statement": "On the WebAssembly tier (src/wasm.ts), each of the 9 sounds of checks/galaga-sound-mame.ts (tones of the sound generator on the boards of Galaga and Dig Dug, and on Galaga's a sawtooth, slow and fast, on each of the 54XX's three waves, and all three in turn with a tone) has, from 0.1 s to 2 s after power-on, a loudness and a brightness within 10% of those of the same sound in MAME's own drivers for these boards. checks/heard-mame.ts defines both measures. A program of UGM's own for the 54XX makes the sawtooths. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's drivers for these boards (src/mame/namco/galaga.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/galaga.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the measures of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's galaga.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/galaga.cpp"
+        }
+      },
+      "check": "galaga-sound-mame",
+      "expect": {
+        "unit": "sound",
+        "total": 9,
+        "passing": 9
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "galaga_board",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), galaga_board runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that galaga_board uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs galaga_board). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "galaga-board-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-galaga",
+      "subject": "galaga",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), galaga runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that galaga uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs galaga).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "galaga-board-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-dig-dug",
+      "subject": "dig_dug",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), dig_dug runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that dig_dug uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs dig_dug).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "galaga-board-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

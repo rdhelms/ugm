@@ -1,0 +1,149 @@
+// The Intel 8257 DMA controller: four channels that move bytes between a device and memory while the processor waits. Donkey Kong's board has one, which copies the sprites.
+//
+// Derived from MAME's i8257.cpp (BSD-3-Clause, revision mame0270; see about.json derivedFrom), which it follows clock by clock. One tick is one clock. The processor reaches the registers
+// on the rise of `wr` (writing `din` at address `a`) and with `rd` (`dout` shows the byte; the read's effects happen as `rd` falls):
+//   0, 2, 4, 6  a channel's address, 1, 3, 5, 7 its count of 14 bits less 1, with the transfer's kind in bits 15..14 (0 verify, 1 write to memory, 2 read from memory): low byte, then high byte, as the
+//               first/last flip-flop says, which every access to these changes
+//   8           write the mode: bits 3..0 enable the channels, bit 4 rotates the priority, bit 5 makes the write one clock longer, bit 6 stops a channel at its terminal count, bit 7 loads channel 2 again from
+//               channel 3's registers at its terminal count (and makes a write to channel 2's registers one to channel 3's too); read the status: bits 3..0 a channel reached its terminal count, cleared by the read
+// READS_ARE_1 = 1 exchanges the kinds 1 and 2, which Donkey Kong's board needs in MAME.
+//
+// An enabled channel whose `dreq` is 1 asks for the bus (`hrq`). When `hlda` grants it, the channel of the highest priority, channel 0 first or, when the priority rotates, the one after the channel served last, moves one byte
+// in four clocks, with `addr` and `dack`: memr and iow (a read of memory) or ior and memw (a write) in the last, and the reading one in the third too. Then the next byte follows, of whichever channel has
+// the priority then, until none asks. `tc` is 1 in the last clock of a channel's last byte. Not described: READY, and the reset input: a machine's power-on is the only reset.
+component i8257(READS_ARE_1: u1 = 0) {
+  in a: u4;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  in dreq: u4;
+  in hlda: u1;
+  out dout: u8;
+  out hrq: u1;
+  out addr: u16;
+  out dack: u4;
+  out memr: u1;
+  out memw: u1;
+  out ior: u1;
+  out iow: u1;
+  out tc: u1;
+
+  mem address: u16[4];
+  mem count: u14[4];
+  mem kind: u2[4];
+  reg mode: u8;
+  reg status: u4;
+  reg second: u1;           // the next byte is the high one
+  reg state: u3;            // 0 no request, 1 waits for the bus, 2 to 5 the clocks of a byte
+  reg channel: u2;
+  reg served: u2 = 3;       // the channel served last
+  reg wr_last: u1;
+  reg rd_last: u1;
+
+  fn first(v: u4) -> u2 {
+    return v[0] == 1 ? 0 : v[1] == 1 ? 1 : v[2] == 1 ? 2 : 3;
+  }
+  fn pick(v: u4) -> u2 {
+    let from: u2 = mode[4] == 1 ? served + 1 : 0;
+    let turned: u8 = cat(v, v) >> from;
+    return first(turned[3:0]) + from;
+  }
+  fn kind_of(bits: u2) -> u2 {
+    return READS_ARE_1 == 1 && bits != 0 ? (bits == 1 ? 2'd2 : 2'd1) : bits;
+  }
+
+  comb {
+    hrq = state != 0;
+    let moving: u1 = state >= 2;
+    let reads: u1 = state >= 4;
+    let writes: u1 = state == 5 || (state == 4 && mode[5] == 1);
+    let k: u2 = kind[channel];
+    addr = address[channel];
+    dack = moving == 1 ? 4'd1 << channel : 4'd0;
+    memr = reads == 1 && k[1] == 1;
+    iow = writes == 1 && k[1] == 1;
+    ior = reads == 1 && k == 1;
+    memw = writes == 1 && k == 1;
+    tc = state == 5 && count[channel] == 0;
+    let c: u2 = a[2:1];
+    let bits: u2 = kind[c];
+    let pair: u16 = a[0] == 0 ? address[c] : cat(READS_ARE_1 == 1 && bits != 0 ? (bits == 1 ? 2'd2 : 2'd1) : bits, count[c]);
+    dout = a[3] == 0 ? (second == 1 ? pair[15:8] : pair[7:0]) : a == 8 ? zext(status, 8) : 8'd0;
+  }
+
+  proc put(c: u2, x: u8) {
+    if a[0] == 0 {
+      address[c] = second == 1 ? cat(x, address[c][7:0]) : cat(address[c][15:8], x);
+    } else if second == 1 {
+      count[c] = cat(x[5:0], count[c][7:0]);
+      kind[c] = kind_of(x[7:6]);
+    } else {
+      count[c] = cat(count[c][13:8], x);
+    }
+  }
+
+  tick {
+    let asks: u4 = dreq & mode[3:0];
+    if state == 0 {
+      if asks != 0 {
+        channel = pick(asks);
+        served = pick(asks);
+        state = 1;
+      }
+    } else if state == 1 {
+      if hlda == 1 {
+        state = 2;
+      }
+    } else if state == 5 {
+      let c: u2 = channel;
+      let last: u1 = count[c] == 0;
+      let again: u1 = mode[7] == 1 && c == 2;
+      var left: u4 = asks;
+      if last == 1 {
+        status = status | 4'd1 << c;
+        if again == 1 {
+          address[2] = address[3];
+          count[2] = count[3];
+          kind[2] = kind[3];
+        } else if mode[6] == 1 {
+          mode = mode & ~(8'd1 << c);
+          left = left & ~(4'd1 << c);
+        }
+      }
+      if last == 0 || again == 0 {
+        address[c] = address[c] + 1;
+        count[c] = count[c] - 1;
+      }
+      if hlda == 1 && left != 0 {
+        channel = pick(left);
+        served = pick(left);
+        state = 2;
+      } else {
+        state = 0;
+      }
+    } else {
+      state = state + 1;
+    }
+
+    if wr == 1 && wr_last == 0 {
+      if a[3] == 0 {
+        put(a[2:1], din);
+        if mode[7] == 1 && a[2:1] == 2 {
+          put(3, din);
+        }
+        second = ~second;
+      } else if a == 8 {
+        mode = din;
+      }
+    }
+    wr_last = wr;
+    if rd == 0 && rd_last == 1 {
+      if a[3] == 0 {
+        second = ~second;
+      } else if a == 8 {
+        status = 0;
+      }
+    }
+    rd_last = rd;
+  }
+}

@@ -1,0 +1,451 @@
+// Atari's arcade boards of Warlords and Centipede of 1980 and of Millipede of 1982: a 6502, a layer of tiles, 16 sprites, and a POKEY (machines/pokey), of which Millipede has two, for the sounds.
+//
+// Derived from MAME's centiped.cpp, centiped.h, centiped_v.cpp and pokey.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - GAME: 0 Centipede, 1 Millipede, 2 Warlords.
+// - Time: one tick is one cycle of the 6502 and of the POKEYs, 12.096 MHz / 8. A frame has 256 lines, of which 0 to 239 are shown, in 25200 ticks, 60 a second, as in MAME. That the 6502 runs at half its speed while
+//   it reaches the tiles' memory, as MAME's source says, is not described, and MAME does not do it either.
+// - The interrupt request begins when the beam reaches lines 48, 112, 176 and 240, and ends at lines 16, 80, 144 and 208, or when the processor writes to 1800 (Millipede 2600).
+// - Addresses, of which bit 15, and on Centipede bit 14, count for nothing:
+//     Centipede  Warlords   Millipede
+//     0000-03FF  0000-03FF  0000-03FF  RAM
+//     0400-07BF  0400-07BF  1000-13BF  the picture's tiles, 32 a row
+//     07C0-07FF  07C0-07FF  13C0-13FF  the sprites: 16 pictures, 16 heights, 16 places across, 16 colours
+//     0C00-0C03  0C00-0C01  2000, 2001, 2010, 2011  read: the controls (IN0 to IN3)
+//     0800-0801  0800-0801  none       read: the DIP switches, which on Millipede are the pots of the two POKEYs
+//     1000-100F  1000-100F  0400-040F  the POKEY; Millipede's second one at 0800-080F
+//     1400-140F  none       2480-249F  written: the colours
+//     1600-163F  none       2780-27BF  written: a byte and its address for the ER2055 (machines/er2055)
+//     1680       none       2700       written: the ER2055's pins, bit 0 its clock, bit 1 not C1, bit 2 C2, bit 3 its select
+//     1700-173F  none       2030       read: the byte that the ER2055 read last, or that was written last for it
+//     1800       1800       2600       written: ends the interrupt request
+//     1C00-1C07  1C00-1C07  2500-2507  written: bit 7 goes to one of 8 outputs, by the address
+//     2000-3FFF  5000-7FFF  4000-7FFF  ROM `maincpu`
+//   What is not listed reads as 0. The watchdog, written at 2000, 4000 and 2680, the lamps and the coin counters are not described.
+// - The outputs: Centipede's 7 is 1 while the second player of a table's cabinet plays; it chooses the second trackball, and which edge of the picture has no sprites. Millipede's 6 does this and also turns tiles and
+//   sprites around; its 5 is 1 to read the trackballs in IN0 and IN1 and 0 to read the DIP switches there; while its 7 is 1, IN2 has the second player's stick in place of the first's.
+// - A trackball gives, for each of its two directions, 4 bits of a count and which way it turned last (1: the count fell).
+// - A pixel has 2 bits, the higher one from the second half of `gfx1`. A tile is 8 x 8 and a sprite 8 x 16 (Warlords 8 x 8). Sprite 0 is the lowest. Centipede's and Millipede's say for each value of a pixel but 0 which of
+//   4 colours it has, of which the first is not drawn; the 8 pixels at one edge of the picture show none of them.
+// - Centipede and Millipede have their colours in a memory: 4 bits, or 8 on Millipede, each inverted. Warlords has them in `proms`.
+// - Millipede and Centipede turn the monitor in the cabinet: the beam's lines are its columns, from left to right, and each goes from the bottom to the top.
+// - Warlords is described as in a cabinet that is a table for four. In an upright one its picture is mirrored and grey, for a mirror and a painted background: not described.
+
+component centipede_board(GAME: u2 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+  in p4: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+  out frame: u1;
+  out strobe: u1;        // `sound` has a new value: 47250 times a second
+  out sound: u16;
+  out level: u32;        // the sound in each tick, 0 to 32767
+
+  mem maincpu: u8[32768];
+  mem gfx1: u8[4096];
+  mem proms: u8[512];   // its second half is not read
+  mem wiring: u8[96];
+  mem turns: u8[48];
+
+  mem ram: u8[1024];
+  mem tiles: u8[1024];   // and the sprites
+  mem colours: u8[32] = DARK;
+  mem screen: u24[61440];
+
+  const DARK: u8[32] = [255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255];
+
+  inst cpu: mos6502;
+  inst pokey: atari_pokey;
+  inst pokey2: atari_pokey;
+  inst earom: er2055;
+  inst smooth: circuit_low_pass(PART = 85221545);
+  inst panel1: cabinet(wiring[i] = wiring[zext(i, 7)]);
+  inst panel2: cabinet(wiring[i] = wiring[zext(i, 7) + 32]);
+  inst panel3: cabinet(wiring[i] = wiring[zext(i, 7) + 64]);
+  inst turned1: cabinet_turns(wiring[i] = wiring[zext(i, 7) + 32]);
+  inst turned2: cabinet_turns(wiring[i] = wiring[zext(i, 7) + 64]);
+  inst axes: cabinet_axes(axes[i] = turns[i]);
+
+  reg power: u1 = 1;     // the first cycle since power-on
+  reg along: u11;        // 16ths of a tick since the line began, of 1575
+  reg line: u8 = 240;
+  reg starts: u1;
+  reg irq: u1;
+  reg outputs: u8;
+  reg scores_at: u6;
+  reg scores_byte: u8;
+  reg scores_pins: u4;
+  mem counted: u8[4];    // the trackballs' counts
+  reg falling: u4;       // which way each turned last
+  reg part: u5;
+  reg sum: u32;
+  reg value: u16;
+
+  wire a: u16;
+  wire writes: u1;
+  wire at_ram: u1;
+  wire at_tiles: u1;
+  wire at_rom: u1;
+  wire at_pokey: u1;
+  wire at_pokey2: u1;
+  wire at_colours: u1;
+  wire at_scores: u1;
+  wire at_pins: u1;
+  wire at_end: u1;
+  wire at_outputs: u1;
+  wire turned: u1;       // the second player of a table's cabinet plays
+  wire inputs: u32;      // IN0 to IN3
+  wire switches: u16;
+  wire balls: u32;       // the trackballs' counts, or Warlords' dials
+  wire blank: u1;
+
+  fn full(bits: u4) -> u8 {
+    return bits[0] == 1 ? 8'hFF : 8'h00;
+  }
+
+  // A colour of Centipede's or Millipede's memory.
+  fn colour(at: u5) -> u24 {
+    let v: u8 = ~colours[at];
+    if GAME == 1 {
+      let r: u8 = (v[5] == 1 ? 8'h21 : 8'd0) + (v[6] == 1 ? 8'h47 : 8'd0) + (v[7] == 1 ? 8'h97 : 8'd0);
+      let g: u8 = (v[3] == 1 ? 8'h47 : 8'd0) + (v[4] == 1 ? 8'h97 : 8'd0);
+      let b: u8 = (v[0] == 1 ? 8'h21 : 8'd0) + (v[1] == 1 ? 8'h47 : 8'd0) + (v[2] == 1 ? 8'h97 : 8'd0);
+      return cat(r, g, b);
+    }
+    // Bit 3 dims the blue, or without blue the green.
+    let dim: u8 = v[3] == 1 ? 8'hC0 : 8'hFF;
+    return cat(v[0] == 1 ? 8'hFF : 8'h00, v[1] == 0 ? 8'h00 : v[2] == 1 ? 8'hFF : dim, v[2] == 1 ? dim : 8'h00);
+  }
+
+  // One of Warlords' colours.
+  fn fixed_colour(at: u6) -> u24 {
+    let v: u8 = proms[zext(at, 9)];
+    return cat(v[2] == 1 ? 8'hFF : 8'h00, v[1] == 1 ? 8'hFF : 8'h00, v[0] == 1 ? 8'hFF : 8'h00);
+  }
+
+  fn pixel(at: u11, x: u3) -> u2 {
+    let half: u12 = GAME == 2 ? 12'h400 : 12'h800;
+    return cat((gfx1[zext(at, 12) + half] >> ~x)[0], (gfx1[zext(at, 12)] >> ~x)[0]);
+  }
+
+  proc dot(x: u8, y: u8, c: u24) {
+    if GAME == 2 {
+      screen[cat(y, x)] = c;
+    } else {
+      screen[zext(~x, 16) * 240 + zext(y, 16)] = c;
+    }
+  }
+
+  proc draw(y: u8) {
+    for column: u6 in 0..32 {
+      let place: u10 = cat(y[7:3], column[4:0]);
+      let t: u8 = tiles[place];
+      let flip_x: u1 = GAME == 1 ? turned : t[6];
+      let down: u3 = (GAME == 1 ? turned : t[7]) == 1 ? ~y[2:0] : y[2:0];
+      let of: u8 = GAME == 0 ? cat(2'b01, t[5:0]) : GAME == 1 ? cat(t[6], 1'b1, t[5:0]) : cat(2'b00, t[5:0]);
+      for i: u4 in 0..8 {
+        let v: u2 = pixel(cat(of, down), flip_x == 1 ? ~i[2:0] : i[2:0]);
+        dot(cat(column[4:0], i[2:0]), y, GAME == 2 ? fixed_colour(cat(place[9], place[4], 2'd0, v)) : colour(GAME == 1 ? cat(1'b0, t[7:6], v) : cat(3'd1, v)));
+      }
+    }
+    for k: u5 in 0..16 {
+      let n: u8 = tiles[0x3C0 + zext(k, 10)];
+      let above: u9 = (GAME == 2 ? 9'd248 : 9'd240) - zext(tiles[0x3D0 + zext(k, 10)], 9);
+      let left: u8 = tiles[0x3E0 + zext(k, 10)];
+      let hue: u8 = tiles[0x3F0 + zext(k, 10)];
+      let down: u9 = zext(y, 9) - above;
+      if down < (GAME == 2 ? 9'd8 : 9'd16) {
+        let flip_x: u1 = GAME == 1 ? turned : n[6];
+        let row: u4 = n[7] ^ (GAME == 1 ? turned : 1'b0) == 1 ? ~down[3:0] : down[3:0];
+        let at: u11 = GAME == 2 ? cat(2'b01, n[5:0], row[2:0]) : cat(n[0], 1'b0, n[5:1], row);
+        for i: u4 in 0..8 {
+          let x: u9 = zext(left, 9) + zext(i, 9);
+          let v: u2 = pixel(at, flip_x == 1 ? ~i[2:0] : i[2:0]);
+          let which: u2 = v == 1 ? hue[1:0] : v == 2 ? hue[3:2] : hue[5:4];
+          if x[8] == 0 && v != 0 && (GAME == 2 || which != 0 && (turned == 1 ? x >= 8 : x < 248)) {
+            dot(x[7:0], y, GAME == 2 ? fixed_colour(cat(above[7], left[7], v, 2'd0)) : colour(GAME == 1 ? cat(1'b1, hue[7:6], which) : cat(3'd3, which)));
+          }
+        }
+      }
+    }
+  }
+
+  // A trackball's direction k as the board reads it, the count in the low half and the way in bit 7.
+  fn ball(k: u1) -> u8 {
+    let of: u2 = cat(turned, k);
+    return cat((falling >> of)[0], 3'd0, (balls >> cat(of, 3'd0))[3:0]);
+  }
+
+  // Eight switches as a POKEY's pots: one that is open never charges.
+  fn pots_of(s: u8) -> u64 {
+    return cat(s[7] == 1 ? 8'hFF : 8'h00, s[6] == 1 ? 8'hFF : 8'h00, s[5] == 1 ? 8'hFF : 8'h00, s[4] == 1 ? 8'hFF : 8'h00,
+               s[3] == 1 ? 8'hFF : 8'h00, s[2] == 1 ? 8'hFF : 8'h00, s[1] == 1 ? 8'hFF : 8'h00, s[0] == 1 ? 8'hFF : 8'h00);
+  }
+
+  // The dials as a POKEY's pots, which reads as many cycles as go by before the one in which a capacitor has charged.
+  fn dials() -> u32 {
+    return cat(balls[31:24] + 1, balls[23:16] + 1, balls[15:8] + 1, balls[7:0] + 1);
+  }
+
+  // The controls as the processor reads them.
+  fn port(k: u2) -> u8 {
+    let own: u8 = (inputs >> cat(k, 3'd0))[7:0];
+    if GAME == 0 && k[0] == 0 {
+      return own | ball(k[1]);
+    }
+    if GAME == 1 && k[1] == 0 {
+      return outputs[5] == 1 ? (own & 8'h70) | ball(k[0]) : (own & 8'h7F) | (ball(k[0]) & 8'h80);
+    }
+    if GAME == 1 && k == 2 && outputs[7] == 1 {
+      return cat(own[7:4], inputs[26], inputs[27], inputs[24], inputs[25]);
+    }
+    return own;
+  }
+
+  fn given() -> u8 {
+    if at_ram == 1 {
+      return ram[a[9:0]];
+    }
+    if at_tiles == 1 {
+      return tiles[a[9:0]];
+    }
+    if at_rom == 1 {
+      return maincpu[a[14:0]];
+    }
+    if at_pokey == 1 {
+      return pokey.dout;
+    }
+    if at_pokey2 == 1 {
+      return pokey2.dout;
+    }
+    if GAME == 1 {
+      return a == 0x2000 ? port(0) : a == 0x2001 ? port(1) : a == 0x2010 ? port(2) : a == 0x2011 ? port(3) : a == 0x2030 ? scores_byte : 8'h00;
+    }
+    return a == 0x0800 ? switches[7:0] : a == 0x0801 ? switches[15:8] : a[15:2] == 0x300 && (GAME == 0 || a[1] == 0) ? port(a[1:0]) : GAME == 0 && a[15:6] == 0x5C ? scores_byte : 8'h00;
+  }
+
+  comb {
+    frame = starts;
+    turned = GAME == 0 ? outputs[7] : GAME == 1 ? outputs[6] : 1'b0;
+    a = GAME == 0 ? cat(2'd0, cpu.addr[13:0]) : cat(1'b0, cpu.addr[14:0]);
+    writes = cpu.rw == 0;
+    at_ram = a < 0x400;
+    at_tiles = a[15:10] == (GAME == 1 ? 6'd4 : 6'd1);
+    at_rom = GAME == 0 ? a[13] : GAME == 1 ? a[14] : a >= 0x5000;
+    at_pokey = a[15:4] == (GAME == 1 ? 12'h040 : 12'h100);
+    at_pokey2 = GAME == 1 && a[15:4] == 0x080;
+    at_colours = GAME == 0 ? a[15:4] == 0x140 : GAME == 1 && a[15:5] == 0x124;
+    at_scores = GAME == 0 ? a[15:6] == 0x58 : GAME == 1 && a[15:6] == 0x9E;
+    at_pins = GAME == 0 ? a == 0x1680 : GAME == 1 && a == 0x2700;
+    at_end = a == (GAME == 1 ? 16'h2600 : 16'h1800);
+    at_outputs = a[15:3] == (GAME == 1 ? 13'h4A0 : 13'h380);
+
+    panel1.p1 = p1;
+    panel1.p2 = p2;
+    panel1.p3 = p3;
+    panel1.p4 = p4;
+    panel2.p1 = p1;
+    panel2.p2 = p2;
+    panel2.p3 = p3;
+    panel2.p4 = p4;
+    panel3.p1 = p1;
+    panel3.p2 = p2;
+    panel3.p3 = p3;
+    panel3.p4 = p4;
+    axes.p1 = p1;
+    axes.p2 = p2;
+    axes.p3 = p3;
+    axes.p4 = p4;
+    axes.motion_x = motion_x;
+    axes.motion_y = motion_y;
+    axes.step = starts;
+    turned1.values = axes.values;
+    turned2.values = axes.values;
+    blank = line >= 240;
+    inputs = panel1.switches ^ cat(25'd0, blank, 6'd0);
+    switches = panel2.switches[15:0];
+    let far: u32 = panel2.switches ^ turned1.switches;
+    let near: u32 = panel3.switches ^ turned2.switches;
+    balls = cat(near[15:0], far[31:16]);
+
+    cpu.clock_enable = 1;
+    cpu.res = power;
+    cpu.nmi = 0;
+    cpu.irq = irq;
+    cpu.rdy = 1;
+    cpu.so = 0;
+    cpu.din = given();
+
+    pokey.access = at_pokey;
+    pokey.rw = cpu.rw;
+    pokey.rs = a[3:0];
+    pokey.din = cpu.dout;
+    pokey.key = 0;
+    pokey.key2 = 0;
+    pokey.pots = GAME == 1 ? pots_of(switches[7:0]) : GAME == 2 ? cat(32'hFFFF_FFFF, dials()) : 64'hFFFF_FFFF_FFFF_FFFF;
+    pokey.sin = 1;
+    pokey.clock_in = 1;
+    pokey2.access = at_pokey2;
+    pokey2.rw = cpu.rw;
+    pokey2.rs = a[3:0];
+    pokey2.din = cpu.dout;
+    pokey2.key = 0;
+    pokey2.key2 = 0;
+    pokey2.pots = pots_of(switches[15:8]);
+    pokey2.sin = 1;
+    pokey2.clock_in = 1;
+
+    earom.selected = scores_pins[3];
+    earom.c1 = !scores_pins[1];
+    earom.c2 = scores_pins[2];
+    earom.clk = scores_pins[0];
+    earom.address = scores_at;
+    earom.din = scores_byte;
+
+    // Centipede's POKEY pulls a current through 3300 ohms, beside 10 nF, by its volumes' conductances.
+    smooth.step = 1;
+    smooth.level = pokey_conductance(pokey.volumes);
+    let loud: u32 = GAME == 0 ? smooth.result >> 11 : GAME == 1 ? (zext(pokey.audio, 32) + zext(pokey2.audio, 32)) * 186 : zext(pokey.audio, 32) * 372;
+    level = loud > 32767 ? 32'd32767 : loud;
+    strobe = part == 0;
+    sound = value;
+  }
+
+  // At power-on the beam is at the start of the vertical blank.
+  tick {
+    power = 0;
+    starts = 0;
+    if along + 16 >= 1575 {
+      along = along + 16 - 1575;
+      line = line + 1;
+      if line < 240 {
+        draw(line);
+      }
+      starts = line == 240;
+      if line[4:0] == 16 {
+        irq = line[5];
+      }
+    } else {
+      along = along + 16;
+    }
+
+    if part == 31 {
+      value = (sum + level)[20:5];
+      sum = 0;
+    } else {
+      sum = sum + level;
+    }
+    part = part + 1;
+
+    for i: u3 in 0..4 {
+      let now: u8 = (balls >> cat(i[1:0], 3'd0))[7:0];
+      let by: u8 = now - counted[i[1:0]];
+      if by != 0 {
+        falling = (falling & ~(4'd1 << i)) | (zext(by[7], 4) << i);
+        counted[i[1:0]] = now;
+      }
+    }
+
+    if earom.read == 1 {
+      scores_byte = earom.dout;
+    }
+    if writes == 1 {
+      let d: u8 = cpu.dout;
+      if at_ram == 1 {
+        ram[a[9:0]] = d;
+      }
+      if at_tiles == 1 {
+        tiles[a[9:0]] = d;
+      }
+      if at_colours == 1 {
+        colours[GAME == 1 ? a[4:0] : cat(1'b0, a[3:0])] = d;
+      }
+      if at_scores == 1 {
+        scores_at = a[5:0];
+        scores_byte = d;
+      }
+      if at_pins == 1 {
+        scores_pins = d[3:0];
+      }
+      if at_end == 1 {
+        irq = 0;
+      }
+      if at_outputs == 1 {
+        outputs = (outputs & ~(8'd1 << a[2:0])) | (zext(d[7], 8) << a[2:0]);
+      }
+    }
+  }
+}
+
+// The board of Centipede, and with MILLIPEDE = 1 that of Millipede.
+component centipede(MILLIPEDE: u1 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+
+  inst board: centipede_board(GAME = zext(MILLIPEDE, 2));
+
+  wire sound: u16;
+
+  host clock main(ticks = 1512000);
+  host video screen(memory = board.screen, width = 240, height = 256, frame = board.frame);
+  host audio sound(samples = 47250, seconds = 1, strobe = board.strobe, channels = [sound]);
+  host media maincpu(memory = board.maincpu);
+  host media gfx1(memory = board.gfx1);
+  host media wiring(memory = board.wiring);
+  host media turns(memory = board.turns);
+  host save scores(memory = board.earom.kept);
+  host pointer mouse(video = screen, motion_x = motion_x, motion_y = motion_y);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Button 1", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Button 1", "Start", "Coin"]);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    board.p3 = 0;
+    board.p4 = 0;
+    board.motion_x = motion_x;
+    board.motion_y = motion_y;
+    sound = board.sound;
+  }
+}
+
+component warlords {
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+  in p4: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+
+  inst board: centipede_board(GAME = 2);
+
+  wire sound: u16;
+
+  host clock main(ticks = 1512000);
+  host video screen(memory = board.screen, width = 256, height = 240, frame = board.frame);
+  host audio sound(samples = 47250, seconds = 1, strobe = board.strobe, channels = [sound]);
+  host media maincpu(memory = board.maincpu);
+  host media gfx1(memory = board.gfx1);
+  host media proms(memory = board.proms);
+  host media wiring(memory = board.wiring);
+  host media turns(memory = board.turns);
+  host pointer mouse(video = screen, motion_x = motion_x, motion_y = motion_y);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Button 1", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 13], labels = ["Button 1", "Coin"]);
+  host pad player3(input = p3, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Button 1"]);
+  host pad player4(input = p4, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Button 1"]);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    board.p3 = p3;
+    board.p4 = p4;
+    board.motion_x = motion_x;
+    board.motion_y = motion_y;
+    sound = board.sound;
+  }
+}

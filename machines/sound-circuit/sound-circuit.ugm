@@ -1,0 +1,448 @@
+// The analogue parts of which arcade boards of about 1980 built their sounds. Each component is one part or one small circuit, and computes the voltages in it
+// once a sample: in the ticks in which `step` is 1. A voltage is a number of 32 bits in two's complement, 2^24 for 1 V.
+//
+// A capacitor goes, in a sample, a constant part of the way to the voltage that it is charged to: 1 - exp(-T / RC), where T is the time of a sample. Those parts are
+// parameters, each a number of 32 bits, 2^32 for the whole way. An output shows what the last sample's step gave, so that a chain of n parts gives its sound n samples late.
+// The parameters have the values of parts of Donkey Kong's boards where a machine gives none.
+//
+// Derived from MAME's discrete sound system (src/devices/sound/disc_*.hxx, BSD-3-Clause, revision mame0270; see about.json derivedFrom), which computes the same circuits in floating-point numbers.
+
+const CIRCUIT_VOLT: u32 = 16777216;
+
+// `part` / 2^32 of v.
+fn circuit_part(v: u32, part: u32) -> u32 {
+  return sar(sext(v, 64) * zext(part, 64), 32)[31:0];
+}
+
+// v after it went `part` / 2^32 of the way to `to`.
+fn circuit_toward(v: u32, to: u32, part: u32) -> u32 {
+  return v + circuit_part(to - v, part);
+}
+
+// a * b / 2^24, for a voltage and a factor of which 2^24 stands for 1.
+fn circuit_times(a: u32, b: u32) -> u32 {
+  return sar(sext(a, 64) * sext(b, 64), 24)[31:0];
+}
+
+// a / b, rounded toward 0; b is not 0.
+fn circuit_over(a: u64, b: u64) -> u64 {
+  let q: u64 = (a[63] == 1 ? 0 - a : a) / (b[63] == 1 ? 0 - b : b);
+  return a[63] == b[63] ? q : 0 - q;
+}
+
+// 2^(-v), as 2^24 for 1, for v = 0 or more, of which 2^24 stands for 1.
+const CIRCUIT_HALVES: u32[17] = [
+  16777216, 16065943, 15384775, 14732502, 14107901, 13509772, 12937002, 12388521, 11863283,
+  11360318, 10878664, 10417443, 9975789, 9552842, 9147836, 8760003, 8388608];
+fn circuit_halved(v: u32) -> u32 {
+  let i: u5 = zext(v[23:20], 5);
+  let low: u32 = CIRCUIT_HALVES[i];
+  let between: u32 = low - ((zext(low - CIRCUIT_HALVES[i + 1], 64) * zext(v[19:0], 64)) >> 20)[31:0];
+  return v[31:29] != 0 ? 32'd0 : between >> v[28:24];
+}
+
+// A resistor to a capacitor to ground, whose voltage is the output.
+component circuit_low_pass(PART: u32 = 162477343) {
+  in step: u1;
+  in level: u32;
+  out result: u32;
+  reg capacitor: u32;
+  comb {
+    result = capacitor;
+  }
+  tick {
+    if step == 1 {
+      capacitor = circuit_toward(capacitor, level, PART);
+    }
+  }
+}
+
+// A capacitor to a resistor to the voltage REST; the output is where they meet.
+component circuit_high_pass(PART: u32 = 18995844, REST: u32 = 0) {
+  in step: u1;
+  in level: u32;
+  out result: u32;
+  reg capacitor: u32;
+  comb {
+    result = level - circuit_toward(capacitor, level - REST, PART);
+  }
+  tick {
+    if step == 1 {
+      capacitor = circuit_toward(capacitor, level - REST, PART);
+    }
+  }
+}
+
+// A low-pass filter of the second order. Its output is B (the input, + 2 its last value, + its last but one) - A1 its own last value - A2 its last but one; of the constants 2^28 stands for 1.
+component circuit_low_pass_2(A1: u32 = 3849446223, A2: u32 = 191476434, B: u32 = 3597704) {
+  in step: u1;
+  in level: u32;
+  out result: u32;
+  reg in1: u32;
+  reg in2: u32;
+  reg out1: u32;
+  reg out2: u32;
+  comb {
+    result = out1;
+  }
+  tick {
+    if step == 1 {
+      let sum: u64 = sext(level, 64) + (sext(in1, 64) << 1) + sext(in2, 64);
+      let next: u64 = sum * sext(B, 64) - sext(out1, 64) * sext(A1, 64) - sext(out2, 64) * sext(A2, 64);
+      in2 = in1;
+      in1 = level;
+      out2 = out1;
+      out1 = sar(next, 28)[31:0];
+    }
+  }
+}
+
+// A band-pass filter of the second order, of an amplifier whose output cannot leave its supply. Its output is B (the input, - its last value but one) - A1 its own last value - A2 its last but one; of the constants 2^28 stands
+// for 1. The input and the output are the voltages over that at rest, and the output stays from -LOWEST to HIGHEST.
+component circuit_band_pass_2(A1: u32 = 3830274596, A2: u32 = 222760339, B: u32 = 4156303157, LOWEST: u32 = 33554432, HIGHEST: u32 = 25165824) {
+  in step: u1;
+  in level: u32;
+  out result: u32;
+  reg in1: u32;
+  reg in2: u32;
+  reg out1: u32;
+  reg out2: u32;
+  comb {
+    result = out1;
+  }
+  tick {
+    if step == 1 {
+      let next: u64 = (sext(level, 64) - sext(in2, 64)) * sext(B, 64) - sext(out1, 64) * sext(A1, 64) - sext(out2, 64) * sext(A2, 64);
+      in2 = in1;
+      in1 = level;
+      out2 = out1;
+      let now: u32 = sar(next, 28)[31:0];
+      out1 = sgt(now, HIGHEST) ? HIGHEST : sgt(0 - LOWEST, now) ? 0 - LOWEST : now;
+    }
+  }
+}
+
+// A 555 timer that charges its capacitor from the voltage FROM while its output is high, `charge` of the way in a sample, and discharges it to 0 V while it is low. The output falls when the capacitor reaches `control` and rises when it
+// falls to half of that; below 0.25 V the timer stands. While `held` is 1 the capacitor is empty. `high` is the output, and `energy` the mean of the output over the sample, HIGH for one that is high throughout.
+component circuit_555(DISCHARGE: u32 = 69935381, HIGH: u32 = 0x4800000, FROM: u32 = 5 * CIRCUIT_VOLT) {
+  in step: u1;
+  in control: u32;
+  in charge: u32;
+  in held: u1;
+  out high: u1;
+  out energy: u32;
+  reg capacitor: u32;
+  reg charging: u1 = 1;
+  reg share: u9;            // for how many 256ths of the sample the output was high
+
+  comb {
+    high = charging;
+    energy = (zext(HIGH, 64) * zext(share, 64) >> 8)[31:0];
+  }
+  // How many 256ths `a` is of `b`, of which it is no more.
+  fn share_of(a: u32, b: u32) -> u9 {
+    return b == 0 ? 9'd0 : ((zext(a, 40) << 8) / zext(b, 40))[8:0];
+  }
+  tick {
+    if step == 1 && held == 1 {
+      capacitor = 0;
+      charging = 1;
+    } else if step == 1 && control[31] == 0 && control >= CIRCUIT_VOLT >> 2 {
+      let from: u32 = capacitor;
+      let half: u32 = control >> 1;
+      let up: u1 = from >= control ? 1'd0 : from <= half ? 1'd1 : charging;
+      let next: u32 = up == 1 ? circuit_toward(from, FROM, charge) : circuit_toward(from, 0, DISCHARGE);
+      if up == 1 && next >= control {
+        // the rest of the sample it discharges
+        let rest: u9 = share_of(next - control, next - from);
+        capacitor = control - (circuit_part(control, DISCHARGE) >> 8) * zext(rest, 32);
+        share = 256 - rest;
+        charging = 0;
+      } else if up == 0 && next <= half {
+        let rest: u9 = share_of(half - next, from - next);
+        capacitor = half + (circuit_part(FROM - half, charge) >> 8) * zext(rest, 32);
+        share = rest;
+        charging = 1;
+      } else {
+        capacitor = next;
+        share = up == 1 ? 9'd256 : 9'd0;
+        charging = up;
+      }
+    }
+  }
+}
+
+// An oscillator of three inverters of a CD4049 at 5 V, a resistor and a capacitor, with a second resistor before the first inverter. `high` is the output: 5 V, or 0 V. The first inverter takes a voltage
+// above 2.62 V for high. That voltage goes to the output's, PART of the way in a sample, and jumps by 5 V the other way whenever the output changes; while it is beyond the supply by more than 0.1 V, a diode
+// takes current through the second resistor: it goes PART_BEYOND of the way to a mix, of which SHARE is the output's and the rest that limit.
+component circuit_inverter_oscillator(PART: u32 = 1506108, PART_BEYOND: u32 = 1514321, SHARE: u32 = 4271667293) {
+  in step: u1;
+  out high: u1;
+  reg state: u1 = 1;
+  reg input: u32;
+  comb {
+    high = state;
+  }
+  tick {
+    if step == 1 {
+      let drive: u32 = state == 1 ? 5 * CIRCUIT_VOLT : 32'd0;
+      let below: u1 = slt(input, 0 - 32'd1677722);
+      let above: u1 = sgt(input, 5 * CIRCUIT_VOLT + 1677722);
+      let limit: u32 = below == 1 ? 0 - 32'd1677722 : 5 * CIRCUIT_VOLT + 1677722;
+      let next: u32 = below == 1 || above == 1 ? circuit_toward(input, limit + circuit_part(drive - limit, SHARE), PART_BEYOND) : circuit_toward(input, drive, PART);
+      if state == 1 && sge(next, 32'd43956306) {
+        state = 0;
+        input = next + 5 * CIRCUIT_VOLT;
+      } else if state == 0 && sle(next, 32'd43956306) {
+        state = 1;
+        input = next - 5 * CIRCUIT_VOLT;
+      } else {
+        input = next;
+      }
+    }
+  }
+}
+
+// A capacitor between a resistor of an open-collector output and the resistor R4 to ground across which the next stage takes the pulse that an edge of the output makes; a diode holds that side at -0.6 V or above.
+// While `low` is 1 the output is at 0 V, else it pulls up to 5 V. While `shorted` is 1 a transistor connects the output to ground through R3. The constants, of which 2^32 stands for 1: by the state
+// 2 `shorted` + `low`, PARTS how far the capacitor goes in a sample and DIVIDED what R4 has of the voltage; by `low`, PARTS_HELD how far it goes while the diode conducts, and GAINS what is heard.
+component circuit_pulse(PART_0: u32 = 4471595, PART_1: u32 = 8937641, PART_2: u32 = 0, PART_3: u32 = 0, DIVIDED_0: u32 = 2147483648, DIVIDED_1: u32 = 4294537842, DIVIDED_2: u32 = 0, DIVIDED_3: u32 = 0, HELD_0: u32 = 8938534, HELD_1: u32 = 4294967292) {
+  in step: u1;
+  in low: u1;
+  in shorted: u1;
+  out result: u32;
+  reg capacitor: u32;
+  reg pulse: u32;
+  comb {
+    result = pulse;
+  }
+  tick {
+    if step == 1 {
+      let drive: u32 = low == 1 ? 32'd0 : 5 * CIRCUIT_VOLT;
+      let part: u32 = shorted == 1 ? (low == 1 ? PART_3 : PART_2) : low == 1 ? PART_1 : PART_0;
+      let divided: u32 = shorted == 1 ? (low == 1 ? DIVIDED_3 : DIVIDED_2) : low == 1 ? DIVIDED_1 : DIVIDED_0;
+      let limit: u32 = 10066330;  // 0.6 V
+      if slt(circuit_part(drive - capacitor, divided), 0 - limit) {
+        capacitor = circuit_toward(capacitor, drive + limit, low == 1 ? HELD_1 : HELD_0);
+        pulse = shorted == 1 ? 32'd0 : 0 - limit;
+      } else {
+        let next: u32 = circuit_toward(capacitor, drive, part);
+        capacitor = next;
+        pulse = shorted == 1 ? 32'd0 : circuit_part(drive - next, low == 1 ? DIVIDED_1 : DIVIDED_0);
+      }
+    }
+  }
+}
+
+// A transistor at 5 V with the resistors R3 at its collector, R1 and R2 one after the other from its emitter to ground, in ohms, and a capacitor beside R2: `emitter` is the capacitor's voltage, `collector` the collector's.
+// CHARGE is how far the capacitor goes in a sample through the transistor, DISCHARGE through R1 and R2 alone.
+component circuit_transistor(R1: u32 = 0, R2: u32 = 150, R3: u32 = 1000, CHARGE: u32 = 20737704, DISCHARGE: u32 = 18038475) {
+  in step: u1;
+  in base: u32;
+  out emitter: u32;
+  out collector: u32;
+  const SUPPLY: u32 = 5 * CIRCUIT_VOLT;
+  const DROP: u32 = 11744051;           // 0.7 V, of the base over the emitter
+  const FULL: u32 = 21068;              // the collector's current at that, 1.2558 mA, as 2^24 for 1 A
+  const FEED: u32 = (R1 * R3 + R1 * R2 + R3 * R2) / (R2 + R3);
+  reg capacitor: u32;
+  reg across: u32;                      // from the collector to the emitter
+  reg result: u32;
+  comb {
+    emitter = capacitor;
+    collector = result;
+  }
+
+  // The collector's current for a base at v over the emitter.
+  fn current(v: u32) -> u32 {
+    let under: u32 = DROP - v;
+    // e^(-v / 26 mV) = 2^(-55.488 v); from 0.4 V on none
+    return under[31] == 1 ? FULL : under >= 6710886 ? 32'd0 : (zext(FULL, 64) * zext(circuit_halved((zext(under, 40) * 14205 >> 8)[31:0]), 64) >> 24)[31:0];
+  }
+
+  tick {
+    if step == 1 {
+      let share: u32 = (zext(CIRCUIT_VOLT, 64) * zext(R2, 64) / zext(R1 + R2, 64))[31:0];
+      let there: u32 = SUPPLY - across;
+      var at: u32 = circuit_times(capacitor, share);  // the emitter
+      var through: u32 = 0;                          // the current through it, 2^24 for 1 A
+      var drop: u32 = 0;                             // what the collector's current drops
+      let lit: u1 = sge(base - DROP, at);
+      if lit == 0 {
+        capacitor = circuit_toward(capacitor, 0, DISCHARGE);
+        at = circuit_times(capacitor, share);
+        drop = current(sgt(base, at + DROP) ? DROP : base - at) * R2;
+      } else {
+        let gap: u32 = circuit_part(there, (zext(32'hFFFFFFFF, 64) * zext(R2, 64) / zext(R2 + R3, 64))[31:0]) - capacitor;
+        let moved: u32 = circuit_part(gap, CHARGE);
+        capacitor = capacitor + moved;
+        let into: u32 = circuit_over(sext(gap - moved, 64), zext(FEED, 64))[31:0];
+        through = into + circuit_over(sext(into * R1 + capacitor, 64), zext(R2, 64))[31:0];
+        at = there - through * R3;
+        let taken: u32 = current(base - at);
+        let whole: u64 = through == 0 ? 64'd0 : circuit_over(sext(there, 64) * zext(taken, 64), sext(through, 64));
+        drop = sgt(whole, zext(SUPPLY, 64)) ? SUPPLY : slt(whole, 64'd0) ? 32'd0 : whole[31:0];
+      }
+      let emitter_now: u32 = sgt(base, at + DROP) ? base - DROP : at;
+      let model: u32 = drop > 82208358 ? 32'd1677722 : drop < 1677722 ? 32'd82208358 : SUPPLY - drop;    // from 0.1 V to 4.9 V
+      across = circuit_part(model, 429496730) + circuit_part(SUPPLY - emitter_now - through * R3, 3865470566);
+      let left: u32 = SUPPLY - through * R3;
+      result = left[31] == 1 ? 32'd0 : left;
+    }
+  }
+}
+
+// A 74LS624: an oscillator whose frequency the voltage `control` sets, through a resistor that leaves GAIN / 2^32 of it and, with FILTERED = 1, a capacitor that goes PART of the way in a sample. SCALE is 0.1 uF divided by the
+// timing capacitor, 65536 for 1, and RATE the samples in a second. `high` is the output, `falls` how often it fell in the sample (0 to 3), and `energy` for how many 256ths of the sample it was high.
+component circuit_624(GAIN: u32 = 3934497389, PART: u32 = 0, FILTERED: u1 = 0, SCALE: u32 = 29789, RATE: u32 = 48000) {
+  in step: u1;
+  in control: u32;
+  out high: u1;
+  out falls: u2;
+  out energy: u9;
+  reg state: u1;
+  reg fell: u2;
+  reg share: u9;
+  reg capacitor: u32;
+  reg phase: u32;             // of the half period, 2^24 for all of it
+
+  comb {
+    high = state;
+    falls = fell;
+    energy = share;
+  }
+
+  // The frequency for 0.1 uF, in 256ths of a hertz: a polynomial that MAME's authors fitted to measurements, for 5 V through 1 kilohm at the range input.
+  fn frequency(v: u32) -> u32 {
+    var f: u32 = 2855;
+    f = circuit_times(f, v) - 35896;
+    f = circuit_times(f, v) + 167859;
+    f = circuit_times(f, v) - 119358;
+    return circuit_times(f, v) + 212024;
+  }
+
+  tick {
+    if step == 1 {
+      let given: u32 = circuit_part(control, GAIN);
+      let v: u32 = FILTERED == 1 ? circuit_toward(capacitor, given, PART) : given;
+      capacitor = v;
+      let turn: u32 = (zext(frequency(v), 64) * zext(SCALE, 64) * 2 / zext(RATE, 64))[31:0];    // half periods in a sample
+      let next: u32 = phase + turn;
+      phase = zext(next[23:0], 32);
+      let count: u3 = next[26:24];
+      // the output after `count` changes, and how much of the sample passed since the last
+      let now: u1 = state ^ count[0];
+      let since: u32 = turn == 0 ? 32'd0 : ((zext(next[23:0], 40) << 8) / zext(turn, 40))[31:0];
+      share = count == 0 ? (now == 1 ? 9'd256 : 9'd0) : now == 1 ? since[8:0] : 256 - since[8:0];
+      fell = zext(count[2:1], 2) + zext(count[0] & state, 2);
+      state = now;
+    }
+  }
+}
+
+// What follows is of Norton amplifiers (LM3900) at 12 V. Each of the two inputs of one takes a current, and stands 0.5 V over ground; the output is between 0 V and 11.5 V.
+
+// How far v is over an input, no less than 0 V.
+fn circuit_over_input(v: u32) -> u32 {
+  let over: u32 = v - (CIRCUIT_VOLT >> 1);
+  return over[31] == 1 ? 32'd0 : over;
+}
+
+// v as such an output can have it.
+fn circuit_norton_output(v: u32) -> u32 {
+  return v[31] == 1 ? 32'd0 : v > 23 * (CIRCUIT_VOLT >> 1) ? 23 * (CIRCUIT_VOLT >> 1) : v;
+}
+
+// An amplifier with a capacitor from its output to an input: the output rises by RISE / 2^32 of what `level` is over the input in a sample, and falls by FALL.
+component circuit_norton_ramp(RISE: u32 = 894785, FALL: u32 = 4020) {
+  in step: u1;
+  in level: u32;
+  out result: u32;
+  reg output: u32;
+  comb {
+    result = output;
+  }
+  tick {
+    if step == 1 {
+      output = circuit_norton_output(output + circuit_part(circuit_over_input(level), RISE) - FALL);
+    }
+  }
+}
+
+// One that makes a pulse when `level` rises: 11.5 V until the capacitor has charged, CHARGE of the way in a sample, and then nothing until it has discharged, DISCHARGE of the way. The resistors are those that Midway used throughout.
+component circuit_norton_pulse(CHARGE: u32 = 1789197, DISCHARGE: u32 = 894692) {
+  in step: u1;
+  in level: u32;
+  out result: u32;
+  reg capacitor: u32;
+  reg edge: u32;       // the small capacitor that lets only the rise through
+  reg high: u1;
+  comb {
+    result = high == 1 ? 23 * (CIRCUIT_VOLT >> 1) : 0;
+  }
+  tick {
+    if step == 1 {
+      // the currents, as the voltages that they have across 1 megohm
+      let plus: u32 = (level - edge) * 10 + (high == 1 ? 32'd87700785 : 32'd0);
+      let minus: u32 = circuit_over_input(capacitor) + 41050635;
+      edge = circuit_toward(edge, level, 1537861432);
+      let on: u1 = sgt(plus, minus);
+      high = on;
+      let now: u32 = on == 1 ? 23 * (CIRCUIT_VOLT >> 1) : 32'd0;
+      if capacitor > now {
+        capacitor = capacitor > now + 10066330 ? now + 10066330 : circuit_toward(capacitor, now, DISCHARGE);  // a diode takes what is more than 0.6 V
+      } else {
+        capacitor = circuit_toward(capacitor, on == 1 ? 32'd100663296 : 32'd4194304, CHARGE);
+      }
+    }
+  }
+}
+
+// A capacitor that a constant current charges until it has the voltage `high`, and another discharges until it has `low`, and so on. In a sample its voltage rises by `up` or falls by `down`. `level` is that voltage; `rises` is 1 while it
+// charges, and one that turned twice in a sample shows the other value for it.
+component circuit_swing {
+  in step: u1;
+  in low: u32;
+  in high: u32;
+  in up: u32;
+  in down: u32;
+  out level: u32;
+  out rises: u1;
+  reg capacitor: u32;
+  reg rising: u1 = 1;
+  reg shown: u1 = 1;
+  comb {
+    level = capacitor;
+    rises = shown;
+  }
+  // `rate` for the part past / over of a sample.
+  fn for_the_rest(rate: u32, past: u32, over: u32) -> u32 {
+    return over == 0 ? 32'd0 : ((zext(rate, 64) * zext(past, 64)) / zext(over, 64))[31:0];
+  }
+  tick {
+    if step == 1 {
+      let next: u32 = rising == 1 ? capacitor + up : capacitor - down;
+      var to: u32 = next;
+      var now: u1 = rising;
+      var twice: u1 = 0;
+      if rising == 1 && sgt(next, high) {
+        to = high - for_the_rest(down, next - high, up);
+        now = 0;
+        if slt(to, low) {
+          to = low;
+          twice = 1;
+        }
+      } else if rising == 0 && slt(next, low) {
+        to = low + for_the_rest(up, low - next, down);
+        now = 1;
+        if sgt(to, high) {
+          to = high;
+          twice = 1;
+        }
+      }
+      capacitor = circuit_norton_output(to);
+      rising = now ^ twice;
+      shown = now;
+    }
+  }
+}

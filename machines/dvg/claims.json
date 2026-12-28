@@ -1,0 +1,52 @@
+{
+  "machine": "dvg",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame",
+      "subject": "dvg",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 100 runs of checks/dvg-mame.ts give exactly what MAME's generator gives: every point to which the beam moves, with how bright the line to it is, after how many cycles the generator halts, and then the registers and the stack. 20 runs are of programs of random lines, places, scales, jumps and calls, with a PROM of UGM's own that takes the states in the order that such programs expect; 80 are of random bytes, with random PROMs. A line that MAME draws only partly on the screen counts as what is on it. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's Digital Vector Generator (src/devices/video/avgdvg.cpp), driven by test/dvg-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/avgdvg.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's avgdvg.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/avgdvg.cpp"
+        }
+      },
+      "check": "dvg-mame",
+      "expect": {
+        "unit": "run",
+        "total": 100,
+        "passing": 100
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "dvg",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), dvg runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that dvg uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs dvg). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "dvg-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

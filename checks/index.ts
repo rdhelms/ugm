@@ -143,6 +143,8 @@ import { pacmanMame } from './pacman-mame.ts';
 import { ay38910Mame, ay38914Mame, ym2149Mame } from './ay38910-mame.ts';
 import { cp1610Mame } from './cp1610-mame.ts';
 import { i8048Mame } from './i8048-mame.ts';
+import { mb88xxMame } from './mb88xx-mame.ts';
+import { i8080SingleStep } from './i8080-singlesteptests.ts';
 import { i8244Mame } from './i8244-mame.ts';
 import { v810Mame } from './v810-mame.ts';
 import { v810Results } from './v810-results.ts';
@@ -178,6 +180,13 @@ import { scvTestCard } from './super-cassette-vision-test-card.ts';
 import { megaDuckTestCard } from './mega-duck-test-card.ts';
 import { myVisionTestCard } from './my-vision-test-card.ts';
 import { cps1Mame } from './cps1-mame.ts';
+import { dkongMame } from './dkong-mame.ts';
+import { galagaMame } from './galaga-mame.ts';
+import { galagaSoundMame } from './galaga-sound-mame.ts';
+import { asteroidsMame } from './asteroids-mame.ts';
+import { asteroidsSoundMame } from './asteroids-sound-mame.ts';
+import { dvgMame } from './dvg-mame.ts';
+import { dkongSoundMame } from './dkong-sound-mame.ts';
 import { galaxianMame } from './galaxian-mame.ts';
 import { galaxianSoundMame } from './galaxian-sound-mame.ts';
 import { taitoF2Mame } from './taito-f2-mame.ts';
@@ -194,6 +203,8 @@ import { exidy6502Mame } from './exidy-6502-mame.ts';
 import { gridleeMame } from './gridlee-mame.ts';
 import { ladyBugMame } from './lady-bug-mame.ts';
 import { mcr3Mame } from './mcr3-mame.ts';
+import { midway8080Mame } from './midway-8080-mame.ts';
+import { midway8080SoundMame } from './midway-8080-sound-mame.ts';
 import { mcrMame } from './mcr-mame.ts';
 import { iremM72Mame } from './irem-m72-mame.ts';
 import { k052001Mame } from './k052001-mame.ts';
@@ -205,6 +216,8 @@ import { nemesisMame } from './nemesis-mame.ts';
 import { downtownMame } from './downtown-mame.ts';
 import { setaMame } from './seta-mame.ts';
 import { cave68000Mame } from './cave-68000-mame.ts';
+import { centipedeMame } from './centipede-mame.ts';
+import { centipedeSoundMame } from './centipede-sound-mame.ts';
 import { namco8bitMame } from './namco-8bit-mame.ts';
 import { namcoSystem1Mame } from './namco-system1-mame.ts';
 import { snkZ80Mame } from './snk-z80-mame.ts';
@@ -300,6 +313,8 @@ export const CHECKS: Check[] = [
   ay38914Mame,
   cp1610Mame,
   i8048Mame,
+  mb88xxMame,
+  i8080SingleStep,
   i8244Mame,
   odyssey2TestCard,
   virtualBoyPicture,
@@ -374,6 +389,13 @@ export const CHECKS: Check[] = [
   msxWiring, msx2Wiring, msxCartridge, sharedComponentCheck('msx-z80-of-master-system', 'msx', 'master-system', 'z80'),
   sg1000Wiring, sharedComponentCheck('sg1000-z80-of-master-system', 'sg1000', 'master-system', 'z80'),
   cps1Mame,
+  dkongMame,
+  galagaMame,
+  galagaSoundMame,
+  asteroidsMame,
+  asteroidsSoundMame,
+  dvgMame,
+  dkongSoundMame,
   galaxianMame,
   galaxianSoundMame,
   taitoF2Mame,
@@ -387,6 +409,8 @@ export const CHECKS: Check[] = [
   gridleeMame,
   ladyBugMame,
   mcr3Mame,
+  midway8080Mame,
+  midway8080SoundMame,
   mcrMame,
   iremM72Mame,
   konami052001Mame, konami053251Mame, konamiTmntMame,
@@ -395,6 +419,8 @@ export const CHECKS: Check[] = [
   downtownMame,
   setaMame,
   cave68000Mame,
+  centipedeMame,
+  centipedeSoundMame,
   namco8bitMame,
   namcoSystem1Mame,
   snkZ80Mame,

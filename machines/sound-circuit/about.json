@@ -1,0 +1,108 @@
+{
+  "machine": "sound-circuit",
+  "name": "Analogue sound circuits",
+  "summary": "The analogue parts of which arcade boards of about 1980 built their sounds: filters, oscillators, timers and transistors, each computed as voltages 48,000 times a second.",
+  "partOf": [
+    "Donkey Kong boards",
+    "Space Invaders boards",
+    "Atari Centipede board",
+    "Namco Galaga board",
+    "Atari Asteroids board"
+  ],
+  "parts": {
+    "circuit_low_pass": {
+      "name": "Low-pass filter",
+      "about": "A resistor and a capacitor that let the low part of a sound through.",
+      "members": {}
+    },
+    "circuit_high_pass": {
+      "name": "High-pass filter",
+      "about": "A capacitor and a resistor that let the high part of a sound through, about a voltage at rest.",
+      "members": {}
+    },
+    "circuit_low_pass_2": {
+      "name": "Sharper low-pass filter",
+      "about": "An amplifier with two resistors and two capacitors that lets the low part of a sound through.",
+      "members": {}
+    },
+    "circuit_555": {
+      "name": "Timer 555",
+      "about": "A capacitor that charges and discharges between two voltages, which another voltage moves.",
+      "members": {}
+    },
+    "circuit_inverter_oscillator": {
+      "name": "Oscillator of inverters",
+      "about": "Two inverters, a resistor and a capacitor that swing.",
+      "members": {}
+    },
+    "circuit_pulse": {
+      "name": "Fading pulse",
+      "about": "A capacitor that a transistor empties, whose sound another one chops.",
+      "members": {}
+    },
+    "circuit_transistor": {
+      "name": "Transistor stage",
+      "about": "A transistor that charges a capacitor, which its resistors discharge.",
+      "members": {}
+    },
+    "circuit_624": {
+      "name": "Oscillator 74LS624",
+      "about": "An oscillator whose pitch a voltage sets.",
+      "members": {}
+    },
+    "circuit_norton_ramp": {
+      "name": "Amplifier that ramps",
+      "about": "An amplifier that a capacitor makes rise and fall steadily.",
+      "members": {}
+    },
+    "circuit_norton_pulse": {
+      "name": "Amplifier that makes a pulse",
+      "about": "An amplifier that is high for a while after its input rises.",
+      "members": {}
+    },
+    "circuit_swing": {
+      "name": "Oscillator between two voltages",
+      "about": "A capacitor whose voltage steady currents move up and down between two others.",
+      "members": {}
+    },
+    "circuit_band_pass_2": {
+      "name": "Band-pass filter of an amplifier",
+      "about": "An amplifier, resistors and capacitors that let the middle part of a sound through, as far as the amplifier's supply allows.",
+      "members": {}
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's disc_dev.hxx",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/disc_dev.hxx",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:K.Wilkins,Derrick Renaud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's disc_flt.hxx",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/disc_flt.hxx",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:K.Wilkins",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's disc_mth.hxx",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/disc_mth.hxx",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:K.Wilkins,Derrick Renaud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's disc_wav.hxx",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/disc_wav.hxx",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:K.Wilkins",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

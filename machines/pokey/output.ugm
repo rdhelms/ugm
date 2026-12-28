@@ -1,0 +1,12 @@
+// What a board sees at the output of a POKEY: for each volume of a channel four transistors conduct more or less to the supply.
+//
+// Derived from MAME's pokey.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+
+// The conductance for each volume of a channel, 2^24 for 1 / 3300 ohms.
+const POKEY_CONDUCTANCE: u26[16] = [
+  27682, 635926, 2110000, 2718244, 6898378, 7506622, 8980696, 9588940, 16304530, 16912774, 18386848, 18995092, 23175226, 23783470, 25257544, 25865788];
+
+// The conductance for all four, whose volumes are as a POKEY gives them in `volumes`.
+fn pokey_conductance(volumes: u16) -> u32 {
+  return zext(POKEY_CONDUCTANCE[volumes[3:0]], 32) + zext(POKEY_CONDUCTANCE[volumes[7:4]], 32) + zext(POKEY_CONDUCTANCE[volumes[11:8]], 32) + zext(POKEY_CONDUCTANCE[volumes[15:12]], 32);
+}

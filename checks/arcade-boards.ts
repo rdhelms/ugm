@@ -25,7 +25,7 @@ export type Board = {
   // `used`: the board reads nothing from this byte of the region on, over whose ROMs MAME puts bytes of its own.
   storages: Record<string, Place | Place[]>;
   ports: Port[]; // the board's input bits, from bit 0 on
-  axes?: string; // the storage that takes the cabinet's dials, trackballs and other controls that are no switches (machines/cabinet)
+  axes?: string | { name: string; only: string[] }; // the storage that takes the cabinet's dials, trackballs and other controls that are no switches (machines/cabinet); `only`: in these of the drivers' machine configurations
   sticks?: string[]; // ports of a stick that the root takes from the pad itself
   controls?: Record<string, number>; // MAME's types of input that are another control here (web/sets.ts) than elsewhere: below 16, the player's own
   // Bits that MAME's driver makes in a function of its own, by that function's name: a byte of the wiring (web/sets.ts), or the bits of another port, whose bit 0 is the first of them or, without `first`, that have the same places.
@@ -59,10 +59,23 @@ const cps1: Board = {
   },
 };
 
+const galaga: Board = {
+  machine: 'galaga-board',
+  sources: ['src/mame/namco/galaga.cpp'],
+  devices: ['51', '53', '54'].map((n) => ({ source: `src/mame/namco/namco${n}.cpp`, roms: `namco_${n}xx`, as: `n${n}xx` })),
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, sub: { name: 'sub' }, sub2: { name: 'sub2' }, gfx1: { name: 'gfx1' }, gfx2: { name: 'gfx2' }, gfx3: { name: 'gfx3' }, gfx4: { name: 'gfx4' }, proms: { name: 'proms' }, namco: { name: 'namco' },
+    'n51xx:mcu': { name: 'n51xx' }, 'n53xx:mcu': { name: 'n53xx', only: ['digdug'] }, 'n54xx:mcu': { name: 'n54xx', only: ['galaga'] },
+  },
+  ports: ['IN0', 'IN1', 'DSWA', 'DSWB'].map((tag) => ({ tag, bits: 8 })),
+  takes: (g) => (g.title.includes('hack') ? null : g.machine === 'galaga' && g.init === 'init_galaga' ? 'galaga' : g.machine === 'digdug' && g.init === 'empty_init' ? 'dig_dug' : null),
+};
+
 // Which of the driver's machine configurations each root of the board stands for, and which of its init functions change
 // nothing but what the storage `logic` says (test/mame-galaxian.ts). The others change the program or the graphics.
-const GALAXIAN_ROOTS: Record<string, string> = { galaxian: 'galaxian', pisces: 'galaxian', mooncrst: 'galaxian', eagle: 'galaxian', scobra: 'galaxian_konami', turtles: 'galaxian_konami', theend: 'galaxian_konami', scramble: 'galaxian_konami' };
-const GALAXIAN_INITS = ['galaxian', 'nolock', 'azurian', 'mooncrsu', 'pisces', 'scobra', 'calipso', 'turtles', 'theend', 'scramble', 'atlantis'];
+const GALAXIAN_ROOTS: Record<string, string> = { galaxian: 'galaxian', pisces: 'galaxian', mooncrst: 'galaxian', eagle: 'galaxian', scobra: 'galaxian_konami', turtles: 'galaxian_konami', theend: 'galaxian_konami', scramble: 'galaxian_konami', frogger: 'galaxian_konami(FROGGER = 1)' };
+const GALAXIAN_INITS = ['galaxian', 'nolock', 'azurian', 'mooncrsu', 'pisces', 'scobra', 'calipso', 'turtles', 'theend', 'scramble', 'atlantis', 'quaak', 'frogger'];
 
 const galaxian: Board = {
   machine: 'galaxian-board',
@@ -713,4 +726,52 @@ const vertigo: Board = {
   takes: () => 'vertigo',
 };
 
-export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, cps1, downtown, exidy1977, exidy440, exidy6502, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, vertigo, victory, williams];
+// The boards of Donkey Kong and Donkey Kong Junior as Nintendo sold them, without the alterations that others sold later. Radar Scope's have circuits that draw a background, Donkey Kong 3's other processors for the sound.
+const dkong: Board = {
+  machine: 'dkong-board',
+  sources: ['src/mame/nintendo/dkong.cpp'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' }, soundcpu: { name: 'soundcpu' }, gfx1: { name: 'tiles' }, gfx2: { name: 'sprites' }, proms: { name: 'proms' } },
+  ports: [{ tag: 'IN0', bits: 8 }, { tag: 'IN1', bits: 8 }, { tag: 'IN2', bits: 6 }, { tag: 'IN2', bits: 1, from: 7 }, { tag: 'SERVICE1', bits: 1 }, { tag: 'DSW0', bits: 8 }],
+  takes: (g) => (g.cls === 'dkong_state' && g.init === 'empty_init' && !g.maker.startsWith('hack') ? (g.machine === 'dkong2b' ? 'dkong' : g.machine === 'dkongjr' ? 'dkong(JR = 1)' : null) : null),
+};
+
+// The boards of Space Invaders and of Space Invaders Part II, and the games that others sold on the same boards. A set is left out whose ROMs nobody has read out in full, or, as Galaxy Wars', whose colours MAME takes from another game; so is sicv1, which is sicv in smaller ROMs with two empty sockets.
+const centipede: Board = {
+  machine: 'centipede-board',
+  sources: ['src/mame/atari/centiped.cpp'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' }, gfx1: { name: 'gfx1' }, proms: { name: 'proms', only: ['warlords'] } },
+  ports: [...['IN0', 'IN1', 'IN2', 'IN3', 'DSW1', 'DSW2'], ...['X', 'Y'].map((way, k) => [`TRACK0_${way}`, `PADDLE${k}`]), ...['X', 'Y'].map((way, k) => [`TRACK1_${way}`, `PADDLE${k + 2}`])].map((p) => (typeof p === 'string' ? { tag: p, bits: 8 } : { tag: p[0], or: [p[1]], bits: 8 })),
+  axes: 'turns',
+  takes: (g) => (g.maker !== 'Atari' ? null : g.machine === 'warlords' ? 'warlords' : g.machine === 'milliped' ? 'centipede(MILLIPEDE = 1)' : ['centiped', 'centipedj'].includes(g.machine) ? 'centipede' : null),
+};
+
+const asteroids: Board = {
+  machine: 'asteroids-board',
+  sources: ['src/mame/atari/asteroid.cpp'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' }, 'dvg:prom': { name: 'prom' } },
+  ports: ['IN0', 'IN1', 'DSW1'].map((tag) => ({ tag, bits: 8 })).concat([{ tag: 'DSW2', or: ['THRUST'], bits: 8 } as Port]),
+  axes: { name: 'turns', only: ['llander'] },
+  controls: { IPT_BUTTON1: 2, IPT_BUTTON2: 3, IPT_BUTTON3: 4, IPT_BUTTON4: 5, IPT_BUTTON5: 6 }, // the buttons that turn the ship are the pad's left and right
+  made: { clock_r: CONTROL.none, done_r: CONTROL.none },
+  takes: (g) => (g.init !== 'empty_init' ? null : ({ asteroid: 'asteroids', astdelux: 'asteroids_deluxe', llander: 'lunar_lander' } as Record<string, string>)[g.machine] ?? null),
+};
+
+const midway8080: Board = {
+  machine: 'midway-8080',
+  sources: ['src/mame/midw8080/mw8080bw.cpp', 'src/mame/midw8080/8080bw.cpp'],
+  macros: ['src/mame/midw8080/mw8080bw.h'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' }, proms: { name: 'proms' } },
+  ports: ['IN0', 'IN1', 'IN2'].map((tag) => ({ tag, bits: 8 })),
+  made: {
+    ...Object.fromEntries(['invaders_in0_control_r', 'invaders_in1_control_r', 'invaders_in2_control_r', 'sicv_in2_control_r', 'invadpt2_in1_control_r', 'invadpt2_in2_control_r'].map((by) => [by, { port: 'CONTP1', first: 0 }])),
+    invaders_sw6_sw7_r: CONTROL.none, invaders_sw5_r: CONTROL.none,
+  },
+  takes: (g) => (g.init !== 'empty_init' || g.monitor !== 'ROT270' || g.name === 'sicv1' ? null
+    : g.machine === 'invaders' && ['invaders_state', 'sisv_state'].includes(g.cls) ? 'space_invaders' : g.machine === 'invadpt2' && g.cls === '_8080bw_state' ? 'space_invaders(COLOUR = 1)' : null),
+};
+
+export const BOARDS: Board[] = [pacman, asteroids, astrocadeArcade, capcom1984, capcom8bit, cave, centipede, cps1, dkong, downtown, exidy1977, exidy440, exidy6502, galaga, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, midway8080, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, vertigo, victory, williams];

@@ -1,0 +1,130 @@
+{
+  "machine": "midway-8080",
+  "name": "Space Invaders boards",
+  "summary": "The arcade boards of Space Invaders of 1978 and Space Invaders Part II of 1979, by Taito and Midway: an 8080, a picture that is a map of the bits in memory, a chip that shifts what the program draws, and circuits for each sound. They have no program of their own: they run the ROMs that you supply.",
+  "games": [
+    "Space Invaders",
+    "Space Invaders Part II",
+    "Space Invaders Deluxe",
+    "Moon Base Zeta",
+    "Intruder"
+  ],
+  "parts": {
+    "space_invaders": {
+      "name": "Space Invaders board",
+      "about": "The board of Space Invaders, or that of Space Invaders Part II, whose picture has colours.",
+      "members": {
+        "cpu": "Processor (8080)",
+        "voice": "Sound circuits",
+        "panel": "Cabinet wiring",
+        "maincpu": "Program ROM",
+        "proms": "Colour ROMs",
+        "wiring": "Which control is which switch",
+        "ram": "Work and picture memory",
+        "screen": "Picture"
+      }
+    },
+    "invaders_sound": {
+      "name": "Space Invaders' sound circuits",
+      "about": "The saucer, the shots, the explosions, the hits, the invaders' steps and the way of all to the speaker.",
+      "members": {
+        "slow": "The saucer: the slow oscillator (SN76477)",
+        "siren": "The saucer: the tone (SN76477)",
+        "saucer_ramp": "Saucer hit: how loud",
+        "saucer_slow": "Saucer hit: the slow oscillator",
+        "saucer_wave": "Saucer hit: the tone",
+        "steps_timer": "Steps: the tone (555)",
+        "steps_first": "Steps: the first filter",
+        "steps_second": "Steps: the second filter",
+        "base_timer": "Further base: the beat (555)",
+        "hit_pulse": "Hits: how long",
+        "hit_ramp": "Hits: how loud",
+        "hit_slow": "Hits: the slow oscillator",
+        "hit_wave": "Hits: the tone",
+        "explosion_pulse": "Explosions: how long",
+        "explosion_first": "Explosions: the first filter",
+        "explosion_second": "Explosions: the second filter",
+        "shot_pulse": "Shots: how long",
+        "shot_ramp": "Shots: how high",
+        "shot_hiss": "Shots: the noise in the tone",
+        "shot_wave": "Shots: the tone",
+        "shot_edge": "Shots: the way out",
+        "amplifier": "The mixer's way out"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's mw8080bw.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midw8080/mw8080bw.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria, Tormod Tjaberg, Mirko Buffoni,Lee Taylor, Valerio Verrando, Zsolt Vasvari",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's mw8080bw.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midw8080/mw8080bw.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria, Tormod Tjaberg, Mirko Buffoni,Lee Taylor, Valerio Verrando, Zsolt Vasvari",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's mw8080bw_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midw8080/mw8080bw_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria, Tormod Tjaberg, Mirko Buffoni,Lee Taylor, Valerio Verrando, Zsolt Vasvari",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's mw8080bw_a.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midw8080/mw8080bw_a.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria, Tormod Tjaberg, Mirko Buffoni,Lee Taylor, Valerio Verrando, Zsolt Vasvari,Derrick Renaud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's 8080bw.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midw8080/8080bw.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria, Tormod Tjaberg, Mirko Buffoni, Lee Taylor, Valerio Verrando, Zsolt Vasvari, Aaron Giles, Jonathan Gevaryahu, hap, Robbbert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's 8080bw_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midw8080/8080bw_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria, Tormod Tjaberg, Mirko Buffoni,Lee Taylor, Valerio Verrando, Zsolt Vasvari,Aaron Giles,Jonathan Gevaryahu,hap,Robbbert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's 8080bw_a.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midw8080/8080bw_a.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria, Tormod Tjaberg, Mirko Buffoni,Lee Taylor, Valerio Verrando, Zsolt Vasvari,Aaron Giles,Jonathan Gevaryahu,hap,Robbbert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's mb14241.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/mb14241.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Fabio Priuli",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's sn76477.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/sn76477.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Zsolt Vasvari",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

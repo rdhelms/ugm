@@ -1,0 +1,171 @@
+// The sound circuits of Atari's boards of Asteroids, Asteroids Deluxe and Lunar Lander: noise through filters for the engine and the explosions, and on Asteroids a slow beat, the saucers' warble, two kinds of shots and a tone.
+// Asteroids Deluxe has the noise alone beside its POKEY.
+//
+// Derived from MAME's asteroid_a.cpp, asteroid.cpp and its discrete sound system (src/devices/sound/disc_*.hxx) (BSD-3-Clause, revision mame0270; see about.json derivedFrom).
+//
+// Once a sample, in the ticks in which `step` is 1, 48,000 a second, everything is computed. Loudness is counted as in MAME's source, where the loudest explosion is 1000: 65536 for 1.
+
+const ASTEROIDS_NO_LIMIT: u32 = 0x7FFFFFFF;
+
+// v * f / 2^31, for v of no more than 2^31.
+fn asteroids_share(v: u32, f: u32) -> u32 {
+  return ((zext(v, 64) * zext(f, 64)) >> 31)[31:0];
+}
+
+// How far a triangle wave has come at the phase p, of which 2^32 stands for a period: from 0 to 2^31 and back.
+fn asteroids_triangle(p: u32) -> u32 {
+  return zext(p[31] == 1 ? ~p[30:0] : p[30:0], 32);
+}
+
+// A shot: while `on` is 1, a square wave whose pitch falls from FROM to TO, by FALL in a sample, in hertz, 2^20 for 1, and whose loudness falls from LOUD + 7 toward 7, DECAY / 2^32 of the way in a sample. It is high for
+// 67% of a period and 45 parts of a second's as many as it has periods.
+component asteroids_shot(FROM: u32 = 859832320, TO: u32 = 115343360, FALL: u32 = 55393, LOUD: u32 = 3014656, DECAY: u32 = 1104531) {
+  in step: u1;
+  in on: u1;
+  out result: u32;
+  reg was: u1;
+  reg pitch: u32;
+  reg loud: u32;
+  reg phase: u32;
+  reg value: u32;
+  comb {
+    result = value;
+  }
+  tick {
+    if step == 1 {
+      was = on;
+      if on == 0 {
+        value = 0;
+      } else {
+        pitch = was == 0 || pitch == 0 ? FROM : pitch - FALL < TO ? TO : pitch - FALL;
+        loud = pitch == FROM ? LOUD : loud - circuit_part(loud, DECAY);
+        let half: u32 = (loud + 458752) >> 1;
+        let low: u64 = 64'd202661983231672320 / zext(pitch, 64);    // 45 * 2^52
+        value = low >= 64'd1417339208 || phase > 32'd1417339208 - low[31:0] ? half : 0 - half;    // 33% of 2^32
+      }
+      phase = phase + ((zext(pitch, 64) * 22906492) >> 28)[31:0];   // pitch / 2^20 / 48000 * 2^32
+      if on == 0 {
+        pitch = 0;
+      }
+    }
+  }
+}
+
+// GAME: as in asteroids_board.
+component asteroids_sound(GAME: u2 = 0) {
+  in step: u1;
+  in quiet: u1;       // the noise begins anew
+  in explode: u8;     // Asteroids: bits 5..2 how loud, bits 7..6 how low; Lunar Lander: bit 3 whether
+  in thrust: u3;      // how loud
+  in beat: u5;        // bit 4 whether, bits 3..0 how fast
+  in switches: u6;    // bit 0 the saucer, 1 its shots, 2 that it is the large one, 3 the engine, 4 the ship's shots, 5 the tone
+  in tones: u2;       // Lunar Lander: bit 0 that of 3 kHz, bit 1 that of 6 kHz
+  out result: u32;
+
+  const BAND_A1: u32 = 3758546668;    // 89.5 Hz, 11.8 Hz wide
+  const BAND_A2: u32 = 268021987;
+  const BAND_B: u32 = 206735;
+
+  inst hiss: circuit_low_pass(PART = GAME == 2 ? 32'd39637276 : 32'd40480069);
+  inst engine: circuit_band_pass_2(A1 = BAND_A1, A2 = BAND_A2, B = BAND_B, LOWEST = ASTEROIDS_NO_LIMIT, HIGHEST = ASTEROIDS_NO_LIMIT);
+  inst rumble: circuit_low_pass(PART = GAME == 2 ? 32'd303575016 : 32'd89018135);
+  inst blast: circuit_low_pass(PART = 29313867);
+  inst thump: circuit_low_pass(PART = 262765300);
+  inst warble: circuit_low_pass(PART = 3760181713);
+  inst ship: asteroids_shot;
+  inst saucer: asteroids_shot(FROM = 870318080, TO = 660602880, FALL = 15604, LOUD = 2785280, DECAY = 298251);
+  inst ship_out: circuit_low_pass(PART = 3760181713);
+  inst saucer_out: circuit_low_pass(PART = 2779419016);
+
+  reg clock: u4;           // of the tones; the noise changes each fourth sample
+  reg shift: u17 = 17'h10000;
+  reg held: u1;            // the noise that the explosion holds
+  reg since: u4;           // the changes of the noise since it did
+  reg capacitor: u32;      // of the beat's 555, 2^24 for 1 V
+  reg charging: u1 = 1;
+  reg square: u32;
+  reg slow: u32;           // the phases of the saucer's two oscillators
+  reg fast: u32;
+  reg sum: u32;
+
+  wire noise: u32;
+
+  // What the beat's current adds to its capacitor in a sample, and to where that goes while the 555 also takes from it, for each speed.
+  const RISES: u17[16] = [120359, 115757, 110233, 105631, 98815, 94212, 88689, 84086, 74332, 69729, 64206, 59604, 52788, 48185, 42662, 38059];
+  const RESTS: u25[16] = [22877884, 22003002, 20953143, 20078261, 18782691, 17907808, 16857950, 15983068, 14129062, 13254180, 12204321, 11329439, 10033868, 9158986, 8109127, 7234245];
+
+  fn sign(high: u1, half: u32) -> u32 {
+    return high == 1 ? half : 0 - half;
+  }
+
+  comb {
+    noise = sign(GAME == 2 ? shift[14] : shift[16], 32'd32768);
+    hiss.step = step;
+    hiss.level = noise;
+    engine.step = step;
+    // Asteroids 600 * 7.6, Deluxe 1000 * 7.6, Lunar Lander a seventh of that of Asteroids for each step of the thrust
+    let from: u32 = GAME == 2 ? hiss.result * 652 * zext(thrust, 32) : switches[3] == 0 ? 32'd0 : hiss.result * (GAME == 1 ? 32'd7600 : 32'd4560);
+    engine.level = from;
+    rumble.step = step;
+    rumble.level = GAME == 2 && explode[3] == 1 ? engine.result + from + circuit_part(from, 2863311531) : engine.result;    // and 5/3 of the noise
+    blast.step = step;
+    blast.level = sign(held, zext(explode[5:2], 32) * 2184533);
+    thump.step = step;
+    thump.level = square;
+    warble.step = step;
+    warble.level = switches[0] == 1 ? asteroids_share(4987290, asteroids_triangle(fast)) - 2493645 : 32'd0;
+    ship.step = step;
+    ship.on = switches[4];
+    saucer.step = step;
+    saucer.on = switches[1];
+    ship_out.step = step;
+    ship_out.level = ship.result;
+    saucer_out.step = step;
+    saucer_out.level = saucer.result;
+    result = sum;
+  }
+
+  tick {
+    if step == 1 {
+      let tone: u32 = GAME == 2
+        ? (tones[0] == 1 ? sign(~clock[3], 32'd301466) : 32'd0) + (tones[1] == 1 ? sign(~clock[2], 32'd301466) : 32'd0)
+        : GAME == 0 && switches[5] == 1 ? sign(~clock[3], 32'd3276800) : 32'd0;
+      sum = rumble.result + tone + (GAME == 2 ? 32'd0 : blast.result) + (GAME == 0 ? thump.result * 30 + warble.result + ship_out.result + saucer_out.result : 32'd0);
+
+      if clock[1:0] == 3 {
+        let every: u4 = explode[7:6] == 0 ? 4'd12 : explode[7:6] == 1 ? 4'd6 : explode[7:6] == 2 ? 4'd3 : 4'd5;
+        if since + 1 >= every {
+          held = shift[16];
+          since = 0;
+        } else {
+          since = since + 1;
+        }
+        shift = cat(~(shift[5] ^ shift[13]), shift[14:0], shift[16]);
+      }
+      clock = clock + 1;
+
+      if beat[4] == 0 {
+        capacitor = 0;
+        charging = 1;
+        square = 0;
+      } else {
+        square = sign(charging, 32'd124518);     // 1.9 V
+        if charging == 1 {
+          capacitor = capacitor + zext(RISES[beat[3:0]], 32);
+          charging = capacitor < 55924053;       // 5 V * 2 / 3
+        } else {
+          capacitor = circuit_toward(capacitor, zext(RESTS[beat[3:0]], 32), 22536244);
+          charging = capacitor <= 27962027;
+        }
+      }
+
+      // 5.75 Hz for the large saucer, else 8.25 Hz; and 750 Hz, for the large one 500 Hz, and up to 920 Hz more. 2^32 / 48000 for 1 Hz.
+      let low: u32 = switches[2] == 1 ? 32'd44739243 : 32'd67108864;
+      fast = fast + low + asteroids_share(82320207, asteroids_triangle(slow));
+      slow = slow + (switches[2] == 1 ? 32'd514501 : 32'd738197);
+    }
+    if quiet == 1 {
+      shift = 17'h10000;
+    }
+  }
+}

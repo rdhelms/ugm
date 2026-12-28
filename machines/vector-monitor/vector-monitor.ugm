@@ -1,23 +1,22 @@
-// The picture of the lines that machines/vertigo's vector processor draws. The lines that come between two rises of `starts` are one picture, which is shown
-// whole at the second. They are put on the screen by adding their light to it, spread over the four pixels nearest to a line's middle, of which
-// one at the middle gets all of it and one two pixels away none, and taken from it by making the same pixels black.
+// A monitor whose beam draws lines, as arcade boards with a vector processor have it, and its picture. `moves` puts the beam at `across`, `up` without light, and `lit` draws a line from where it is to there; both in one tick
+// draw a dot there. The lines that come between two ticks with `starts` are one picture, which is shown whole at the second. They are put on the picture by adding their light to it, spread over the four pixels nearest to a
+// line's middle, of which one at the middle gets all of it and one two pixels away none, and taken from it by making the same pixels black. A line without length is a dot, three pixels wide.
 //
-// Derived from MAME's vertigo_v.cpp (BSD-3-Clause, revision mame0270) for where the lines are and what their colours are; how thick a real monitor
-// draws a line, and how bright, is not measured here.
-component vertigo_screen {
+// Two steps of the beam make a pixel. LEFT is the pixel across, and BASE the pixel from the top down, at which the beam's place 0 is. `colour` has 4 bits for red, green and blue, and `bright` is how much of it is lit.
+//
+// Derived from MAME's vertigo_v.cpp and vector.cpp (BSD-3-Clause, revision mame0270; see about.json derivedFrom) for what the points mean; how thick a real monitor draws a line, and how bright, is not measured here.
+component vector_monitor(WIDTH: u32 = 1020, HEIGHT: u32 = 800, LEFT: u12 = 0, BASE: u12 = 895) {
   in starts: u1;
-  in point: u1;
+  in moves: u1;
   in lit: u1;
   in across: u11;
   in up: u11;
   in colour: u12;
   in bright: u8;
 
-  const WIDTH: u12 = 1020;   // two steps of the beam make a pixel
-  const HEIGHT: u12 = 800;
   const MOST: u13 = 4096;
 
-  mem picture: u24[816000];
+  mem picture: u24[WIDTH * HEIGHT];
   mem lines: u64[8192];      // of the picture that is shown and of the one that comes: bright, colour, up and across of both ends
   mem count: u13[2];
   reg coming: u1;
@@ -26,8 +25,8 @@ component vertigo_screen {
 
   // Adds `by` 256ths of the light `c` to a pixel, or makes it black.
   proc shine(x: u12, y: u12, c: u24, by: u9, away: u1) {
-    if x < WIDTH && y < HEIGHT && by != 0 {
-      let p: u20 = zext(y, 20) * 1020 + zext(x, 20);
+    if x < WIDTH[11:0] && y < HEIGHT[11:0] && by != 0 {
+      let p: u20 = zext(y, 20) * WIDTH[19:0] + zext(x, 20);
       if away == 1 {
         picture[p] = 0;
       } else {
@@ -80,15 +79,19 @@ component vertigo_screen {
       let next: u9 = zext(at[15:9], 9);
       let near: u12 = at[27:16];
       if wide == 1 {
-        shine(along, 896 - near, c, 128 - next, away);
-        shine(along, 895 - near, c, 256 - next, away);
-        shine(along, 894 - near, c, 128 + next, away);
-        shine(along, 893 - near, c, next, away);
+        shine(LEFT + along, BASE + 1 - near, c, 128 - next, away);
+        shine(LEFT + along, BASE - near, c, 256 - next, away);
+        shine(LEFT + along, BASE - 1 - near, c, 128 + next, away);
+        shine(LEFT + along, BASE - 2 - near, c, next, away);
       } else {
-        shine(near - 1, 895 - along, c, 128 - next, away);
-        shine(near, 895 - along, c, 256 - next, away);
-        shine(near + 1, 895 - along, c, 128 + next, away);
-        shine(near + 2, 895 - along, c, next, away);
+        shine(LEFT + near - 1, BASE - along, c, 128 - next, away);
+        shine(LEFT + near, BASE - along, c, 256 - next, away);
+        shine(LEFT + near + 1, BASE - along, c, 128 + next, away);
+        shine(LEFT + near + 2, BASE - along, c, next, away);
+      }
+      if long == 0 {
+        shine(LEFT + along - 1, BASE - near, c, 128, away);
+        shine(LEFT + along + 1, BASE - near, c, 128, away);
       }
       at = b1 < b0 ? at - slope : at + slope;
     }
@@ -105,14 +108,17 @@ component vertigo_screen {
   }
 
   tick {
-    if point == 1 {
-      if lit == 0 {
-        from_across = across;
-        from_up = up;
-      } else if count[coming] < MOST {
+    if moves == 1 {
+      from_across = across;
+      from_up = up;
+    }
+    if lit == 1 {
+      if count[coming] < MOST {
         lines[cat(coming, count[coming][11:0])] = cat(bright, colour, up, across, from_up, from_across);
         count[coming] = count[coming] + 1;
       }
+      from_across = across;
+      from_up = up;
     }
     if starts == 1 {
       draw_all(~coming, 1);

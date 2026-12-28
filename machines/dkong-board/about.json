@@ -1,0 +1,110 @@
+{
+  "machine": "dkong-board",
+  "name": "Donkey Kong boards",
+  "summary": "The arcade boards of Nintendo's Donkey Kong of 1981 and Donkey Kong Junior of 1982: a Z80, a layer of tiles, 128 sprites, a second processor for the music, and circuits of transistors, timers and capacitors for the hero's steps and jumps. They have no program of their own: they run the ROMs that you supply.",
+  "games": [
+    "Donkey Kong",
+    "Donkey Kong Jr."
+  ],
+  "parts": {
+    "dkong": {
+      "name": "Donkey Kong board",
+      "about": "The board of Donkey Kong, or that of Donkey Kong Junior.",
+      "members": {
+        "cpu": "Processor (Z80)",
+        "copier": "Sprite copier (8257)",
+        "sound_cpu": "Sound processor (8035)",
+        "voice": "Donkey Kong's sound circuits",
+        "voice_jr": "Donkey Kong Junior's sound circuits",
+        "panel": "Cabinet wiring",
+        "maincpu": "Program ROM",
+        "soundcpu": "Sound program and tune ROM",
+        "tiles": "Tile ROM",
+        "sprites": "Sprite ROM",
+        "proms": "Colour ROMs",
+        "wiring": "Which control is which switch",
+        "ram": "Work memory",
+        "sprite_ram": "Sprite memory",
+        "tile_ram": "Tile memory",
+        "colours": "Colours",
+        "screen": "Picture",
+        "line_colour": "The line that is drawn: its colours"
+      }
+    },
+    "dkong_sound": {
+      "name": "Donkey Kong's sound circuits",
+      "about": "The steps, the jumps, the stomps and the way of the music to the speaker.",
+      "members": {
+        "walk_swing": "Steps: the slow oscillator",
+        "walk_timer": "Steps: the tone (555)",
+        "walk_pulse": "Steps: how loud",
+        "walk_edge": "Steps: the way out",
+        "jump_swing": "Jumps: the slow oscillator",
+        "jump_timer": "Jumps: the tone (555)",
+        "jump_pulse": "Jumps: how loud",
+        "jump_out": "Jumps: the way out",
+        "stomp_pulse": "Stomps: how loud",
+        "stomp_out": "Stomps: the way out",
+        "smooth": "The music's filter",
+        "mixed": "The mixer",
+        "centred": "The mixer's way out",
+        "amplifier": "The amplifier",
+        "coupled": "The amplifier's way out",
+        "speaker": "The speaker"
+      }
+    },
+    "dkongjr_sound": {
+      "name": "Donkey Kong Junior's sound circuits",
+      "about": "The steps, the jumps, the climbing, the falls and the way of the music to the speaker.",
+      "members": {
+        "walk_first": "Steps: the first oscillator (74LS624)",
+        "walk_second": "Steps: the second oscillator (74LS624)",
+        "jump_wave": "Jumps: the oscillator (74LS624)",
+        "jump_pulse": "Jumps: how loud",
+        "jump_edge": "Jumps: the way out",
+        "climb_pulse": "Climbing: how loud",
+        "climb_edge": "Climbing: the way out",
+        "climb_out": "Climbing: the filter",
+        "fall_wave": "Falls: the oscillator (74LS624)",
+        "smooth": "The music's filter",
+        "mixed": "The mixer",
+        "centred": "The mixer's way out",
+        "speaker": "The speaker"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's dkong.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/nintendo/dkong.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Couriersud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's dkong.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/nintendo/dkong.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Couriersud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's dkong_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/nintendo/dkong_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Couriersud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's dkong_a.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/nintendo/dkong_a.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Couriersud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

@@ -1,0 +1,73 @@
+{
+  "machine": "namco-06xx",
+  "name": "Namco's helper chips",
+  "summary": "Chips of Namco's arcade boards of about 1980, each a small processor with a program of its own, that read the controls and the switches and make the noise of explosions, and the chip through which the main processor talks to them.",
+  "partOf": [
+    "Namco Galaga board"
+  ],
+  "parts": {
+    "namco_06xx": {
+      "name": "06XX",
+      "about": "The way from a Z80 to up to four helper chips, with an interrupt for each byte.",
+      "members": {}
+    },
+    "namco_51xx": {
+      "name": "51XX",
+      "about": "Reads the controls and counts the coins.",
+      "members": {
+        "cpu": "Processor (MB8840 family)",
+        "rom": "Its program"
+      }
+    },
+    "namco_53xx": {
+      "name": "53XX",
+      "about": "Reads switches.",
+      "members": {
+        "cpu": "Processor (MB8840 family)",
+        "rom": "Its program"
+      }
+    },
+    "namco_54xx": {
+      "name": "54XX",
+      "about": "Makes three waves of noise for explosions.",
+      "members": {
+        "cpu": "Processor (MB8840 family)",
+        "rom": "Its program"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's namco06.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/namco06.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Mike Harris, Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's namco51.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/namco51.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Mike Harris, Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's namco53.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/namco53.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's namco54.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/namco54.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

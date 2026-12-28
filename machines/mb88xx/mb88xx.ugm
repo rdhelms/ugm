@@ -1,0 +1,280 @@
+// Fujitsu's MB8840 family of 1977, processors of 4 bits with their program, RAM, timer and ports in one chip: the MB8841 and MB8842 with 2,048 bytes of program and 128 half bytes of RAM, and with RAM = 64 the MB8843 and
+// MB8844, with 1,024 and 64. Namco made the helper chips of its arcade boards of 1979 to 1983 of them.
+//
+// Derived from MAME's mb88xx.cpp and mb88xx.h (BSD-3-Clause, revision mame0270); see about.json derivedFrom. MAME says that how fast the timer and the serial port count is a guess.
+//
+// - Time: a tick in which `clock_enable` is 1 is a machine cycle, 6 periods of the crystal. An instruction takes one, with a second byte two, and the start of an interrupt three.
+// - `program` is the byte of the program at `pc_out`, in the same tick.
+// - Each instruction leaves the flag ST, on which the next one's jump or call depends: such a one is done only with ST = 1.
+// - The ports: K is read; R0 to R3 are read and written; O, 5 bits (the carry and A), and P, 4 bits, are written. `writes` tells in which tick which port gets `data`. The table that a chip can have between A and the pins
+//   of O is the board's to describe.
+// - What EN and DIS turn on and off: bit 0 the serial port's interrupt, 1 the timer's, 2 that of the line `irq`, 5 the serial port with the chip's own clock (bit 4, with one from outside, is not described), 6 the timer
+//   counts falls of `tc`, 7 it counts each 32 cycles.
+// - The interrupts: of `irq` when it rises, at 02; of the timer when it passes over, at 04; of the serial port after 4 bits, at 06. A request is kept while it is on and another is served, and all are forgotten when one
+//   begins. RTI ends it, and gives back the flags.
+component mb88xx(RAM: u32 = 128) {
+  in clock_enable: u1;
+  in res: u1;          // the lines, each 1 at its active level
+  in irq: u1;
+  in tc: u1;
+  in si: u1;
+  in program: u8;
+  in k: u4;
+  in r: u16;           // R0 in bits 3..0, to R3 in bits 15..12
+  out pc_out: u11;
+  out writes: u3;      // 0 nothing, 1 O, 2 P, 4 to 7 R0 to R3
+  out data: u5;
+
+  mem ram: u4[RAM];
+  mem stack: u14[4];   // C, Z, ST and the program counter
+  reg pc: u11;
+  reg level: u2;
+  reg a: u4;
+  reg x: u4;
+  reg y: u4;
+  reg st: u1 = 1;
+  reg z: u1;
+  reg c: u1;
+  reg passed: u1;      // VF: the timer passed over
+  reg full: u1;        // SF: the serial port has 4 bits
+  reg line: u1;        // IF: irq, a tick ago
+  reg tc_last: u1;
+  reg on: u8;          // what EN turned on
+  reg high: u4;        // the timer
+  reg low: u4;
+  reg part: u5;
+  reg serial: u4;
+  reg bits: u3;        // how many came in, 4 for more
+  reg asked: u3;       // the interrupts that wait
+  reg serving: u1;
+
+  reg second: u1;      // of an instruction's two cycles
+  reg ir: u8;
+  reg rest: u2;        // of an interrupt's start
+
+  wire op: u8;
+  wire last: u1;       // the instruction is done in this tick
+  wire at: u32;
+  wire held: u4;       // the RAM's half byte there
+  wire port: u2;
+  wire port_in: u4;
+
+  fn bit(n: u2) -> u4 {
+    return 4'd1 << n;
+  }
+
+  comb {
+    op = second == 1 ? ir : program;
+    last = rest == 0 && (second == 1 || !(op >= 0x3D && op <= 0x3F || op[7:4] == 6));
+    at = (op[7:2] == 0x14 ? zext(op[1:0], 32) : op[7:2] == 0x15 ? zext(op[1:0], 32) + 4 : zext(cat(x, y), 32)) & (RAM - 1);
+    held = ram[at];
+    port = op[7:3] == 8 ? 2'd0 : op[7:2] == 0x12 ? 2'd2 : op == 0x03 || op == 0x13 ? y[1:0] : y[3:2];
+    port_in = (r >> cat(port, 2'd0))[3:0];
+    pc_out = pc;
+
+    let does: u1 = clock_enable == 1 && res == 0 && last == 1;
+    writes = does == 0 ? 3'd0 : op == 0x01 ? 3'd1 : op == 0x02 ? 3'd2 : op == 0x03 || op == 0x20 || op == 0x22 || op[7:3] == 8 ? cat(1'b1, port) : 3'd0;
+    data = op == 0x01 ? cat(c, a)
+      : op == 0x20 ? cat(1'b0, port_in | bit(y[1:0])) : op == 0x22 ? cat(1'b0, port_in & ~bit(y[1:0]))
+      : op[7:2] == 0x10 ? cat(1'b0, port_in | bit(op[1:0])) : op[7:2] == 0x11 ? cat(1'b0, port_in & ~bit(op[1:0])) : cat(1'b0, a);
+  }
+
+  proc count() {
+    low = low + 1;
+    if low == 0 {
+      high = high + 1;
+      if high == 0 {
+        passed = 1;
+        asked = asked | 2;
+      }
+    }
+  }
+
+  // A sum's bits 3..0 to A, and its bit 4 to the carry, which ST is the opposite of.
+  proc sum(v: u5) {
+    a = v[3:0];
+    c = v[4];
+    st = !v[4];
+  }
+
+  // The difference of a comparison.
+  proc compare(v: u5) {
+    c = v[4];
+    z = v[3:0] == 0;
+    st = v[3:0] != 0;
+  }
+
+  tick {
+    if res == 1 {
+      pc = 0;
+      level = 0;
+      a = 0; x = 0; y = 0;
+      st = 1; z = 0; c = 0;
+      passed = 0; full = 0; line = 0;
+      on = 0;
+      high = 0; low = 0; part = 0;
+      serial = 0; bits = 0;
+      asked = 0; serving = 0;
+      second = 0; rest = 0;
+      tc_last = tc;
+      return;
+    }
+    if irq == 1 && line == 0 && on[2] == 1 {
+      asked = asked | 4;
+    }
+    line = irq;
+    if tc == 0 && tc_last == 1 && on[6] == 1 {
+      count();
+    }
+    tc_last = tc;
+    if clock_enable == 0 {
+      return;
+    }
+    if on[5:4] == 2 {
+      if bits != 4 {
+        bits = bits + 1;
+      }
+      if full == 0 {
+        serial = cat(si, serial[3:1]);
+        if bits == 4 {
+          full = 1;
+          asked = asked | 1;
+        }
+      }
+    }
+    if rest != 0 {
+      rest = rest - 1;
+      return;
+    }
+    pc = pc + 1;
+    if last == 0 {
+      ir = program;
+      second = 1;
+      return;
+    }
+
+    let m: u4 = held;
+    var next: u1 = 1;      // ST
+    if op[7:6] == 3 {
+      if st == 1 {
+        pc[5:0] = op[5:0];
+      }
+      st = 1;
+    } else {
+      match op {
+        0x04 => { y = a; }
+        0x05 => { high = a; }
+        0x06 => { low = a; }
+        0x07 => { serial = a; }
+        0x08 => { next = y != 15; y = y + 1; z = y == 0; }
+        0x09 => { next = m != 15; ram[at] = m + 1; z = m == 15; }
+        0x0A => { ram[at] = a; next = y != 15; y = y + 1; z = y == 0; }
+        0x0B => { ram[at] = a; a = m; z = a == 0; }
+        0x0C => { sum(cat(a, c)); z = a == 0; next = st; }
+        0x0D => { a = m; z = a == 0; }
+        0x0E => { sum(zext(m, 5) + zext(a, 5) + zext(c, 5)); z = a == 0; next = st; }
+        0x0F => { a = a & m; z = a == 0; next = a != 0; }
+        0x10 => { sum(zext(a, 5) + (c == 1 || a > 9 ? 5'd6 : 5'd0)); next = st; }
+        0x11 => { sum(zext(a, 5) + (c == 1 || a > 9 ? 5'd10 : 5'd0)); next = st; }
+        0x12 => { a = k; z = a == 0; }
+        0x13 => { a = port_in; z = a == 0; }
+        0x14 => { a = y; z = a == 0; }
+        0x15 => { a = high; z = a == 0; }
+        0x16 => { a = low; z = a == 0; }
+        0x17 => { a = serial; z = a == 0; }
+        0x18 => { next = y != 0; y = y - 1; }
+        0x19 => { next = m != 0; ram[at] = m - 1; z = m == 1; }
+        0x1A => { ram[at] = a; next = y != 0; y = y - 1; z = y == 0; }
+        0x1B => { let was: u4 = x; x = a; a = was; z = a == 0; }
+        0x1C => { let out_bit: u1 = a[0]; a = cat(c, a[3:1]); c = out_bit; z = a == 0; next = !out_bit; }
+        0x1D => { ram[at] = a; }
+        0x1E => { sum(zext(m, 5) - zext(a, 5) - zext(c, 5)); z = a == 0; next = st; }
+        0x1F => { a = a | m; z = a == 0; next = a != 0; }
+        0x21 => { c = 1; }
+        0x23 => { c = 0; }
+        0x24 => { next = !(port_in >> y[1:0])[0]; }
+        0x25 => { next = !line; }
+        0x26 => { next = !passed; passed = 0; }
+        0x27 => { next = !full; if full == 1 { bits = 0; } full = 0; }
+        0x28 => { next = !c; }
+        0x29 => { next = !z; }
+        0x2A => { ram[at] = serial; z = serial == 0; }
+        0x2B => { serial = m; z = m == 0; }
+        0x2C => { level = level - 1; pc = stack[level][10:0]; }
+        0x2D => { a = 0 - a; next = a != 0; }
+        0x2E => { compare(zext(m, 5) - zext(a, 5)); next = st; }
+        0x2F => { a = a ^ m; z = a == 0; next = a != 0; }
+        0x30 | 0x31 | 0x32 | 0x33 => { ram[at] = m | bit(op[1:0]); }
+        0x34 | 0x35 | 0x36 | 0x37 => { ram[at] = m & ~bit(op[1:0]); }
+        0x38 | 0x39 | 0x3A | 0x3B => { next = (m & bit(op[1:0])) == 0; }
+        0x3C => {
+          serving = 0;
+          level = level - 1;
+          let back: u14 = stack[level];
+          pc = back[10:0];
+          next = back[11];
+          z = back[12];
+          c = back[13];
+        }
+        0x3D => { pc = cat(program[4:0], a, 2'd0); }
+        0x3E => { on = on | program; }
+        0x3F => { on = on & ~program; }
+        0x48 | 0x49 | 0x4A | 0x4B => { next = (port_in & bit(op[1:0])) == 0; }
+        0x4C | 0x4D | 0x4E | 0x4F => { next = (a & bit(op[1:0])) == 0; }
+        0x50 | 0x51 | 0x52 | 0x53 => { ram[at] = a; a = m; z = a == 0; }
+        0x54 | 0x55 | 0x56 | 0x57 => { ram[at] = y; y = m; z = y == 0; }
+        _ => {
+          if op[7:3] == 0x0B {
+            x = zext(op[2:0], 4);
+            z = x == 0;
+          } else if op[7:4] == 6 {
+            if st == 1 {
+              if op[3] == 0 {
+                stack[level] = zext(pc, 14);
+                level = level + 1;
+              }
+              pc = cat(op[2:0], program);
+            }
+          } else if op[7:4] == 7 {
+            sum(zext(op[3:0], 5) + zext(a, 5));
+            z = a == 0;
+            next = st;
+          } else if op[7:4] == 8 {
+            y = op[3:0];
+            z = y == 0;
+          } else if op[7:4] == 9 {
+            a = op[3:0];
+            z = a == 0;
+          } else if op[7:4] == 10 {
+            compare(zext(op[3:0], 5) - zext(y, 5));
+            next = st;
+          } else if op[7:4] == 11 {
+            compare(zext(op[3:0], 5) - zext(a, 5));
+            next = st;
+          }
+        }
+      }
+      st = next;
+    }
+    let cycles: u6 = second == 1 ? 6'd2 : 6'd1;
+    second = 0;
+
+    if on[7] == 1 {
+      let to: u6 = zext(part, 6) + cycles;
+      part = to[4:0];
+      if to[5] == 1 {
+        count();
+      }
+    }
+    let now: u3 = asked & on[2:0];
+    if serving == 0 && now != 0 {
+      serving = 1;
+      stack[level] = cat(c, z, st, pc);
+      level = level + 1;
+      pc = now[2] == 1 ? 11'd2 : now[1] == 1 ? 11'd4 : 11'd6;
+      st = 1;
+      asked = 0;
+      rest = 3;
+    }
+  }
+}

@@ -1,0 +1,44 @@
+// General Instrument's ER2055, a memory of 64 bytes that keeps what it holds without power, and forgets it only when it is told to: an EAROM. Atari's boards of about 1980 keep their best scores in it.
+//
+// Derived from MAME's er2055.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - While both of its selects are 1, C1 and C2 say what it does: C1 = 1 reads; C1 = 0 and C2 = 1 erases, which sets the byte's bits to 1; C1 = 0 and C2 = 0 writes, which can only set bits to 0.
+// - It erases and writes at once when C1, C2 or the selects change to this, and again each time that the clock falls; it reads only when the clock falls.
+// - The time that it takes to erase and to write, some milliseconds, is not described.
+// - NEW: what each byte of a new one holds: FF, as it is after being erased, or what a board's maker put there.
+component er2055(NEW: u8 = 255) {
+  in selected: u1;     // both selects are 1
+  in c1: u1;
+  in c2: u1;
+  in clk: u1;
+  in address: u6;
+  in din: u8;
+  out read: u1;        // 1: `dout` is a byte that it reads in this tick
+  out dout: u8;
+
+  mem kept: u8[64] = FIRST;
+  reg was: u4 = 4;     // selected, c1, c2 and clk as they were
+
+  const FIRST: u8[64] = [
+    NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW,
+    NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW,
+    NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW,
+    NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW,
+  ];
+
+  wire falls: u1;
+
+  comb {
+    falls = selected == 1 && was[0] == 1 && clk == 0;
+    read = falls == 1 && c1 == 1;
+    dout = kept[address];
+  }
+
+  tick {
+    let changed: u1 = selected == 1 && cat(selected, c1, c2) != was[3:1];
+    if c1 == 0 && (changed == 1 || falls == 1) {
+      kept[address] = c2 == 1 ? 8'hFF : kept[address] & din;
+    }
+    was = cat(selected, c1, c2, clk);
+  }
+}

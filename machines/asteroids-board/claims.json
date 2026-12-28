@@ -1,0 +1,190 @@
+{
+  "machine": "asteroids-board",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-asteroids",
+      "subject": "asteroids_board",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 3 runs of checks/asteroids-mame.ts, one on each of the boards of Asteroids, Asteroids Deluxe and Lunar Lander, UGM's own programs run from power-on as the files of the games' sets, leave after 40 frames exactly the memory that they leave in MAME's own drivers for these boards: all of the 6502's memory but Asteroids' pages 2 and 3, and all of the memory that the generator reads. In it the programs keep what the controls and the lever, held at random, the switches, the count of cycles and, on Asteroids Deluxe, the ER2055 and the POKEY give at each interrupt, and how long the generator takes for each of about 250 pictures of random lines. The pictures are not compared: MAME draws lines smoothed, in a way of its own. checks/dvg-mame.ts compares the lines. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's drivers for these boards (src/mame/atari/asteroid.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/asteroid.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's asteroid.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/asteroid.cpp"
+        }
+      },
+      "check": "asteroids-mame",
+      "expect": {
+        "unit": "run",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "sounds-like-mame-asteroids",
+      "subject": "asteroids_board",
+      "statement": "On the WebAssembly tier (src/wasm.ts), each of the 20 sounds of checks/asteroids-sound-mame.ts (on Asteroids 13: explosions, the engine, the beat, the saucers, the shots, the tone for a new ship and several at once; on Asteroids Deluxe an explosion, the engine and tones of the POKEY; on Lunar Lander the engine, the explosion and the tones) has, from 0.1 s to 2 s after power-on, a loudness and a brightness within 10% of those of the same sound in MAME's own drivers for these boards. checks/heard-mame.ts defines both measures. Asteroids Deluxe's explosion and engine are compared with one channel of the POKEY held at a volume of 4, since MAME cuts off the peaks of what sounds beside a silent POKEY. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's drivers for these boards (src/mame/atari/asteroid.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/asteroid.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the measures of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's asteroid.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/asteroid.cpp"
+        }
+      },
+      "check": "asteroids-sound-mame",
+      "expect": {
+        "unit": "sound",
+        "total": 20,
+        "passing": 20
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "asteroids_board",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), asteroids_board runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that asteroids_board uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs asteroids_board). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "asteroids-board-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-asteroids",
+      "subject": "asteroids",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), asteroids runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that asteroids uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs asteroids).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "asteroids-board-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-asteroids-deluxe",
+      "subject": "asteroids_deluxe",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), asteroids_deluxe runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that asteroids_deluxe uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs asteroids_deluxe).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "asteroids-board-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-lunar-lander",
+      "subject": "lunar_lander",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), lunar_lander runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that lunar_lander uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs lunar_lander).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "asteroids-board-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-asteroids-sound",
+      "subject": "asteroids_sound",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), asteroids_sound runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that asteroids_sound uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs asteroids_sound).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "asteroids-board-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-asteroids-shot",
+      "subject": "asteroids_shot",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), asteroids_shot runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that asteroids_shot uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs asteroids_shot).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "asteroids-board-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

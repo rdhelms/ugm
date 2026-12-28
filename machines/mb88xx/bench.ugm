@@ -1,0 +1,45 @@
+// The processor with its program, for checks of it alone. The lines and ports are the root's inputs. mb8841_bench has the RAM of the MB8841 and MB8842, mb8843_bench that of the MB8843 and MB8844.
+
+component mb8841_bench {
+  in res: u1;
+  in irq: u1;
+  in tc: u1;
+  in si: u1;
+  in k: u4;
+  in r: u16;
+  inst cpu: mb88xx(RAM = 128);
+  mem rom: u8[2048];
+
+  comb {
+    cpu.clock_enable = 1;
+    cpu.res = res;
+    cpu.irq = irq;
+    cpu.tc = tc;
+    cpu.si = si;
+    cpu.k = k;
+    cpu.r = r;
+    cpu.program = rom[cpu.pc_out];
+  }
+}
+
+component mb8843_bench {
+  in res: u1;
+  in irq: u1;
+  in tc: u1;
+  in si: u1;
+  in k: u4;
+  in r: u16;
+  inst cpu: mb88xx(RAM = 64);
+  mem rom: u8[1024];
+
+  comb {
+    cpu.clock_enable = 1;
+    cpu.res = res;
+    cpu.irq = irq;
+    cpu.tc = tc;
+    cpu.si = si;
+    cpu.k = k;
+    cpu.r = r;
+    cpu.program = rom[cpu.pc_out[9:0]];
+  }
+}
