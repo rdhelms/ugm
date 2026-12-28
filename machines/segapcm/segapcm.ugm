@@ -11,7 +11,7 @@
 //   86 bit 0: silent; bit 1: at its end it falls silent instead of going on; the other bits: which part of the ROM it plays
 // A channel plays the byte of `rom` at (86 & BANKS) << SHIFT plus 85, 84 and what comes below them (0 after it fell silent). 80 is the middle of a sample.
 // At power-on every register is FF.
-component segapcm(BYTES: u32, SHIFT: u8, BANKS: u8) {
+component segapcm(BYTES: u32 = 524288, SHIFT: u8 = 12, BANKS: u8 = 0x70) {
   in a: u8;
   in wr: u1;
   in din: u8;

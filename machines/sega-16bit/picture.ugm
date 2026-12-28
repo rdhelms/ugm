@@ -31,7 +31,7 @@
 //
 // A pixel of the finished lines (`lines`) is the number of a colour, with bits 14..13 what a shadow made of it: 0 nothing, 1 darker, 2 lighter,
 // 3 darker or lighter by bit 15 of the colour; bit 15 is black. With TURN = 1 `screen` has the picture turned a quarter turn (MAME's ROT270), 224 pixels across.
-component sega_picture(TILES: u2, PAGES: u4, SPRITES: u3, ROAD: u2, TILE_BASE: u16 = 0, SPRITE_BASE: u16 = 0x400, ROAD1: u16 = 0, ROAD2: u16 = 0, ROAD3: u16 = 0, ROAD_X: u16 = 0,
+component sega_picture(TILES: u2 = 2, PAGES: u4 = 15, SPRITES: u3 = 3, ROAD: u2 = 0, TILE_BASE: u16 = 0, SPRITE_BASE: u16 = 0x400, ROAD1: u16 = 0, ROAD2: u16 = 0, ROAD3: u16 = 0, ROAD_X: u16 = 0,
   TEXT_BEHIND: u4 = 8, TILE_BYTES: u32 = 196608, SPRITE_BYTES: u32 = 2097152, ROAD_BYTES: u32 = 65536, TILE_WORDS: u32 = 32768, COLOURS: u32 = 2048, LIST: u32 = 128, TURN: u1 = 0, FAR_BYTES: u32 = 1) {
   in along0: u1;            // for one tick at the start of each line,
   in line: u9;              //   whose number this is
@@ -799,7 +799,7 @@ component sega_picture(TILES: u2, PAGES: u4, SPRITES: u3, ROAD: u2, TILE_BASE: u
 }
 
 // Where the beam is: a line takes LINE / STEP ticks, and the picture has 262 lines, of which 0 to 223 are shown. At power-on it is at the start of the vertical blank (MAME's start).
-component sega_beam(STEP: u26, LINE: u26) {
+component sega_beam(STEP: u26 = 1, LINE: u26 = 800) {
   out starts: u1;           // for one tick: a line starts,
   out line: u9;             //   whose number this is
   out ends: u1;             // for one tick: the shown part of a line, 320 of its 400 pixels, is over

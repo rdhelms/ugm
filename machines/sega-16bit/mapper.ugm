@@ -145,7 +145,7 @@ component sega_mapper {
 // An ADC0804: it makes a byte of a voltage. A write starts it, and TICKS later `intr` rises and `dout` is the new byte; a write or a read lets `intr` fall.
 //
 // Derived from MAME's adc0804.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
-component adc0804(TICKS: u12) {
+component adc0804(TICKS: u12 = 740) {
   in value: u8;
   in wr: u1;        // for one tick
   in rd: u1;
