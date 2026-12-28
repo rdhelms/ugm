@@ -1,0 +1,840 @@
+// A sound module that plays what it is told in MIDI (MIDI 1.0) with the instruments of a sound bank: a file in the SoundFont 2
+// format (E-mu Systems, "SoundFont 2.01 Technical Specification"), which holds recorded sounds and says how each instrument makes its notes of
+// them. Such banks were made for the cards that played the music of games from recorded sounds (Sound Blaster AWE32 and later).
+//
+// A note is one or more voices. A voice reads its recording at the speed that gives the pitch (a cubic through four samples),
+// passes it through a low-pass filter with resonance, and gives it a loudness and a side. Two envelopes and two slow waves move
+// these, and controllers move them by the modulators that the specification or the bank gives. Where the specification
+// leaves a choice, it is the one of FluidSynth, found by measuring: envelopes and slow waves step once in 64 samples, a volume envelope
+// spans 96 dB, a bank's initial attenuation counts 0.4 times, and a filter without resonance has its corner 3 dB down.
+// Not described: linked modulators, NRPN (specification 9.6), and the 8 bits below 16 of 24-bit recordings. The specification
+// does not say how reverberation and chorus are made: here a net of delays (after Freeverb by Jezar at Dreampoint, public domain)
+// and two delays that a slow wave moves.
+
+const BANK_POWER: u32[257] = [ // 2^(k / 256), times 2^30
+  1073741824, 1076653033, 1079572136, 1082499153, 1085434106, 1088377016, 1091327906, 1094286796, 1097253708, 1100228665, 1103211687, 1106202798,
+  1109202018, 1112209370, 1115224875, 1118248556, 1121280436, 1124320536, 1127368878, 1130425485, 1133490379, 1136563583, 1139645120, 1142735011,
+  1145833280, 1148939949, 1152055042, 1155178580, 1158310587, 1161451085, 1164600099, 1167757650, 1170923762, 1174098458, 1177281762, 1180473697,
+  1183674286, 1186883552, 1190101520, 1193328213, 1196563654, 1199807867, 1203060876, 1206322705, 1209593378, 1212872918, 1216161350, 1219458698,
+  1222764986, 1226080238, 1229404479, 1232737732, 1236080024, 1239431376, 1242791816, 1246161366, 1249540052, 1252927899, 1256324931, 1259731174,
+  1263146652, 1266571390, 1270005413, 1273448747, 1276901417, 1280363448, 1283834865, 1287315695, 1290805962, 1294305692, 1297814910, 1301333643,
+  1304861917, 1308399756, 1311947188, 1315504238, 1319070932, 1322647296, 1326233356, 1329829140, 1333434672, 1337049980, 1340675091, 1344310030,
+  1347954824, 1351609500, 1355274085, 1358948606, 1362633090, 1366327563, 1370032052, 1373746586, 1377471191, 1381205894, 1384950723, 1388705706,
+  1392470869, 1396246240, 1400031848, 1403827719, 1407633882, 1411450365, 1415277195, 1419114401, 1422962010, 1426820052, 1430688553, 1434567544,
+  1438457051, 1442357104, 1446267730, 1450188960, 1454120821, 1458063343, 1462016553, 1465980482, 1469955159, 1473940611, 1477936870, 1481943963,
+  1485961921, 1489990772, 1494030547, 1498081275, 1502142985, 1506215708, 1510299473, 1514394310, 1518500250, 1522617322, 1526745556, 1530884983,
+  1535035634, 1539197537, 1543370725, 1547555228, 1551751076, 1555958300, 1560176931, 1564406999, 1568648537, 1572901575, 1577166143, 1581442275,
+  1585730000, 1590029350, 1594340357, 1598663052, 1602997467, 1607343634, 1611701585, 1616071351, 1620452965, 1624846459, 1629251865, 1633669214,
+  1638098541, 1642539877, 1646993254, 1651458706, 1655936265, 1660425963, 1664927835, 1669441912, 1673968228, 1678506817, 1683057710, 1687620943,
+  1692196547, 1696784557, 1701385007, 1705997930, 1710623359, 1715261330, 1719911875, 1724575029, 1729250827, 1733939301, 1738640488, 1743354420,
+  1748081133, 1752820662, 1757573041, 1762338305, 1767116489, 1771907628, 1776711757, 1781528911, 1786359126, 1791202437, 1796058879, 1800928489,
+  1805811301, 1810707353, 1815616678, 1820539314, 1825475297, 1830424663, 1835387448, 1840363688, 1845353420, 1850356681, 1855373507, 1860403934,
+  1865448001, 1870505744, 1875577199, 1880662405, 1885761398, 1890874216, 1896000896, 1901141476, 1906295993, 1911464486, 1916646992, 1921843549,
+  1927054196, 1932278970, 1937517909, 1942771053, 1948038440, 1953320108, 1958616096, 1963926443, 1969251188, 1974590370, 1979944027, 1985312200,
+  1990694927, 1996092249, 2001504204, 2006930832, 2012372174, 2017828268, 2023299156, 2028784876, 2034285470, 2039800978, 2045331439, 2050876895,
+  2056437387, 2062012954, 2067603638, 2073209480, 2078830522, 2084466803, 2090118366, 2095785251, 2101467502, 2107165158, 2112878262, 2118606857,
+  2124350982, 2130110682, 2135885998, 2141676973, 2147483648,
+];
+const BANK_CURVE: u16[128] = [ // the concave curve: 40/96 log10(127 / (127 - k)), at most 1, times 2^15
+  0, 47, 94, 142, 190, 238, 287, 336, 386, 436, 486, 537, 589, 640, 693, 745,
+  798, 852, 906, 961, 1016, 1072, 1128, 1185, 1242, 1300, 1358, 1417, 1477, 1537, 1598, 1659,
+  1721, 1784, 1848, 1912, 1976, 2042, 2108, 2175, 2243, 2312, 2381, 2451, 2522, 2594, 2667, 2740,
+  2815, 2891, 2967, 3045, 3123, 3203, 3283, 3365, 3448, 3532, 3618, 3704, 3792, 3881, 3972, 4064,
+  4157, 4252, 4348, 4446, 4546, 4647, 4750, 4855, 4962, 5071, 5182, 5295, 5410, 5527, 5647, 5769,
+  5894, 6022, 6152, 6285, 6422, 6561, 6704, 6850, 7001, 7155, 7313, 7475, 7642, 7814, 7991, 8174,
+  8362, 8556, 8757, 8965, 9181, 9405, 9637, 9879, 10132, 10395, 10671, 10961, 11265, 11585, 11924, 12284,
+  12666, 13075, 13515, 13990, 14505, 15071, 15695, 16394, 17186, 18100, 19181, 20504, 22210, 24614, 28724, 32768,
+];
+const BANK_SIDE: u16[101] = [ // sin(k / 400 of a turn), times 2^15
+  0, 515, 1029, 1544, 2058, 2571, 3084, 3596, 4107, 4617, 5126, 5634, 6140, 6645, 7148, 7650,
+  8149, 8647, 9142, 9635, 10126, 10614, 11100, 11583, 12063, 12540, 13014, 13485, 13952, 14416, 14876, 15333,
+  15786, 16235, 16680, 17121, 17558, 17990, 18418, 18842, 19261, 19675, 20084, 20488, 20887, 21281, 21670, 22053,
+  22431, 22804, 23170, 23532, 23887, 24236, 24580, 24917, 25248, 25573, 25892, 26204, 26510, 26809, 27102, 27388,
+  27667, 27939, 28205, 28463, 28715, 28959, 29197, 29427, 29649, 29865, 30073, 30274, 30467, 30653, 30831, 31001,
+  31164, 31319, 31467, 31607, 31739, 31863, 31979, 32087, 32188, 32280, 32365, 32441, 32510, 32570, 32623, 32667,
+  32703, 32732, 32752, 32764, 32768,
+];
+const BANK_TANGENT: u32[482] = [ // tan(pi f / 44,100), times 2^28, of the frequency f that is 1500 + 25 k cents above 8.176 Hz
+  371851, 377260, 382747, 388314, 393963, 399693, 405507, 411405, 417389, 423460, 429619, 435868,
+  442208, 448640, 455166, 461786, 468503, 475318, 482231, 489246, 496362, 503582, 510907, 518338,
+  525877, 533526, 541287, 549160, 557148, 565252, 573473, 581815, 590277, 598863, 607574, 616411,
+  625377, 634474, 643702, 653065, 662564, 672202, 681979, 691899, 701963, 712173, 722532, 733041,
+  743704, 754521, 765496, 776630, 787927, 799388, 811015, 822812, 834780, 846922, 859241, 871739,
+  884419, 897283, 910334, 923576, 937009, 950639, 964466, 978495, 992727, 1007167, 1021817, 1036680,
+  1051759, 1067057, 1082578, 1098324, 1114300, 1130508, 1146952, 1163635, 1180561, 1197733, 1215154, 1232829,
+  1250761, 1268954, 1287412, 1306138, 1325137, 1344412, 1363967, 1383807, 1403935, 1424356, 1445074, 1466094,
+  1487419, 1509054, 1531005, 1553274, 1575867, 1598789, 1622045, 1645639, 1669576, 1693861, 1718499, 1743496,
+  1768857, 1794586, 1820690, 1847173, 1874042, 1901301, 1928957, 1957015, 1985482, 2014362, 2043663, 2073390,
+  2103550, 2134148, 2165191, 2196686, 2228639, 2261056, 2293946, 2327314, 2361167, 2395513, 2430358, 2465711,
+  2501577, 2537966, 2574883, 2612338, 2650338, 2688891, 2728004, 2767687, 2807947, 2848792, 2890232, 2932275,
+  2974929, 3018204, 3062109, 3106652, 3151843, 3197692, 3244208, 3291401, 3339281, 3387857, 3437140, 3487139,
+  3537867, 3589332, 3641547, 3694521, 3748266, 3802793, 3858113, 3914239, 3971181, 4028952, 4087563, 4147028,
+  4207357, 4268565, 4330663, 4393666, 4457585, 4522434, 4588227, 4654977, 4722699, 4791407, 4861115, 4931837,
+  5003589, 5076385, 5150241, 5225172, 5301193, 5378321, 5456572, 5535962, 5616508, 5698226, 5781134, 5865249,
+  5950589, 6037171, 6125014, 6214136, 6304556, 6396292, 6489365, 6583792, 6679595, 6776793, 6875406, 6975456,
+  7076963, 7179949, 7284434, 7390442, 7497994, 7607113, 7717821, 7830143, 7944101, 8059719, 8177023, 8296035,
+  8416782, 8539289, 8663582, 8789686, 8917628, 9047436, 9179135, 9312755, 9448323, 9585868, 9725419, 9867005,
+  10010656, 10156402, 10304275, 10454304, 10606523, 10760962, 10917655, 11076635, 11237935, 11401590, 11567634, 11736102,
+  11907029, 12080453, 12256410, 12434936, 12616071, 12799852, 12986319, 13175510, 13367467, 13562229, 13759839, 13960339,
+  14163771, 14370178, 14579605, 14792096, 15007697, 15226453, 15448412, 15673621, 15902129, 16133983, 16369235, 16607933,
+  16850131, 17095879, 17345231, 17598240, 17854961, 18115450, 18379762, 18647955, 18920087, 19196216, 19476404, 19760709,
+  20049196, 20341925, 20638961, 20940370, 21246216, 21556566, 21871490, 22191055, 22515332, 22844393, 23178309, 23517156,
+  23861007, 24209939, 24564029, 24923356, 25288000, 25658043, 26033566, 26414655, 26801395, 27193873, 27592178, 27996398,
+  28406627, 28822956, 29245482, 29674299, 30109507, 30551205, 30999495, 31454479, 31916264, 32384956, 32860664, 33343500,
+  33833575, 34331006, 34835910, 35348405, 35868614, 36396660, 36932669, 37476771, 38029095, 38589776, 39158950, 39736755,
+  40323333, 40918828, 41523387, 42137161, 42760301, 43392966, 44035313, 44687505, 45349709, 46022094, 46704832, 47398101,
+  48102082, 48816957, 49542917, 50280152, 51028861, 51789244, 52561506, 53345859, 54142517, 54951701, 55773634, 56608550,
+  57456682, 58318273, 59193570, 60082828, 60986305, 61904268, 62836991, 63784753, 64747841, 65726550, 66721182, 67732048,
+  68759467, 69803766, 70865280, 71944356, 73041350, 74156626, 75290560, 76443539, 77615961, 78808235, 80020785, 81254043,
+  82508460, 83784496, 85082629, 86403349, 87747165, 89114600, 90506196, 91922511, 93364124, 94831632, 96325653, 97846828,
+  99395820, 100973313, 102580021, 104216679, 105884053, 107582937, 109314154, 111078560, 112877044, 114710530, 116579981, 118486397,
+  120430821, 122414337, 124438077, 126503223, 128611004, 130762707, 132959676, 135203315, 137495093, 139836546, 142229286, 144674999,
+  147175454, 149732508, 152348111, 155024310, 157763261, 160567229, 163438602, 166379895, 169393763, 172483006, 175650582, 178899622,
+  182233436, 185655531, 189169627, 192779668, 196489846, 200304619, 204228729, 208267231, 212425517, 216709343, 221124865, 225678671,
+  230377822, 235229895, 240243032, 245425992, 250788216, 256339890, 262092022, 268056530, 274246337, 280675476, 287359221, 294314219,
+  301558657, 309112436, 316997390, 325237516, 333859260, 342891831, 352367578, 362322423, 372796369, 383834101, 395485693, 407807443,
+  420862882, 434723972, 449472551, 465202103, 482019896, 500049635, 519434734, 540342414, 562968858, 587545779, 614348845, 643708639,
+  676025055, 711786484, 751595744, 796205696, 846569048, 903909406, 969824964, 1046443772, 1136663213, 1244532280, 1375886948, 1539458403,
+  1694834767, 1694834767,
+];
+const BANK_GENERATORS: u16[61] = [ // what each generator of the format is when neither instrument nor preset gives it (8.1.3)
+  0, 0, 0, 0, 0, 0, 0, 0, 13500, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 53536, 0, 53536, 0, 53536, 53536, 53536, 53536, 0, 53536,
+  0, 0, 53536, 53536, 53536, 53536, 0, 53536, 0, 0, 0, 0, 0x7F00, 0x7F00, 0, 0xFFFF, 0xFFFF, 0, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0xFFFF, 0, 0
+];
+const BANK_MODULATORS: u16[32] = [ // the modulators that every voice has (8.4): source, generator, amount, source of the amount
+  0x0502, 48, 960, 0,   0x000D, 6, 50, 0,   0x0081, 6, 50, 0,   0x0587, 48, 960, 0,
+  0x028A, 17, 500, 0,   0x058B, 48, 960, 0,   0x00DB, 16, 200, 0,   0x00DD, 15, 200, 0
+];
+const BANK_DEPTHS: u6[8] = [6, 5, 7, 10, 11, 13, 37, 29];
+const BANK_COMBS: u12[8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
+const BANK_PASSES: u12[4] = [556, 441, 341, 225];
+
+// 2^x, times 2^30, of the part of x behind the point.
+fn bank_power(x: u24) -> u32 {
+  let a: u32 = BANK_POWER[x[23:16]];
+  return a + ((((BANK_POWER[zext(x[23:16], 9) + 1] - a) >> 7) * zext(x[15:0], 32)) >> 9);
+}
+// Octaves, times 2^24, of so many 256ths of a cent; and of a centibel (a tenth of a decibel), of which one octave, a factor of two, has 60.2.
+fn bank_cents(c: u32) -> u32 { return (sext(c, 64) * 3579139)[47:16]; }
+fn bank_centibels(c: u32) -> u32 { return (sext(c, 64) * 71337863)[47:16]; }
+// How much is left, times 2^28, after an attenuation in 256ths of a centibel, which is at least -120 centibels (4 times as loud).
+fn bank_left(c: u32) -> u32 {
+  let x: u32 = 0 - bank_centibels(c);
+  let whole: u32 = 0 - sar(x, 24);
+  return sgt(whole, 28) ? 0 : bank_power(x[23:0]) >> (whole + 2)[4:0];
+}
+// How many samples a time in timecents is; less than -12,000 (a thousandth of a second) is none.
+fn bank_time(t: u32) -> u32 {
+  if slt(t, 0 - 12000) { return 0; }
+  let x: u32 = bank_cents((sgt(t, 8000) ? 8000 : t) << 8);
+  return (zext(bank_power(x[23:0]), 64) * 44100 >> (30 - sar(x, 24))[5:0])[31:0];
+}
+// How far a slow wave turns in 64 samples, 2^32 being once around, at so many 256ths of a cent above 8.176 Hz.
+fn bank_turn(c: u32) -> u32 {
+  let x: u32 = bank_cents(slt(c, 0 - 4096000) ? 0 - 4096000 : (sgt(c, 1152000) ? 1152000 : c));
+  return (zext(bank_power(x[23:0]), 64) * 50960238 >> (30 - sar(x, 24))[5:0])[31:0];
+}
+// The height of that wave, which begins at 0 and goes up: from -2^15 to 2^15.
+fn bank_wave(at: u32) -> u32 {
+  let t: u32 = at >> 15;
+  return t < 32768 ? t : (t < 98304 ? 65536 - t : t - 131072);
+}
+
+// The convex curve, times 2^15, at a place from 0 to 2^28.
+fn bank_convex(at: u32) -> u32 {
+  let k: u32 = (at >> 12) * 127 >> 8;
+  if k >= 32512 { return 32768; }
+  let a: u32 = zext(BANK_CURVE[127 - (k >> 8)], 32);
+  return 32768 - a + ((a - zext(BANK_CURVE[126 - (k >> 8)], 32)) * (k & 255) >> 8);
+}
+
+component sound_bank(PORTS: u32 = 1, NOTES: u32 = 64, BANK: u32 = 4194304, CENT: u32 = 1, EFFECTS: u1 = 1, GAIN: u32 = 200) {
+  // BANK: how many units of 16 bits the bank's memory has. CENT: pitch is reckoned in steps of so many 256ths of a cent, a power of two; FluidSynth's
+  // are whole cents. EFFECTS: whether there are chorus and reverberation. GAIN: how loud a voice without attenuation is, of 256
+  out works: u1;                             // 0 in a tick in which it has nothing to do, so that its clock may stand still
+  const CHANNELS: u32 = PORTS * 16;
+  const MODS: u32 = 32;                      // a voice has at most so many modulators
+  mem bank: u16[BANK];                       // the file. No tick writes it
+  reg size: u32;                             // how many units it fills; 0: there is none, and the module is silent
+
+  // What it is told waits here: a message is the port that it comes to (31..24), its first byte (23..16) and the two others. Whoever
+  // writes one at said_to counts that on. 0xFF, a reset, silences a port and gives its channels what they begin with.
+  mem said: u32[256];
+  reg said_to: u8;
+  mem port_l: u17[PORTS];                    // how loud each port is on the left and on the right: 65536 is as loud as can be
+  mem port_r: u17[PORTS];
+  reg task: u1;                              // 1 is written to have the next of 44,100 samples in a second made, and is 0 again when it is there:
+  reg left: u32;
+  reg right: u32;
+  reg said_from: u8;
+
+  // Where the parts of the file begin, in units, and how many presets there are. known: the size of the file that these are of.
+  reg known: u32;
+  reg presets: u32;
+  reg phdr: u32;
+  reg pbag: u32;
+  reg pmod: u32;
+  reg pgen: u32;
+  reg instruments: u32;
+  reg ibag: u32;
+  reg imod: u32;
+  reg igen: u32;
+  reg shdr: u32;
+  reg smpl: u32;
+
+  // The channels.
+  mem c_control: u7[CHANNELS * 128];
+  mem c_key: u7[CHANNELS * 128];             // the pressure on each key
+  mem c_press: u7[CHANNELS];                 // and on all
+  mem c_preset: u16[CHANNELS];               // counted from 0 in the file; 0xFFFF: none
+  mem c_bend: u14[CHANNELS];
+  mem c_reach: u16[CHANNELS];                // by how many cents the pitch can be bent
+  mem c_fine: u32[CHANNELS];                 // cents, times 256
+  mem c_coarse: u32[CHANNELS];
+  mem c_asked: u14[CHANNELS];                // the parameter that data entry is for
+  mem c_changed: u16[CHANNELS];              // counts the changes of all of these
+
+  // The voices. Voice NOTES is where a preset's part of a voice is put together.
+  mem v_gen: u16[NOTES * 64 + 64];
+  mem v_mod: u16[NOTES * MODS * 4 + MODS * 4];
+  mem v_mods: u6[NOTES + 1];
+  mem v_state: u3[NOTES];                    // of its volume envelope. 0: silent, 1: it waits, 2: it rises, 3: it stays, 4: it falls, 5: it ends
+  mem v_held: u2[NOTES];                     // 1: by its key, 2: by the pedal alone
+  mem v_channel: u12[NOTES];
+  mem v_note: u7[NOTES];
+  mem v_hard: u7[NOTES];
+  mem v_seen: u16[NOTES];                    // c_changed when the values below were made
+  mem v_fresh: u1[NOTES];                    // they were not made yet
+  mem v_age: u32[NOTES];                     // in blocks of 64 samples
+  mem v_at: u32[NOTES];                      // the place in the recording: a unit of the bank,
+  mem v_part: u32[NOTES];                    // and what is behind the point, times 2^32
+  mem v_round: u1[NOTES];                    // it went around its loop
+  mem v_from: u32[NOTES];                    // where the loop begins, where it ends, and where the recording ends
+  mem v_to: u32[NOTES];
+  mem v_end: u32[NOTES];
+  mem v_loops: u2[NOTES];
+  mem v_rate: u32[NOTES];                    // samples of the recording for one of the 44,100, at its own pitch, times 2^28
+  mem v_pitch: u32[NOTES];                   // cents, times 256
+  mem v_quiet: u32[NOTES];                   // centibels, times 256
+  mem v_cut: u32[NOTES];                     // the filter's corner, cents times 256
+  mem v_damp: u32[NOTES];                    // 1/Q, times 2^28
+  mem v_whole: u32[NOTES];                   // how much the filter lets through far below its corner, times 2^28
+  mem v_l: u14[NOTES];                       // the side and the sends, times 2^13
+  mem v_r: u14[NOTES];
+  mem v_hall: u14[NOTES];
+  mem v_choir: u14[NOTES];
+  mem v_wave: u32[NOTES * 2];                // the slow waves: 0 is of the modulation, 1 of the vibrato
+  mem v_turn: u32[NOTES * 2];
+  mem v_step: u32[NOTES * 8];                // samples or steps in a block, by the states of an envelope: 0 to 3 the volume, 4 to 7 the modulation
+  mem v_rise: u32[NOTES];                    // how much of its loudness the attack has given, times 2^28
+  mem v_fall: u32[NOTES];                    // centibels that the volume envelope has taken since, times 2^20
+  mem v_state2: u3[NOTES];                   // and the modulation envelope: its state, and its height, times 2^28
+  mem v_height: u32[NOTES];
+  mem v_depth: u32[NOTES * 8];               // how far the slow waves and the modulation envelope move the voice: BANK_DEPTHS
+  mem v_count: u32[NOTES];                   // blocks since the state began
+  mem v_count2: u32[NOTES];
+  mem v_loud: u32[NOTES];                    // the loudness at the end of the last block, times 2^28
+  mem v_low: u32[NOTES];                     // the two states of the filter
+  mem v_band: u32[NOTES];
+  mem sum: u32[64];                          // the generators of the voice at hand with what its modulators add, times 256
+
+  // Sound is made in blocks of 64 samples, one while the other is heard.
+  mem out_l: u32[128];                       // times 256
+  mem out_r: u32[128];
+  mem to_hall: u32[64];
+  mem to_choir: u32[64];
+  reg half: u1;                              // the one that is heard
+  reg heard: u7;                             // how many of its samples were
+  reg busy: u1;
+  reg ready: u1;
+  reg turn: u8;
+  reg ringing: u16;                          // for how many blocks the reverberation may still sound
+  mem ring: u32[16384 * 2];
+  mem ring_low: u32[16];
+  mem pass: u32[8192];
+  mem choir: u32[2048];
+  reg hall_at: u32;
+  reg choir_at: u32;
+  reg choir_wave: u32;
+
+  fn long(at: u32) -> u32 { return cat(bank[at + 1], bank[at]); }
+
+  // The parts of the file (4.1): "RIFF", its length, "sfbk", and three lists of parts.
+  proc open() {
+    var at: u32 = 6;
+    presets = 0;
+    phdr = 0; pbag = 0; pmod = 0; pgen = 0; instruments = 0; ibag = 0; imod = 0; igen = 0; shdr = 0; smpl = 0;
+    if long(0) != 0x46464952 { return; }
+    for i: u32 in 0..64 {
+      if at + 4 <= size {
+        let from: u32 = at + 4;
+        let bytes: u32 = long(at + 2);
+        at = from + (bytes >> 1) + (bytes & 1);
+        match long(from - 4) {
+          0x5453494C => { if long(from) != 0x4F464E49 { at = from + 2; } }
+          0x6C706D73 => { smpl = from; }
+          0x72646870 => { phdr = from; presets = bytes / 38; }
+          0x67616270 => { pbag = from; }
+          0x646F6D70 => { pmod = from; }
+          0x6E656770 => { pgen = from; }
+          0x74736E69 => { instruments = from; }
+          0x67616269 => { ibag = from; }
+          0x646F6D69 => { imod = from; }
+          0x6E656769 => { igen = from; }
+          0x72646873 => { shdr = from; }
+          _ => { }
+        }
+      }
+    }
+    presets = presets == 0 || shdr == 0 || smpl == 0 || instruments == 0 ? 0 : presets - 1;
+    for p: u32 in 0..PORTS { reset(p); }
+  }
+
+  // The preset of a bank and a program; without it, that of bank 0, or of the first drums; without that, the first.
+  proc choose(c: u32, program: u7) {
+    let drums: u1 = c[3:0] == 9;
+    let want: u16 = drums == 1 ? 128 : zext(c_control[c << 7], 16);
+    var best: u32 = 0;
+    var likeness: u32 = 0;
+    for i: u32 in 0..4096 {
+      if i < presets {
+        let at: u32 = phdr + i * 19 + 10;
+        let same: u1 = bank[at] == zext(program, 16);
+        let much: u32 = bank[at + 1] == want ? (same == 1 ? 3 : (drums == 1 && bank[at] == 0 ? 2 : 0)) : (same == 1 && bank[at + 1] == 0 && drums == 0 ? 2 : 0);
+        if much > likeness { likeness = much; best = i; }
+      }
+    }
+    c_preset[c] = presets == 0 ? 0xFFFF : best[15:0];
+  }
+
+  proc set_modulator(k: u32, from: u16, to: u16, amount: u16, by: u16, add: u1) {
+    let base: u32 = k * (MODS * 4);
+    var at: u32 = zext(v_mods[k], 32);
+    for i: u32 in 0..MODS {
+      let b: u32 = base + (i << 2);
+      if i < zext(v_mods[k], 32) && v_mod[b] == from && v_mod[b + 1] == to && v_mod[b + 3] == by { at = i; }
+    }
+    if at >= MODS || to >= 61 { return; }
+    let b: u32 = base + (at << 2);
+    let old: u16 = at < zext(v_mods[k], 32) && add == 1 ? v_mod[b + 2] : 0;
+    v_mod[b] = from;
+    v_mod[b + 1] = to;
+    v_mod[b + 2] = old + amount;
+    v_mod[b + 3] = by;
+    if at == zext(v_mods[k], 32) { v_mods[k] = v_mods[k] + 1; }
+  }
+  // The generators and modulators of a zone, put into voice k in place of what it has.
+  proc take_zone(k: u32, bag: u32, gen: u32, mod: u32) {
+    let g0: u32 = zext(bank[bag], 32);
+    let g1: u32 = zext(bank[bag + 2], 32);
+    let m0: u32 = zext(bank[bag + 1], 32);
+    let m1: u32 = zext(bank[bag + 3], 32);
+    for i: u32 in 0..64 {
+      let at: u32 = gen + ((g0 + i) << 1);
+      if g0 + i < g1 && bank[at] < 61 { v_gen[(k << 6) + zext(bank[at], 32)] = bank[at + 1]; }
+    }
+    for i: u32 in 0..64 {
+      let at: u32 = mod + (m0 + i) * 5;
+      if m0 + i < m1 { set_modulator(k, bank[at], bank[at + 1], bank[at + 2], bank[at + 3], 0); }
+    }
+  }
+  fn last_generator(bag: u32, gen: u32) -> u16 { return bank[bag] == bank[bag + 2] ? 0xFFFF : bank[gen + ((zext(bank[bag + 2], 32) - 1) << 1)]; }
+  // Whether a note is in the ranges of keys and of velocities of a zone, which come before its other generators (8.1.2).
+  fn in_zone(bag: u32, gen: u32, note: u7, hard: u7) -> u1 {
+    var is_in: u1 = 1;
+    for i: u32 in 0..2 {
+      let at: u32 = gen + ((zext(bank[bag], 32) + i) << 1);
+      if zext(bank[bag], 32) + i < zext(bank[bag + 2], 32) {
+        let v: u7 = bank[at] == 43 ? note : hard;
+        if (bank[at] == 43 || bank[at] == 44) && (zext(v, 8) < bank[at + 1][7:0] || zext(v, 8) > bank[at + 1][15:8]) { is_in = 0; }
+      }
+    }
+    return is_in;
+  }
+
+  proc note_on(c: u32, note: u7, hard: u7) {
+    if c_preset[c] == 0xFFFF { return; }
+    let p: u32 = phdr + zext(c_preset[c], 32) * 19 + 12;
+    let z0: u32 = zext(bank[p], 32);
+    let z1: u32 = zext(bank[p + 19], 32);
+    for i: u32 in 0..256 {
+      let bag: u32 = pbag + ((z0 + i) << 1);
+      if z0 + i >= z1 { return; }
+      if last_generator(bag, pgen) == 41 && in_zone(bag, pgen, note, hard) == 1 {
+        for g: u32 in 0..64 { v_gen[(NOTES << 6) + g] = 0; }
+        v_mods[NOTES] = 0;
+        if i != 0 && last_generator(pbag + (z0 << 1), pgen) != 41 { take_zone(NOTES, pbag + (z0 << 1), pgen, pmod); }
+        take_zone(NOTES, bag, pgen, pmod);
+        play_instrument(c, note, hard, zext(v_gen[(NOTES << 6) + 41], 32));
+      }
+    }
+  }
+  proc play_instrument(c: u32, note: u7, hard: u7, which: u32) {
+    let z0: u32 = zext(bank[instruments + which * 11 + 10], 32);
+    let z1: u32 = zext(bank[instruments + which * 11 + 21], 32);
+    let whole: u32 = ibag + (z0 << 1);
+    for i: u32 in 0..1024 {
+      let bag: u32 = ibag + ((z0 + i) << 1);
+      if z0 + i >= z1 { return; }
+      if last_generator(bag, igen) == 53 && in_zone(bag, igen, note, hard) == 1 { begin_voice(c, note, hard, i != 0 && last_generator(whole, igen) != 53 ? whole : 0, bag); }
+    }
+  }
+  proc begin_voice(c: u32, note: u7, hard: u7, whole: u32, bag: u32) {
+    // A voice that is silent, or else one that ends, and of those the quietest; or else the oldest.
+    var k: u32 = 0;
+    var least: u32 = 0xFFFFFFFF;
+    for i: u32 in 0..NOTES {
+      let much: u32 = v_state[i] == 0 ? 0 : (v_held[i] == 0 ? 1 + (v_loud[i] >> 1) : 0xFFFFFFFE - (v_age[i] >> 1));
+      if much < least { least = much; k = i; }
+    }
+    let base: u32 = k << 6;
+    for g: u32 in 0..61 { v_gen[base + g] = BANK_GENERATORS[g]; }
+    v_mods[k] = 0;
+    for m: u32 in 0..8 { set_modulator(k, BANK_MODULATORS[m * 4], BANK_MODULATORS[m * 4 + 1], BANK_MODULATORS[m * 4 + 2], BANK_MODULATORS[m * 4 + 3], 0); }
+    if whole != 0 { take_zone(k, whole, igen, imod); }
+    take_zone(k, bag, igen, imod);
+    // The preset's part is added, but for what only an instrument has (8.5).
+    for g: u32 in 5..61 {
+      match g {
+        12 | 41 | 43 | 44 | 45 | 46 | 47 | 50 | 53 | 54 | 57 | 58 => { }
+        _ => { v_gen[base + g] = v_gen[base + g] + v_gen[(NOTES << 6) + g]; }
+      }
+    }
+    for m: u32 in 0..MODS {
+      let b: u32 = (NOTES * MODS + m) << 2;
+      if m < zext(v_mods[NOTES], 32) { set_modulator(k, v_mod[b], v_mod[b + 1], v_mod[b + 2], v_mod[b + 3], 1); }
+    }
+
+    let s: u32 = shdr + zext(v_gen[base + 53], 32) * 23 + 10;
+    let rate: u32 = long(s + 8);
+    if rate == 0 || bank[s + 12][15] == 1 || long(s) == long(s + 2) { v_state[k] = 0; return; }
+    let class: u16 = v_gen[base + 57];
+    if class != 0 {
+      for i: u32 in 0..NOTES {
+        if i != k && v_state[i] != 0 && v_age[i] != 0 && v_channel[i] == c[11:0] && v_gen[(i << 6) + 57] == class { v_held[i] = 0; v_state[i] = 5; v_step[(i << 3) + 3] = 4638861; } // 96 dB in 217 blocks
+      }
+    }
+    v_at[k] = smpl + long(s) + sext(v_gen[base], 32) + (sext(v_gen[base + 4], 32) << 15);
+    v_end[k] = smpl + long(s + 2) + sext(v_gen[base + 1], 32) + (sext(v_gen[base + 12], 32) << 15);
+    v_from[k] = smpl + long(s + 4) + sext(v_gen[base + 2], 32) + (sext(v_gen[base + 45], 32) << 15);
+    v_to[k] = smpl + long(s + 6) + sext(v_gen[base + 3], 32) + (sext(v_gen[base + 50], 32) << 15);
+    v_part[k] = 0;
+    v_round[k] = 0;
+    v_rate[k] = ((zext(rate, 64) << 28) / 44100)[31:0];
+    let root: u32 = v_gen[base + 58][15] == 1 ? zext(bank[s + 10][7:0], 32) : zext(v_gen[base + 58], 32);
+    let key: u7 = v_gen[base + 46][15] == 1 ? note : v_gen[base + 46][6:0];
+    // The key that the recording was made at, with its correction, is where a scale other than that of half tones turns.
+    let above: u32 = (zext(key, 32) - (root > 127 ? 60 : root)) * 100 + sext(bank[s + 10][15:8], 32);
+    v_pitch[k] = sdiv100(above * sext(v_gen[base + 56], 32) << 8) + ((sext(v_gen[base + 51], 32) * 100 + sext(v_gen[base + 52], 32)) << 8);
+    v_gen[base + 52] = 0;
+    v_loops[k] = v_to[k] > v_from[k] ? v_gen[base + 54][1:0] : 0;
+    v_channel[k] = c[11:0];
+    v_note[k] = note;
+    v_gen[base + 46] = zext(key, 16);
+    v_hard[k] = v_gen[base + 47][15] == 1 ? hard : v_gen[base + 47][6:0];
+    v_held[k] = 1;
+    v_state[k] = 1;
+    v_state2[k] = 1;
+    v_fresh[k] = 1;
+    v_age[k] = 0;
+    v_count[k] = 0;
+    v_count2[k] = 0;
+    v_rise[k] = 0;
+    v_fall[k] = 0;
+    v_height[k] = 0;
+    v_loud[k] = 0;
+    v_low[k] = 0;
+    v_band[k] = 0;
+    v_wave[k << 1] = 0;
+    v_wave[(k << 1) + 1] = 0;
+  }
+
+  // The value of a source of a modulator (8.2), from -2^15 to 2^15.
+  fn source_now(k: u32, s: u16) -> u32 {
+    let c: u32 = zext(v_channel[k], 32);
+    var v: u32 = 127;
+    if s[7] == 1 { v = zext(c_control[(c << 7) + zext(s[6:0], 32)], 32); }
+    else {
+      match s[6:0] {
+        0 => { return 32768; }
+        2 => { v = zext(v_hard[k], 32); }
+        3 => { v = zext(v_note[k], 32); }
+        10 => { v = zext(c_key[(c << 7) + zext(v_note[k], 32)], 32); }
+        13 => { v = zext(c_press[c], 32); }
+        14 => { v = zext(c_bend[c][13:7], 32); }
+        16 => { v = zext(c_reach[c] / 100, 32); }
+        _ => { return 0; }
+      }
+    }
+    if s[9] == 0 {
+      let u: u32 = s[8] == 1 ? 127 - v : v;
+      match s[15:10] {
+        0 => { return s[8] == 1 ? 32768 - (v << 8) : v << 8; }
+        1 => { return zext(BANK_CURVE[u], 32); }
+        2 => { return 32768 - zext(BANK_CURVE[127 - u], 32); }
+        _ => { return u >= 64 ? 32768 : 0; }
+      }
+    }
+    // Both ways from the middle.
+    let up: u1 = v >= 64;
+    let far: u32 = up == 1 ? (v - 64) * 127 / 63 : (64 - v) * 127 / 64;
+    var much: u32 = 0;
+    match s[15:10] {
+      0 => { much = (up == 1 ? v - 64 : 64 - v) << 9; }
+      1 => { much = zext(BANK_CURVE[far], 32); }
+      2 => { much = 32768 - zext(BANK_CURVE[127 - far], 32); }
+      _ => { much = 32768; }
+    }
+    return up == s[8] ? 0 - much : much;
+  }
+
+  // Makes the values of voice k from its generators, its modulators and its channel.
+  proc settle(k: u32) {
+    let base: u32 = k << 6;
+    let c: u32 = zext(v_channel[k], 32);
+    v_seen[k] = c_changed[c];
+    for g: u32 in 0..61 { sum[g] = sext(v_gen[base + g], 32) << 8; }
+    sum[48] = sext(v_gen[base + 48], 32) * 512 / 5;
+    for m: u32 in 0..MODS {
+      let b: u32 = (k * MODS + m) << 2;
+      if m < zext(v_mods[k], 32) {
+        let one: u32 = sar(sext(v_mod[b + 2], 32) * source_now(k, v_mod[b]), 7);
+        let all: u32 = v_mod[b + 3] == 0 ? one : (sext(one, 64) * sext(source_now(k, v_mod[b + 3]), 64))[46:15];
+        sum[zext(v_mod[b + 1], 32)] = sum[zext(v_mod[b + 1], 32)] + all;
+      }
+    }
+    v_quiet[k] = slt(sum[48], 0) ? 0 : (sgt(sum[48], 368640) ? 368640 : sum[48]);
+    v_cut[k] = sum[8];
+    let q: u32 = slt(sum[9], 0) ? 0 : (sgt(sum[9], 245760) ? 245760 : sum[9]);
+    v_damp[k] = (zext(bank_left(q), 64) * 379625062 >> 28)[31:0];
+    v_whole[k] = bank_left(q >> 1);
+    let side: u32 = slt(sum[17], 0 - 128000) ? 0 : (sgt(sum[17], 128000) ? 256000 : sum[17] + 128000);
+    v_l[k] = bank_side(256000 - side);
+    v_r[k] = bank_side(side);
+    v_choir[k] = share(sum[15]);
+    v_hall[k] = share(sum[16]);
+    for i: u32 in 0..8 { v_depth[(k << 3) + i] = sum[zext(BANK_DEPTHS[i], 32)]; }
+    v_turn[k << 1] = bank_turn(sum[22]);
+    v_turn[(k << 1) + 1] = bank_turn(sum[24]);
+    let e: u32 = k << 3;
+    for i: u32 in 0..2 {
+      let f: u32 = e + (i << 2);
+      let g: u32 = i == 0 ? 33 : 25;
+      let key: u32 = 60 - zext(v_gen[base + 46], 32);
+      let longer: u32 = i == 0 ? 39 : 31;
+      let whole: u32 = i == 0 ? 0x3C000000 : 0x10000000;
+      v_step[f] = blocks(sum[g]);
+      v_step[f + 1] = 0x10000000 / (blocks(sum[g + 1]) + 1) + 1;
+      v_step[f + 2] = nearest(sum[g + 2] + key * sum[longer]);
+      let end: u32 = slt(sum[g + 5], 0 - 1843200) ? 0 - 1843200 : sum[g + 5]; // at least a 64th of a second
+      v_step[f + 3] = whole / one_at_least(nearest(v_state_of(k, i) == 5 ? end : sum[g + 3] + key * sum[longer + 1]));
+    }
+  }
+  fn v_state_of(k: u32, i: u32) -> u3 { return i == 0 ? v_state[k] : v_state2[k]; }
+  fn one_at_least(n: u32) -> u32 { return n == 0 ? 1 : n; }
+  fn thousandths(v: u32) -> u32 { return slt(v, 0) ? 0 : (sgt(v, 256000) ? 1000 : v >> 8); }
+  fn moved(by: u32, depth: u32) -> u32 { return (sext(by, 64) * sext(depth, 64))[46:15]; }
+  fn blocks(t: u32) -> u32 { return bank_time(sar(t, 8)) >> 6; }
+  fn nearest(t: u32) -> u32 { return (bank_time(sar(t, 8)) + 32) >> 6; }
+  fn sdiv100(v: u32) -> u32 { return v[31] == 1 ? 0 - (0 - v) / 100 : v / 100; }
+  fn share(v: u32) -> u14 { return slt(v, 0) ? 0 : (sgt(v, 256000) ? 8192 : (v * 32 / 1000)[13:0]); }
+  fn bank_side(v: u32) -> u14 {
+    let i: u32 = v / 2560;
+    let a: u32 = zext(BANK_SIDE[i], 32);
+    return i == 100 ? 8192 : ((a + (zext(BANK_SIDE[i + 1], 32) - a) * (v % 2560) / 2560 + 2) >> 2)[13:0];
+  }
+
+  proc let_go(k: u32) {
+    if v_state2[k] == 2 { v_height[k] = bank_convex(v_height[k]) << 13; }
+    v_held[k] = 0;
+    v_state[k] = 5;
+    v_state2[k] = 5;
+    v_fresh[k] = 1;
+  }
+
+  // The next 64 samples of voice k, added to the block that is made.
+  proc sound_voice(k: u32) {
+    let c: u32 = zext(v_channel[k], 32);
+    let base: u32 = k << 6;
+    if v_fresh[k] == 1 || v_seen[k] != c_changed[c] { settle(k); v_fresh[k] = 0; }
+    let e: u32 = k << 3;
+    let age: u32 = v_age[k];
+    v_age[k] = age + 1;
+
+    // The volume envelope, at the end of this block.
+    var state: u3 = v_state[k];
+    var count: u32 = v_count[k];
+    var rise: u32 = v_rise[k];
+    var fall: u32 = v_fall[k];
+    let deep: u32 = thousandths(v_depth[e + 6]) * 1006633;
+    if state == 1 && count >= v_step[e] { state = 2; count = 0; }
+    if state == 2 && rise == 0x10000000 { state = 3; count = 0; }
+    if state == 3 && count >= v_step[e + 2] { state = 4; count = 0; }
+    if state == 2 { rise = rise + v_step[e + 1] >= 0x10000000 ? 0x10000000 : rise + v_step[e + 1]; }
+    if state == 4 { fall = fall + v_step[e + 3] > deep ? deep : fall + v_step[e + 3]; }
+    if state == 5 { fall = fall + v_step[e + 3]; }
+    v_state[k] = fall >= 0x3C000000 ? 0 : state;
+    v_count[k] = count + 1;
+    v_rise[k] = rise;
+    v_fall[k] = fall;
+    // The modulation envelope.
+    var state2: u3 = v_state2[k];
+    var count2: u32 = v_count2[k];
+    var height: u32 = v_height[k];
+    let floor: u32 = 0x10000000 - thousandths(v_depth[e + 7]) * 268435;
+    if state2 == 1 && count2 >= v_step[e + 4] { state2 = 2; count2 = 0; }
+    if state2 == 2 && height == 0x10000000 { state2 = 3; count2 = 0; }
+    if state2 == 3 && count2 >= v_step[e + 6] { state2 = 4; count2 = 0; }
+    if state2 == 2 { height = height + v_step[e + 5] >= 0x10000000 ? 0x10000000 : height + v_step[e + 5]; }
+    if state2 == 4 { height = height < floor + v_step[e + 7] ? floor : height - v_step[e + 7]; }
+    if state2 == 5 { height = height < v_step[e + 7] ? 0 : height - v_step[e + 7]; }
+    v_state2[k] = state2;
+    v_count2[k] = count2 + 1;
+    v_height[k] = height;
+    // The slow waves.
+    var slow: u32 = 0;
+    var vibrato: u32 = 0;
+    if age >= blocks(sext(v_gen[base + 21], 32) << 8) { slow = bank_wave(v_wave[k << 1]); v_wave[k << 1] = v_wave[k << 1] + v_turn[k << 1]; }
+    if age >= blocks(sext(v_gen[base + 23], 32) << 8) { vibrato = bank_wave(v_wave[(k << 1) + 1]); v_wave[(k << 1) + 1] = v_wave[(k << 1) + 1] + v_turn[(k << 1) + 1]; }
+
+    let envelope: u32 = state2 == 2 ? bank_convex(height) : height >> 13;
+    let bent: u32 = sar((zext(c_bend[c], 32) - 8192) * zext(c_reach[c], 32), 5);
+    let pitch: u32 = bank_cents((v_pitch[k] + bent + c_fine[c] + c_coarse[c] + moved(vibrato, v_depth[e + 0]) + moved(slow, v_depth[e + 1]) + moved(envelope, v_depth[e + 2])) & (0 - CENT));
+    let octave: u32 = sar(pitch, 24);
+    let step: u64 = sgt(octave, 5) ? 0x2000000000 : zext(bank_power(pitch[23:0]), 64) * zext(v_rate[k], 64) >> (slt(octave, 0 - 20) ? 46 : 26 - octave)[5:0];
+    let quiet: u32 = v_quiet[k] + (fall >> 12) - moved(slow, v_depth[e + 5]);
+    let loud: u32 = (zext(bank_left(slt(quiet, 0 - 30720) ? 0 - 30720 : quiet), 64) * zext(rise, 64) >> 28)[31:0];
+    let last: u32 = v_loud[k];
+    v_loud[k] = loud;
+
+    // The filter: its two states follow the corner's tangent g, as a state-variable filter made by trapezoids does.
+    let cut: u32 = v_cut[k] + moved(slow, v_depth[e + 3]) + moved(envelope, v_depth[e + 4]);
+    let f: u32 = sgt(cut, 3454000) ? 3070000 : (slt(cut, 384000) ? 0 : cut - 384000);
+    let t0: u32 = BANK_TANGENT[f / 6400];
+    let g: u32 = t0 + (zext(BANK_TANGENT[f / 6400 + 1] - t0, 64) * zext(f % 6400, 64) / 6400)[31:0];
+    let a1: u32 = (0x400000000000000 / (64'h10000000 + (zext(g, 64) * (zext(g, 64) + zext(v_damp[k], 64)) >> 28)))[31:0]; // times 2^30
+    let a2: u32 = (zext(a1, 64) * zext(g, 64) >> 28)[31:0];
+    let a3: u32 = (zext(a2, 64) * zext(g, 64) >> 28)[31:0];
+    let scale: u32 = v_whole[k];
+
+    let l: u32 = (zext(v_l[k], 32) * (zext(port_l[c >> 4], 32) >> 2) >> 14) * GAIN >> 11;
+    let r: u32 = (zext(v_r[k], 32) * (zext(port_r[c >> 4], 32) >> 2) >> 14) * GAIN >> 11;
+    let both: u32 = zext(port_l[c >> 4], 32) + zext(port_r[c >> 4], 32) >> 3;
+    let hall: u32 = (zext(v_hall[k], 32) * both >> 14) * GAIN >> 11;
+    let far: u32 = (zext(v_choir[k], 32) * both >> 14) * GAIN >> 11;
+    let slope: u32 = sar(loud - last, 6);
+    let loops: u1 = v_loops[k] == 1 || (v_loops[k] == 3 && state != 5);
+    let from: u32 = v_from[k];
+    let to: u32 = loops == 1 ? v_to[k] : v_end[k];
+    var at: u32 = v_at[k];
+    var part: u32 = v_part[k];
+    var round: u1 = v_round[k];
+    var low: u32 = v_low[k];
+    var band: u32 = v_band[k];
+    var now: u32 = last;
+    let block: u32 = half == 1 ? 0 : 64;
+    for i: u32 in 0..64 {
+      if at < to {
+        // Four samples around the place, those of a loop as if it had no ends.
+        var i0: u32 = at - 1;
+        var i2: u32 = at + 1;
+        var i3: u32 = at + 2;
+        if i3 >= to && loops == 1 { i3 = i3 - to + from; if i2 >= to { i2 = i2 - to + from; } }
+        if at == from && round == 1 { i0 = to - 1; }
+        let x0: u32 = sext(bank[i0], 32);
+        let x1: u32 = sext(bank[at], 32);
+        let x2: u32 = i2 < v_end[k] ? sext(bank[i2], 32) : 0;
+        let x3: u32 = i3 < v_end[k] ? sext(bank[i3], 32) : 0;
+        let t: u32 = part >> 20;
+        let b: u32 = 2 * x0 - 5 * x1 + 4 * x2 - x3 + sar((x3 - x0 + 3 * (x1 - x2)) * t, 12);
+        let twice: u32 = 2 * x1 + sar((x2 - x0 + sar(b * t, 12)) * t, 12);
+        var y: u32 = twice << 5;
+        // Times 2^30 are a1, a2 and a3; times 2^6 the sound and the states.
+        let v3: u64 = sext((sext(y, 64) * zext(scale, 64))[59:28], 64) - sext(low, 64);
+        let v1: u32 = (zext(a1, 64) * sext(band, 64) + zext(a2, 64) * v3)[61:30];
+        let v2: u32 = low + (zext(a2, 64) * sext(band, 64) + zext(a3, 64) * v3)[61:30];
+        band = 2 * v1 - band;
+        low = 2 * v2 - low;
+        y = v2;
+        now = now + slope;
+        let z: u32 = (sext(y, 64) * sext(now, 64))[63:32]; // times 4
+        out_l[block + i] = out_l[block + i] + sar(z * l, 4);
+        out_r[block + i] = out_r[block + i] + sar(z * r, 4);
+        to_hall[i] = to_hall[i] + sar(z * hall, 4);
+        to_choir[i] = to_choir[i] + sar(z * far, 4);
+        let next: u64 = zext(part, 64) + step;
+        part = next[31:0];
+        at = at + next[63:32];
+        if at >= to && loops == 1 { at = from + (at - to) % (to - from); round = 1; }
+      }
+    }
+    if at >= to { v_state[k] = 0; }
+    v_at[k] = at;
+    v_part[k] = part;
+    v_round[k] = round;
+    v_low[k] = low;
+    v_band[k] = band;
+    if EFFECTS == 1 && (hall != 0 || far != 0) { ringing = 1400; }
+  }
+
+  proc begin_block() {
+    let block: u32 = half == 1 ? 0 : 64;
+    for i: u32 in 0..64 { out_l[block + i] = 0; out_r[block + i] = 0; to_hall[i] = 0; to_choir[i] = 0; }
+    busy = 1;
+    turn = 0;
+  }
+  // Adds the chorus and the reverberation to the block that is made.
+  proc end_block() {
+    busy = 0;
+    ready = 1;
+    if ringing == 0 { return; }
+    ringing = ringing - 1;
+    let block: u32 = half == 1 ? 0 : 64;
+    for i: u32 in 0..64 {
+      choir[choir_at + i] = to_choir[i];
+      choir_wave = choir_wave + 38956;          // 0.4 times in a second
+      for side: u32 in 0..2 {
+        let back: u32 = 34603008 + bank_wave(choir_wave + (side == 0 ? 0 : 0x80000000)) * 264; // samples, times 2^16
+        let at: u32 = choir_at + i - (back >> 16);
+        let near: u32 = choir[at & 2047];
+        let mixed: u32 = near + sar((choir[(at - 1) & 2047] - near) * zext(back[15:8], 32), 8);
+        if side == 0 { out_l[block + i] = out_l[block + i] + mixed; } else { out_r[block + i] = out_r[block + i] + mixed; }
+      }
+    }
+    choir_at = (choir_at + 64) & 2047;
+    for side: u32 in 0..2 {
+      for i: u32 in 0..64 {
+        let at: u32 = hall_at + i;
+        var all: u32 = 0;
+        for k: u32 in 0..8 {
+          let place: u32 = ((side << 3) + k) << 11;
+          let old: u32 = ring[place + ((at - zext(BANK_COMBS[k], 32) - side * 23) & 2047)];
+          let kept: u32 = sar(old * 205 + ring_low[(side << 3) + k] * 51, 8);
+          ring_low[(side << 3) + k] = kept;
+          ring[place + (at & 2047)] = sar(to_hall[i], 6) + sar(kept * 215, 8);
+          all = all + old;
+        }
+        for k: u32 in 0..4 {
+          let place: u32 = ((side << 2) + k) << 10;
+          let old: u32 = pass[place + ((at - zext(BANK_PASSES[k], 32) - side * 23) & 1023)];
+          pass[place + (at & 1023)] = all + sar(old, 1);
+          all = old - all;
+        }
+        if side == 0 { out_l[block + i] = out_l[block + i] + 2 * all; } else { out_r[block + i] = out_r[block + i] + 2 * all; }
+      }
+    }
+    hall_at = (hall_at + 64) & 2047;
+  }
+
+  proc let_go_all(c: u32, now: u1) {
+    for i: u32 in 0..NOTES { if v_state[i] != 0 && v_channel[i] == c[11:0] { if now == 1 { v_state[i] = 0; } else { if v_held[i] != 0 { let_go(i); } } } }
+  }
+  proc control(c: u32, a: u7, b: u7) {
+    c_control[(c << 7) + zext(a, 32)] = b;
+    match a {
+      6 | 38 => {
+        let whole: u32 = zext(c_control[(c << 7) + 6], 32);
+        let part: u32 = zext(c_control[(c << 7) + 38], 32);
+        match c_asked[c] {
+          0 => { c_reach[c] = (whole * 100 + part)[15:0]; }
+          1 => { c_fine[c] = sar(((whole << 7) + part - 8192) * 100, 5); }
+          2 => { if a == 6 { c_coarse[c] = (whole - 64) * 25600; } }
+          _ => { }
+        }
+      }
+      64 => { if b < 64 { for i: u32 in 0..NOTES { if v_state[i] != 0 && v_held[i] == 2 && v_channel[i] == c[11:0] { let_go(i); } } } }
+      98 | 99 => { c_asked[c] = 0x3FFF; }
+      100 => { c_asked[c][6:0] = b; }
+      101 => { c_asked[c][13:7] = b; }
+      120 => { let_go_all(c, 1); }
+      123 | 124 | 125 | 126 | 127 => { let_go_all(c, 0); }
+      121 => {
+        for i: u32 in 0..128 { c_key[(c << 7) + i] = 0; }
+        c_control[(c << 7) + 1] = 0;
+        c_control[(c << 7) + 11] = 127;
+        for i: u32 in 64..70 { c_control[(c << 7) + i] = 0; }
+        c_press[c] = 0;
+        c_bend[c] = 8192;
+        c_asked[c] = 0x3FFF;
+      }
+      _ => { }
+    }
+  }
+  proc reset(port: u32) {
+    for i: u32 in 0..16 {
+      let c: u32 = (port << 4) + i;
+      let_go_all(c, 1);
+      for a: u32 in 0..128 {
+        c_key[(c << 7) + a] = 0;
+        match a {
+          7 => { c_control[(c << 7) + a] = 100; }
+          10 => { c_control[(c << 7) + a] = 64; }
+          11 => { c_control[(c << 7) + a] = 127; }
+          91 => { c_control[(c << 7) + a] = 40; }
+          _ => { c_control[(c << 7) + a] = 0; }
+        }
+      }
+      c_press[c] = 0;
+      c_bend[c] = 8192;
+      c_reach[c] = 200;
+      c_fine[c] = 0;
+      c_coarse[c] = 0;
+      c_asked[c] = 0x3FFF;
+      c_changed[c] = c_changed[c] + 1;
+      choose(c, 0);
+    }
+  }
+  proc message(m: u32) {
+    let c: u32 = zext(cat(m[31:24], m[19:16]), 32);
+    let a: u7 = m[14:8];
+    let b: u7 = m[6:0];
+    if m[23:20] != 8 && m[23:20] != 9 && c < CHANNELS { c_changed[c] = c_changed[c] + 1; }
+    match m[23:20] {
+      8 | 9 => {
+        for i: u32 in 0..NOTES {
+          if v_state[i] != 0 && v_held[i] == 1 && v_channel[i] == c[11:0] && v_note[i] == a {
+            if m[23:20] == 9 && b != 0 || c_control[(c << 7) + 64] < 64 { let_go(i); } else { v_held[i] = 2; }
+          }
+        }
+        if m[23:20] == 9 && b != 0 { note_on(c, a, b); }
+      }
+      10 => { c_key[(c << 7) + zext(a, 32)] = b; }
+      11 => { control(c, a, b); }
+      12 => { choose(c, a); }
+      13 => { c_press[c] = a; }
+      14 => { c_bend[c] = cat(b, a); }
+      15 => { if m[19:16] == 15 { reset(zext(m[31:24], 32)); } }
+      _ => { }
+    }
+  }
+  fn sample(v: u32) -> u32 { let s: u32 = sar(v, 8); return sgt(s, 32767) ? 32767 : (slt(s, 0 - 32768) ? 0 - 32768 : s); }
+
+  comb { works = known != size || (ready == 0 && size != 0) || task == 1; }
+
+  tick {
+    if known != size { known = size; open(); }
+    if ready == 0 {
+      if busy == 0 {
+        // What was said is heard from the next block on.
+        for i: u32 in 0..64 {
+          if said_from != said_to { message(said[said_from]); said_from = said_from + 1; }
+        }
+        if said_from == said_to { begin_block(); }
+      } else {
+        for i: u32 in 0..64 { if zext(turn, 32) < NOTES { if v_state[turn] == 0 { turn = turn + 1; } } }
+        if zext(turn, 32) < NOTES { sound_voice(zext(turn, 32)); turn = turn + 1; } else { end_block(); }
+      }
+    }
+    if task == 1 {
+      if heard < 64 {
+        let at: u32 = (half == 1 ? 64 : 0) + zext(heard, 32);
+        left = sample(out_l[at]);
+        right = sample(out_r[at]);
+        heard = heard + 1;
+        task = 0;
+      } else {
+        if ready == 1 { half = ~half; heard = 0; ready = 0; }
+      }
+    }
+  }
+}

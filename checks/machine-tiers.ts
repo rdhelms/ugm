@@ -262,6 +262,7 @@ export const MACHINES = [
   'snk-z80',
   'snk68',
   'socrates',
+  'sound-bank',
   'sound-circuit',
   'soundblaster',
   'spc700',

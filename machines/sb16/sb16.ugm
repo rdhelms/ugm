@@ -24,9 +24,12 @@
 // (`isa_data`) as the controller writes the card, and gives `adc` as it reads it.
 //
 // Sounds: the DSP's two channels (`left`, `right`, two's complement 16-bit samples) at about 44.1 kHz, a sample every
-// SPAN ticks (`dsp_sample`), and the FM chip's (`fm_left`, `fm_right`), each a sound of its own. The mixer's volumes, gains and
-// tone are kept and read back, but do not change either sound: how the card's amplifier sums its sources is not
-// described.
+// SPAN ticks (`dsp_sample`), and the FM chip's (`fm_left`, `fm_right`). The card's mixer sets how loud each is heard:
+// `voice_left` and `voice_right` are the DSP's after it, `music_left` and `music_right` the FM chip's, and `board_out_left`,
+// `disc_out_left` and their right ones those of a board on the card's MIDI connector (`board_left`, `board_right`) and of
+// the CD-ROM drive's audio cable (`disc_left`, `disc_right`): as loud as they come in with the volumes of the source and
+// of the master at 0 dB. The five are not summed, as each has samples of its own rate; and of the mixer's settings, the gains,
+// the tone and the speaker's volume are kept and read back, but do not change the sounds.
 //
 // Source: the Sound Blaster Series Hardware Programming Guide (Creative Technology, 1993): the SB16's ports (its
 // appendix A), the BLASTER setting, the DSP's 4.xx commands, the sharing of the interrupt and registers 80h-82h, the
@@ -41,6 +44,10 @@ component sound_blaster_16(CLOCK: u32 = 33000000) {
   in dma_ior: u1;
   in dma_iow: u1;
   in stick: u6;            // the joystick port's stick (game_port)
+  in board_left: u16;
+  in board_right: u16;
+  in disc_left: u16;
+  in disc_right: u16;
   out hit: u1;
   out dout: u16;           // a port's byte, or the DSP's sample for an input transfer
   out irq: u16;            // bit n: interrupt request n
@@ -51,6 +58,14 @@ component sound_blaster_16(CLOCK: u32 = 33000000) {
   out fm_sample: u1;
   out fm_left: u16;
   out fm_right: u16;
+  out voice_left: u16;
+  out voice_right: u16;
+  out music_left: u16;
+  out music_right: u16;
+  out board_out_left: u16;
+  out board_out_right: u16;
+  out disc_out_left: u16;
+  out disc_out_right: u16;
   out midi: u8;            // the MPU-401's MIDI output byte, in the tick that `midi_sent` is 1
   out midi_sent: u1;
   out acked: u1;           // the DMA controller acknowledges one of the card's channels: `dout` is the DSP's sample
@@ -81,6 +96,9 @@ component sound_blaster_16(CLOCK: u32 = 33000000) {
   fn dma16(sel: u8) -> u8 {
     return sel[5] == 1 ? 8'h20 : (sel[6] == 1 ? 8'h40 : (sel[7] == 1 ? 8'h80 : 8'h00));
   }
+
+  // A sample as loud as the mixer lets it through.
+  fn heard(sample: u16, gain: u16) -> u16 { return ((sext(sample, 32) * zext(gain, 32)) >> 15)[15:0]; }
 
   comb {
     let p: u10 = addr[9:0];
@@ -129,6 +147,14 @@ component sound_blaster_16(CLOCK: u32 = 33000000) {
     fm_sample = fm_time + FM_STEP >= FM_SPAN;
     fm_left = opl.out_a;
     fm_right = opl.out_b;
+    voice_left = heard(dsp.left, mixer.voice_l);
+    voice_right = heard(dsp.right, mixer.voice_r);
+    music_left = heard(opl.out_a, mixer.midi_l);
+    music_right = heard(opl.out_b, mixer.midi_r);
+    board_out_left = heard(board_left, mixer.midi_l);
+    board_out_right = heard(board_right, mixer.midi_r);
+    disc_out_left = mixer.disc_on_l == 1 ? heard(disc_left, mixer.disc_l) : 0;
+    disc_out_right = mixer.disc_on_r == 1 ? heard(disc_right, mixer.disc_r) : 0;
     midi = mpu.midi;
     midi_sent = mpu.sent;
     acked = on8 == 1 || on16 == 1;
@@ -170,6 +196,21 @@ component ct1745 {
   out dout: u8;
   out irq_select: u8;
   out dma: u8;
+  // How much of the DSP's sound, of the FM chip's and the MIDI connector's, and of the CD-ROM drive's is heard at the left
+  // and the right, times 2^15: the source's volume and the master's, of 32 levels in 2 dB steps from -62 dB; and whether
+  // the switches of 3Ch let the drive's through (bit 2 the left, bit 1 the right).
+  out voice_l: u16;
+  out voice_r: u16;
+  out midi_l: u16;
+  out midi_r: u16;
+  out disc_l: u16;
+  out disc_r: u16;
+  out disc_on_l: u1;
+  out disc_on_r: u1;
+  const LEVELS: u16[32] = [ // 10^((2 n - 62) / 20), times 2^15
+    26, 33, 41, 52, 65, 82, 104, 130, 164, 207, 260, 328, 413, 519, 654, 823,
+    1036, 1305, 1642, 2068, 2603, 3277, 4125, 5193, 6538, 8231, 10362, 13045, 16423, 20675, 26029, 32768
+  ];
   // Its registers at power-on and after a reset.
   const DEFAULTS: u8[256] = [
     0 ; 0x30, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0 ; 6, 0x1F, 0x15, 0x0B, 0 ; 5, 0x80, 0x80, 0x80, 0x80,
@@ -198,6 +239,16 @@ component ct1745 {
       (index == 0x0A ? (mic < 10 ? 8'h00 : zext(((mic - 10) / 3)[2:0], 8)) : r[index]));
     irq_select = r[0x80];
     dma = r[0x81];
+    let l_all: u32 = zext(LEVELS[r[0x30][7:3]], 32);
+    let r_all: u32 = zext(LEVELS[r[0x31][7:3]], 32);
+    voice_l = (zext(LEVELS[r[0x32][7:3]], 32) * l_all >> 15)[15:0];
+    voice_r = (zext(LEVELS[r[0x33][7:3]], 32) * r_all >> 15)[15:0];
+    midi_l = (zext(LEVELS[r[0x34][7:3]], 32) * l_all >> 15)[15:0];
+    midi_r = (zext(LEVELS[r[0x35][7:3]], 32) * r_all >> 15)[15:0];
+    disc_l = (zext(LEVELS[r[0x36][7:3]], 32) * l_all >> 15)[15:0];
+    disc_r = (zext(LEVELS[r[0x37][7:3]], 32) * r_all >> 15)[15:0];
+    disc_on_l = r[0x3C][2];
+    disc_on_r = r[0x3C][1];
   }
 
   tick {

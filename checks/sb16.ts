@@ -27,6 +27,10 @@
 //                                     is IRQ 10, and with 81h 28h 8-bit transfers ask on channel 3
 //   the CT1745 (4)                    30h reads C0h and 22h CCh at power-on; 22h FFh sets 30h and 31h to F8h; 3Ch,
 //                                     3Dh, 3Eh and 44h read 1Fh, 15h, 0Bh and 80h; a write to 00h restores them all
+//   the volumes (4)                   each step of 30h-37h (their bits 7-3) is 2 dB, from -62 dB to 0 dB: a sample of the
+//                                     DSP follows 32h and 33h, one of the MIDI connector's board 34h and 35h, one of the
+//                                     CD's 36h and 37h, and all of them 30h and 31h, left and right by themselves; bits
+//                                     2 and 1 of 3Ch switch the CD's left and right off
 //   the MPU-401 in UART mode (5)      FFh (outside UART mode) puts FEh at 330h, with interrupt 5 and bit 2 of register
 //                                     82h until 330h is read; 3Fh too; in UART mode a byte written to 330h is sent,
 //                                     outside it it is not
@@ -281,6 +285,35 @@ const GUIDE: Rule[] = [
     c.mixer(0x00, 0x00);
     want(0x30, 0xC0);
     want(0x3C, 0x1F);
+    return bad.join('; ');
+  }],
+  ['the volumes', (c) => {
+    const bad: string[] = [];
+    c.reset();
+    c.dsp(0x10, 0xFF);
+    c.s.run(CLOCK / 5000);
+    c.s.setInput('board_left', BigInt(-20000 & 0xFFFF));
+    c.s.setInput('board_right', 20000n);
+    c.s.setInput('disc_left', 30000n);
+    c.s.setInput('disc_right', BigInt(-30000 & 0xFFFF));
+    const sources: [string, string, number, number][] = [
+      ['the DSP', 'voice', 0x32, 32512], ['the DSP', 'voice', 0x33, 32512], ['the board', 'board_out', 0x34, -20000], ['the board', 'board_out', 0x35, 20000],
+      ['the CD', 'disc_out', 0x36, 30000], ['the CD', 'disc_out', 0x37, -30000]];
+    for (const [master, own] of [[31, 31], [31, 24], [24, 31], [24, 24], [31, 0], [16, 28], [5, 30]]) {
+      for (const [name, output, register, sample] of sources) {
+        const side = register & 1;
+        // The other side's volumes are at their lowest, so that a side that follows the other's is found out.
+        for (const [index, v] of [[0x30 + side, master], [0x31 - side, 0], [register, own], [register ^ 1, 0]]) c.mixer(index, v << 3);
+        const got = signed16(c.sig(`${output}_${side === 0 ? 'left' : 'right'}`));
+        const want = sample * 10 ** ((2 * (master + own) - 124) / 20);
+        if (Math.abs(got - want) > 2 + Math.abs(want) / 100) bad.push(`${name}'s ${sample} with ${hex(register)} at ${own} and the master at ${master} is ${got}, not ${want.toFixed(0)}`);
+      }
+    }
+    for (const r of [0x30, 0x31, 0x36, 0x37]) c.mixer(r, 0xF8);
+    for (const [v, left, right] of [[0x04, true, false], [0x02, false, true], [0x00, false, false]] as [number, boolean, boolean][]) {
+      c.mixer(0x3C, v);
+      if ((c.sig('disc_out_left') !== 0) !== left || (c.sig('disc_out_right') !== 0) !== right) bad.push(`3Ch ${hex(v)} does not switch the CD so`);
+    }
     return bad.join('; ');
   }],
   ['the MPU-401 in UART mode', (c) => {

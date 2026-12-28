@@ -46,6 +46,10 @@
 // with became a procedure of its own and the clocks of ENTER's levels were added in `clocks`, and when the x87 was given
 // its access to memory at once, which with TICK 0 is never taken (`fdirect` is 0). With these undone, each canonical form
 // is the one pinned before.
+//
+// dos_pc's pin was taken again when the PCs with a Sound Blaster 16 were given a sound bank module (machines/sound-bank), of
+// which dos_pc has nothing: but its memories name the tables of their first values by the tables' numbers in the whole
+// description, which that module's tables changed. Without the module's file the canonical form is the one pinned before.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
@@ -68,7 +72,7 @@ const PINS: [string, string, string][] = [
   ['ibmpc', 'ibm_pc_xt_vga', '7537d4810dbdf7822c9cf34f4d7beccba9f680e645faaa211e3af6afc737b5ee'],
   ['ibmpc', 'ibm_pc_xt_vga_adlib', '28185f15b91093d7b7e553076403b290789a1e1c54dde2ce1c7c3d417c812418'],
   ['ibmpc', 'ibm_pc_xt_vga_sb', '8bb0c88ac6e7aa90884586758d21d0e3ceb5eaf1d8c9441c56b78d30b3eefc89'],
-  ['dos-pc', 'dos_pc', '903f0fb1e5ad2c16b1f6e14842f9418c02c44207e40afd5fedfbf2b882ccbcce'],
+  ['dos-pc', 'dos_pc', 'e4c6c2968f1da55b05d6d19f3b8fbb4a7756546914c7ee06807cc36a12653926'],
 ];
 
 for (const [dir, root, pinned] of PINS) {

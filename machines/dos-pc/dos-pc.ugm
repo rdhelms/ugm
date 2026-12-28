@@ -539,6 +539,8 @@ component at_cd_card(TICKS: u32) {
   out dout: u16;
   out io16: u1;
   out irq: u1;
+  out left: u16;           // the disc's sound, which goes by a cable of its own to a sound card
+  out right: u16;
   wire drive_runs: u1;
   inst drive: atapi_cdrom clock drive_runs;
   reg part: u32;           // of a sample of the disc's sound, in parts of TICKS
@@ -557,6 +559,8 @@ component at_cd_card(TICKS: u32) {
     dout = drive.dout;
     io16 = p == 0x170;
     irq = drive.irq;
+    left = drive.left;
+    right = drive.right;
   }
 
   tick {
@@ -666,7 +670,8 @@ component dos_pc_486_svga = dos_pc(GEN = 4, CLOCK = 33000000, BCLK = 4, CYCLE8 =
 // serial port at COM1 (machines/ibmpc, serial_card) with a Microsoft serial mouse on it (machines/serialmouse), which
 // the host moves and clicks as a pointer over the screen, each of the screen's pixels one count of the mouse: the same
 // board and cards otherwise, with the same parameters. Its sounds are the speaker's, the DSP's two channels
-// (`voice`), the FM chip's two (`fm`) and the disc's (`disc_sound`), each its own (machines/sb16 says why); the joystick is joystick A of the card's
+// (`voice`), the FM chip's two (`fm`), those of a board on the card's MIDI connector that plays General MIDI with the sound bank it
+// holds (`midi`; machines/sound-bank, silent without a bank), and the disc's (`disc_sound`), each as loud as the card's mixer lets it through; the joystick is joystick A of the card's
 // port (`joystick`: bit 0 up, 1 down, 2 left, 3 right, 4 and 5 its buttons). The card's interrupt and DMA requests
 // are the card's (its mixer selects them: IRQ 5, DMA channels 1 and 5 at power-on), on the board's I/O channel; its
 // DMA transfers are the board's DMA controllers' (the second's channels 5-7 move words).
@@ -685,6 +690,7 @@ component dos_pc_sb16(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: 
   inst cd_card: at_cd_card(TICKS = TICKS);
   inst rom_card: at_rom_card;
   inst blaster: sound_blaster_16(CLOCK = TICKS);
+  inst synth_board: midi_board(TICKS = TICKS);
   inst serial: serial_card(TICKS = TICKS);
   inst serial_mouse: ms_serial_mouse(TICKS = TICKS);
 
@@ -695,12 +701,14 @@ component dos_pc_sb16(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: 
   host video screen(memory = card.screen, width = 640, height = 480, frame = card.frame, shown_width = card.columns,
     shown_height = card.rows, pixel_shape = [card.across, card.down]);
   host audio speaker(samples = TICKS, seconds = SPAN, strobe = board.sample, channels = [board.level]);
-  host audio voice(samples = TICKS, seconds = SPAN, strobe = blaster.dsp_sample, channels = [blaster.left, blaster.right]);
-  host audio fm(samples = 4772727, seconds = 96, strobe = blaster.fm_sample, channels = [blaster.fm_left, blaster.fm_right]);
-  host audio disc_sound(samples = 44100, seconds = 1, strobe = cd_card.drive.strobe, channels = [cd_card.drive.left, cd_card.drive.right]);
+  host audio voice(samples = TICKS, seconds = SPAN, strobe = blaster.dsp_sample, channels = [blaster.voice_left, blaster.voice_right]);
+  host audio fm(samples = 4772727, seconds = 96, strobe = blaster.fm_sample, channels = [blaster.music_left, blaster.music_right]);
+  host audio midi(samples = 44100, seconds = 1, strobe = synth_board.sample, channels = [blaster.board_out_left, blaster.board_out_right]);
+  host audio disc_sound(samples = 44100, seconds = 1, strobe = cd_card.drive.strobe, channels = [blaster.disc_out_left, blaster.disc_out_right]);
   host media bios(memory = board.bios);
   host media cmos(memory = board.rtc.ram);
   host media video_bios(memory = card.rom);
+  host media sound_bank(memory = synth_board.bank, length = synth_board.size, optional = 1);
   host media option_rom(memory = rom_card.rom, length = rom_card.size, optional = 1);
   host media drive_a(memory = board.fdc.disk0, length = board.fdc.size0, optional = 1, removable = 1);
   host media drive_b(memory = board.fdc.disk1, length = board.fdc.size1, optional = 1, removable = 1);
@@ -743,6 +751,12 @@ component dos_pc_sb16(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: 
     blaster.dma_ior = board.isa_dma_ior;
     blaster.dma_iow = board.isa_dma_iow;
     blaster.stick = joystick;
+    blaster.board_left = synth_board.left;
+    blaster.board_right = synth_board.right;
+    blaster.disc_left = cd_card.left;
+    blaster.disc_right = cd_card.right;
+    synth_board.midi = blaster.midi;
+    synth_board.sent = blaster.midi_sent;
     serial.addr = board.isa_addr;
     serial.data = board.isa_data[7:0];
     serial.ior = board.isa_ior;
