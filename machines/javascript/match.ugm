@@ -1,0 +1,337 @@
+// Finds where a pattern stands in a string. The library makes a program from the pattern: a list of numbers, instructions with what they
+// need after them. A step of the machine carries out one of them, or takes back one thing when the way that was tried ended.
+
+extend javascript {
+  const MATCH: u4 = 9;            // a state of `doing`
+
+  const M_END: u32 = 0;
+  const M_CHAR: u32 = 1;          // this character
+  const M_LINE: u32 = 2;          // any but the end of a line
+  const M_ANY: u32 = 3;
+  const M_SET: u32 = 4;           // one of so many ranges, or (1) none of them; the ranges
+  const M_SPLIT: u32 = 5;         // goes on, and if that fails, there
+  const M_LATE: u32 = 6;          // goes on there, and if that fails, here
+  const M_JUMP: u32 = 7;
+  const M_SAVE: u32 = 8;          // the place is this value
+  const M_CLEAR: u32 = 9;         // values from .. to are none
+  const M_START: u32 = 10;        // of the string, or (1) of a line
+  const M_STOP: u32 = 11;
+  const M_WORD: u32 = 12;         // (1) the edge of a word, (0) none
+  const M_BACK: u32 = 13;         // what the group got
+  const M_LOOK: u32 = 14;         // what follows up to M_LOOKED must match, or (1) must not; then it goes on there, from the same place
+  const M_LOOKED: u32 = 15;
+  const M_ZERO: u32 = 16;         // counter = 0
+  const M_LOOP: u32 = 17;         // counter, least, most, greedy, where it goes on after the loop
+  const M_MORE: u32 = 18;         // counter + 1
+  const M_MARK: u32 = 19;         // counter = the place
+  const M_MOVED: u32 = 20;        // fails if the place is still that
+  const M_RUN: u32 = 21;          // least, most: as many characters as there are of the kind that the next instruction takes, or fewer if that fails
+  const LEFTWARDS: u32 = 32;      // of an instruction that reads the character before the place
+
+  reg match_code: u32;            // where the program's first number is in `heap`
+  reg match_pc: u32;
+  reg match_text: u32;            // the string
+  reg match_n: u32;
+  reg match_at: u32;
+  reg match_from: u32;
+  reg match_groups: u32;
+  reg match_counters: u32;        // where the counters begin among the values
+  reg match_to: u32;              // the place in `stack` for the result
+  reg sticky: u1;                 // it must stand at match_from
+  reg by_points: u1;              // characters are code points, not units
+  reg any_case: u1;
+  const MATCH_VALUES: u32 = 8192;
+  mem match_values: u32[MATCH_VALUES];
+  // What is taken back when a way ends: 0 a place to go on (instruction 61..32, place 31..0); 1 a value (its number 61..32, what it was);
+  // 2 a look: whether it is negative (61), where it goes on (60..32), its place; under it 3: which entry was the look around it; 3 with bit 61:
+  // a run of characters: where it goes on, and the last place that was tried; under it 3: the first place that it may give back.
+  const TRIES: u32 = 1048576;
+  mem tries: u64[TRIES];
+  reg tried: u32;
+  reg look: u32;                  // the entry of the innermost look + 1
+
+  proc begin_match(to: u32, code0: u64, text0: u64, from: u32, how: u32, groups: u32, counters: u32) {
+    flatten(text0[31:0]);
+    match_text = flat;
+    match_code = elements_of(code0[31:0]) + 1;
+    match_n = len_of(flat);
+    match_from = from;
+    sticky = how[0];
+    by_points = how[1];
+    any_case = how[2];
+    match_groups = groups;
+    match_counters = groups * 2;
+    if groups * 2 + counters >= MATCH_VALUES { fault(F_LONG, UNDEFINED); return; }
+    match_to = to;
+    start_match();
+    doing = MATCH;
+  }
+  proc start_match() {
+    match_pc = 0;
+    match_at = match_from;
+    tried = 0;
+    look = 0;
+    clear_groups(0, match_groups * 2);
+    match_values[0] = match_from;
+  }
+  proc clear_groups(from: u32, to: u32) { for i: u32 in 0..MATCH_VALUES { if from + i >= to { return; } match_values[from + i] = 0xFFFFFFFF; } }
+  fn word_at(i: u32) -> u32 { return heap[match_code + match_pc + i][31:0]; }
+  proc try_later(kind: u2, a: u32, b: u32) {
+    if tried + 2 >= TRIES { fault(F_STACK, UNDEFINED); doing = RUN; return; }
+    tries[tried] = cat(kind, a[29:0], b);
+    tried = tried + 1;
+  }
+  proc put_value(i: u32, v: u32) {
+    // (Nothing is taken back when there is nothing to go back to.)
+    if tried != 0 { try_later(1, i, match_values[i]); }
+    match_values[i] = v;
+  }
+
+  // The character at the place, and where the next one is; `seen_none` at the end.
+  reg seen: u32;
+  reg seen_next: u32;
+  reg seen_none: u1;
+  proc see(back: u1) {
+    seen_none = back == 1 ? match_at == 0 : match_at >= match_n;
+    if seen_none == 1 { return; }
+    let c: u16 = unit(match_text, back == 1 ? match_at - 1 : match_at);
+    seen = zext(c, 32);
+    seen_next = back == 1 ? match_at - 1 : match_at + 1;
+    if by_points == 0 { return; }
+    if back == 0 && c[15:10] == 0b110110 && match_at + 1 < match_n {
+      let d: u16 = unit(match_text, match_at + 1);
+      if d[15:10] == 0b110111 { seen = zext(cat(c[9:0], d[9:0]), 32) + 0x10000; seen_next = match_at + 2; }
+    }
+    if back == 1 && c[15:10] == 0b110111 && match_at > 1 {
+      let d: u16 = unit(match_text, match_at - 2);
+      if d[15:10] == 0b110110 { seen = zext(cat(d[9:0], c[9:0]), 32) + 0x10000; seen_next = match_at - 2; }
+    }
+  }
+  fn is_line_end(c: u32) -> u1 { return c == 10 || c == 13 || c == 0x2028 || c == 0x2029; }
+  fn folded(c: u32) -> u32 { // the character that stands for all that differ only in being capital or small
+    if c > 0xFFFF { return c >= 0x10428 && c < 0x10450 ? c - 40 : c; }
+    if by_points == 1 {
+      if c == 0x17F { return 0x53; }
+      if c == 0x212A { return 0x4B; }
+      if c == 0x2126 { return 0x3A9; }
+      if c == 0x1E9E { return 0xDF; }
+    }
+    let u: u16 = capital_letter(c[15:0]);
+    return c >= 128 && u < 128 ? c : zext(u, 32);
+  }
+  fn in_ranges(c: u32, from: u32, n: u32) -> u1 {
+    var lo: u32 = 0;
+    var hi: u32 = n;
+    for i: u32 in 0..12 {
+      if lo >= hi { return 0; }
+      let m: u32 = lo + hi >> 1;
+      if c < heap[from + 2 * m][31:0] { hi = m; } else if c > heap[from + 2 * m + 1][31:0] { lo = m + 1; } else { return 1; }
+    }
+    return 0;
+  }
+  fn in_set(c: u32, from: u32, n: u32) -> u1 {
+    if in_ranges(c, from, n) == 1 { return 1; }
+    if any_case == 0 { return 0; }
+    let f: u32 = folded(c);
+    if in_ranges(f, from, n) == 1 { return 1; }
+    if f > 0xFFFF { return in_ranges(f + 40, from, n); }
+    if in_ranges(zext(small_letter(f[15:0]), 32), from, n) == 1 { return zext(small_letter(f[15:0]), 32) < 128 || c >= 128 || by_points == 1; }
+    if by_points == 1 { return (f == 0x53 && in_ranges(0x17F, from, n) == 1) || (f == 0x4B && in_ranges(0x212A, from, n) == 1) || (f == 0x3A9 && in_ranges(0x2126, from, n) == 1); }
+    return 0;
+  }
+  fn is_word_unit(i: u32) -> u1 {
+    if i >= match_n { return 0; }
+    let c: u16 = unit(match_text, i);
+    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || c == 95 || (c >= 97 && c <= 122) || (by_points == 1 && any_case == 1 && (c == 0x17F || c == 0x212A));
+  }
+
+  proc match_step() {
+    let w: u32 = word_at(0);
+    let a: u32 = word_at(1);
+    let back: u1 = w[5];
+    match w & 31 {
+      M_END => { end_match(); }
+      M_CHAR => {
+        see(back);
+        if seen_none == 0 && (seen == a || (any_case == 1 && folded(seen) == folded(a))) { match_at = seen_next; match_pc = match_pc + 2; } else { turn_back(); }
+      }
+      M_LINE => { see(back); if seen_none == 0 && is_line_end(seen) == 0 { match_at = seen_next; match_pc = match_pc + 1; } else { turn_back(); } }
+      M_ANY => { see(back); if seen_none == 0 { match_at = seen_next; match_pc = match_pc + 1; } else { turn_back(); } }
+      M_SET => {
+        see(back);
+        if seen_none == 0 && in_set(seen, match_code + match_pc + 3, a) != word_at(2)[0] { match_at = seen_next; match_pc = match_pc + 3 + 2 * a; } else { turn_back(); }
+      }
+      M_SPLIT => { try_later(0, a, match_at); match_pc = match_pc + 2; }
+      M_LATE => { try_later(0, match_pc + 2, match_at); match_pc = a; }
+      M_JUMP => { match_pc = a; }
+      M_SAVE => { put_value(a, match_at); match_pc = match_pc + 2; }
+      M_CLEAR => {
+        let to: u32 = word_at(2);
+        for i: u32 in 0..MATCH_VALUES { if a + i < to { if match_values[a + i] != 0xFFFFFFFF { put_value(a + i, 0xFFFFFFFF); } } }
+        match_pc = match_pc + 3;
+      }
+      M_START => {
+        if match_at == 0 || (a == 1 && is_line_end(zext(unit(match_text, match_at - 1), 32)) == 1) { match_pc = match_pc + 2; } else { turn_back(); }
+      }
+      M_STOP => {
+        if match_at == match_n || (a == 1 && is_line_end(zext(unit(match_text, match_at), 32)) == 1) { match_pc = match_pc + 2; } else { turn_back(); }
+      }
+      M_WORD => {
+        let edge: u1 = (match_at > 0 && is_word_unit(match_at - 1) == 1) != is_word_unit(match_at);
+        if edge == a[0] { match_pc = match_pc + 2; } else { turn_back(); }
+      }
+      M_BACK => { match_back(back, a); }
+      M_LOOK => {
+        try_later(3, 0, look);
+        try_later(2, cat(2'd0, a[0], word_at(2)[28:0]), match_at);
+        look = tried;
+        match_pc = match_pc + 3;
+      }
+      M_RUN => {
+        let on: u32 = match_pc + 3;
+        let k: u32 = word_at(3) & 31;
+        let next: u32 = on + (k == M_CHAR ? 2 : (k == M_SET ? 3 + 2 * word_at(4) : 1));
+        let most_places: u32 = word_at(2);
+        var count: u32 = 0;
+        var first_place: u32 = match_at;
+        var on_: u1 = 1;
+        for i: u32 in 0..HEAP {
+          if on_ == 1 {
+            if count == a { first_place = match_at; }
+            if count == most_places { on_ = 0; } else {
+              see(0);
+              if seen_none == 0 && takes(k) == 1 { match_at = seen_next; count = count + 1; } else { on_ = 0; }
+            }
+          } else {
+            if count < a { turn_back(); return; }
+            if match_at != first_place { try_later(3, 0, first_place); try_later(3, 0x20000000 | next, match_at); }
+            match_pc = next;
+            return;
+          }
+        }
+      }
+      M_LOOKED => { end_look(); }
+      M_ZERO => { put_value(match_counters + a, 0); match_pc = match_pc + 2; }
+      M_LOOP => {
+        let c: u32 = match_values[match_counters + a];
+        if c < word_at(2) { match_pc = match_pc + 6; }
+        else if c >= word_at(3) { match_pc = word_at(5); }
+        else if word_at(4) == 1 { try_later(0, word_at(5), match_at); match_pc = match_pc + 6; }
+        else { try_later(0, match_pc + 6, match_at); match_pc = word_at(5); }
+      }
+      M_MORE => { put_value(match_counters + a, match_values[match_counters + a] + 1); match_pc = match_pc + 2; }
+      M_MARK => { put_value(match_counters + a, match_at); match_pc = match_pc + 2; }
+      _ => { // M_MOVED: marks of a counted loop are followed by the counter and how often it must run, which can be without moving
+        if match_values[match_counters + a] == match_at && (w[6] == 0 || match_values[match_counters + word_at(2)] >= word_at(3)) { turn_back(); }
+        else { match_pc = match_pc + (w[6] == 1 ? 4 : 2); }
+      }
+    }
+  }
+  // Whether the instruction after an M_RUN, of kind k, takes the character that is seen.
+  fn takes(k: u32) -> u1 {
+    match k {
+      M_CHAR => { return seen == word_at(4) || (any_case == 1 && folded(seen) == folded(word_at(4))); }
+      M_LINE => { return is_line_end(seen) == 0; }
+      M_SET => { return in_set(seen, match_code + match_pc + 6, word_at(4)) != word_at(5)[0]; }
+      _ => { return 1; }
+    }
+  }
+  proc match_back(back: u1, g: u32) {
+    let from: u32 = match_values[2 * g];
+    let to: u32 = match_values[2 * g + 1];
+    if from == 0xFFFFFFFF || to == 0xFFFFFFFF || from == to { match_pc = match_pc + 2; return; }
+    let n: u32 = to - from;
+    if back == 1 ? n > match_at : n > match_n - match_at { turn_back(); return; }
+    let at: u32 = back == 1 ? match_at - n : match_at;
+    for i: u32 in 0..HEAP {
+      if i >= n { match_at = back == 1 ? at : at + n; match_pc = match_pc + 2; return; }
+      let x: u32 = zext(unit(match_text, from + i), 32);
+      let y: u32 = zext(unit(match_text, at + i), 32);
+      if x != y && (any_case == 0 || folded(x) != folded(y)) { turn_back(); return; }
+    }
+  }
+  proc end_look() { // what it looks for is there
+    let l: u32 = look - 1;
+    let e: u64 = tries[l];
+    let outer_look: u32 = tries[l - 1][31:0];
+    if e[61] == 1 { // which it must not be
+      take_values(l);
+      tried = l - 1;
+      look = outer_look;
+      turn_back();
+      return;
+    }
+    // The values that it found stay, but are still taken back with what comes before.
+    keep_values(l);
+    look = outer_look;
+    match_at = e[31:0];
+    match_pc = zext(e[60:32], 32);
+  }
+  proc take_values(l: u32) {
+    for i: u32 in 0..TRIES {
+      if tried <= l + 1 { return; }
+      tried = tried - 1;
+      let e: u64 = tries[tried];
+      if e[63:62] == 1 { match_values[zext(e[61:32], 32)] = e[31:0]; }
+    }
+  }
+  proc keep_values(l: u32) {
+    var to: u32 = l - 1;
+    for i: u32 in 0..TRIES {
+      if l + 1 + i >= tried { tried = to; return; }
+      let e: u64 = tries[l + 1 + i];
+      if e[63:62] == 1 { tries[to] = e; to = to + 1; }
+    }
+  }
+  // This way ended.
+  proc turn_back() {
+    for i: u32 in 0..TRIES {
+      if tried == 0 {
+        if sticky == 1 || match_from >= match_n { stack[match_to] = NULL; doing = RUN; return; }
+        match_from = match_from + 1;
+        if by_points == 1 && match_from < match_n && unit(match_text, match_from)[15:10] == 0b110111 && unit(match_text, match_from - 1)[15:10] == 0b110110 { match_from = match_from + 1; }
+        // Where the pattern begins with a character, only places with it are tried.
+        if word_at_start() == M_CHAR && any_case == 0 && by_points == 0 { skip_to(heap[match_code + 1][15:0]); }
+        start_match();
+        return;
+      }
+      tried = tried - 1;
+      let e: u64 = tries[tried];
+      match e[63:62] {
+        0 => { match_pc = zext(e[61:32], 32); match_at = e[31:0]; return; }
+        1 => { match_values[zext(e[61:32], 32)] = e[31:0]; }
+        2 => {
+          look = tries[tried - 1][31:0];
+          if e[61] == 1 { tried = tried - 1; match_at = e[31:0]; match_pc = zext(e[60:32], 32); return; }
+        }
+        _ => {
+          if e[61] == 1 { // one character fewer of a run
+            let first_one: u32 = tries[tried - 1][31:0];
+            var p: u32 = e[31:0] - 1;
+            if by_points == 1 && p > first_one && unit(match_text, p)[15:10] == 0b110111 && unit(match_text, p - 1)[15:10] == 0b110110 { p = p - 1; }
+            if p <= first_one { tried = tried - 1; } else { tries[tried] = cat(e[63:32], p); tried = tried + 1; }
+            match_pc = zext(e[60:32], 32);
+            match_at = p;
+            return;
+          }
+        }
+      }
+    }
+  }
+  fn word_at_start() -> u32 { return heap[match_code][31:0]; }
+  proc skip_to(c: u16) { for i: u32 in 0..HEAP { if match_from >= match_n || unit(match_text, match_from) == c { return; } match_from = match_from + 1; } }
+  proc end_match() { // the result: where the whole and each group begins and ends
+    match_values[1] = match_at;
+    let n: u32 = match_groups * 2;
+    room(OBJECT_ROOM + n + 8);
+    doing = RUN;
+    if short == 1 { no_room(); return; }
+    make_object(ARRAY, SPECIAL, 4, protos[P_ARRAY]);
+    let o: u32 = made;
+    make_filled(VALUES, n + 1, HOLE);
+    for i: u32 in 0..MATCH_VALUES { if i < n { heap[made + 1 + i] = int_of(match_values[i]); } }
+    heap[o + 1] = cat(made, heap[o + 1][31:0]);
+    set_length(o, n);
+    stack[match_to] = obj(o);
+  }
+}

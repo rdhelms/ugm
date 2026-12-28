@@ -1,0 +1,73 @@
+// The names that the machine itself knows. Their strings are always in the same places of the heap, 6 words each, from NAMED on: first the
+// empty string; the reserved words, whose number each string carries (text.ugm); names that the machine looks for; and the names of what
+// a program of the library asks of the machine itself: %name(...), in the order of natives.ugm.
+
+extend javascript {
+  const NAMES_N: u32 = 189;
+  const NAMES: u8[1328] = [
+    0, "break", 0, "case", 0, "catch", 0, "class", 0, "const", 0, "continue", 0, "debugger", 0, "default", 0, "delete", 0, "do", 0, "else", 0,
+    "enum", 0, "export", 0, "extends", 0, "false", 0, "finally", 0, "for", 0, "function", 0, "if", 0, "import", 0, "in", 0, "instanceof", 0, "new", 0,
+    "null", 0, "return", 0, "super", 0, "switch", 0, "this", 0, "throw", 0, "true", 0, "try", 0, "typeof", 0, "var", 0, "void", 0, "while", 0,
+    "with", 0, "let", 0, "static", 0, "yield", 0, "await", 0, "async", 0, "of", 0, "get", 0, "set", 0, "implements", 0, "interface", 0, "package", 0,
+    "private", 0, "protected", 0, "public", 0, "NaN", 0, "Infinity", 0, "length", 0, "name", 0, "prototype", 0, "constructor", 0, "#constructor", 0,
+    "arguments", 0, "eval", 0, "new.target", 0, "super()", 0, "use strict", 0, "target", 0, "value", 0, "done", 0, "__proto__", 0, "undefined", 0,
+    "boolean", 0, "number", 0, "string", 0, "symbol", 0, "bigint", 0, "object", 0, "next", 0, "get ", 0, "set ", 0, "anonymous", 0, "callee", 0,
+    "    at ", 0, "*default*", 0, "import.meta", 0, "meta", 0, "as", 0, "from", 0, "type", 0, "kind", 0, "make", 0, "slot", 0, "put_slot", 0,
+    "proto", 0, "put_proto", 0, "own", 0, "define", 0, "remove", 0, "keys", 0, "marks", 0, "put_marks", 0, "count", 0, "put_count", 0, "apply", 0,
+    "construct", 0, "resume", 0, "resumed", 0, "finished", 0, "generator", 0, "callable", 0, "maker", 0, "info", 0, "compile", 0, "given", 0,
+    "helpers", 0, "protos", 0, "keep", 0, "wake_up", 0, "ask", 0, "now", 0, "new_symbol", 0, "symbol_text", 0, "unit", 0, "code_at", 0, "part", 0,
+    "search", 0, "search_back", 0, "char", 0, "lower", 0, "upper", 0, "number_text", 0, "parse_float", 0, "parse_int", 0, "fixed", 0, "scientific", 0,
+    "buffer_add", 0, "buffer_text", 0, "floor", 0, "ceil", 0, "trunc", 0, "round", 0, "sqrt", 0, "abs", 0, "sin", 0, "cos", 0, "tan", 0, "asin", 0,
+    "acos", 0, "atan", 0, "atan2", 0, "exp", 0, "log", 0, "log2", 0, "log10", 0, "pow", 0, "fround", 0, "clz32", 0, "imul", 0, "random", 0,
+    "bytes", 0, "view", 0, "put_view", 0, "copy_bytes", 0, "byte_count", 0, "dense", 0, "push", 0, "pop", 0, "shift", 0, "insert", 0, "cut", 0,
+    "fill", 0, "map_find", 0, "map_put", 0, "map_drop", 0, "map_after", 0, "map_number", 0, "map_key", 0, "map_value", 0, "map_count", 0,
+    "map_clear", 0, "match_text", 0, "trace", 0, "big_from", 0, "big_digit", 0, "give_private", 0, "put_cell", 0, "source_from", 0, "whole", 0,
+    "place", 0, "placed", 0, "put_place", 0, "pattern", 0,
+  ];
+
+  const W_break: u8 = 1; const W_case: u8 = 2; const W_catch: u8 = 3; const W_class: u8 = 4; const W_const: u8 = 5; const W_continue: u8 = 6;
+  const W_debugger: u8 = 7; const W_default: u8 = 8; const W_delete: u8 = 9; const W_do: u8 = 10; const W_else: u8 = 11; const W_export: u8 = 13;
+  const W_extends: u8 = 14; const W_false: u8 = 15; const W_finally: u8 = 16; const W_for: u8 = 17; const W_function: u8 = 18; const W_if: u8 = 19;
+  const W_import: u8 = 20; const W_in: u8 = 21; const W_instanceof: u8 = 22; const W_new: u8 = 23; const W_null: u8 = 24; const W_return: u8 = 25;
+  const W_super: u8 = 26; const W_switch: u8 = 27; const W_this: u8 = 28; const W_throw: u8 = 29; const W_true: u8 = 30; const W_try: u8 = 31;
+  const W_typeof: u8 = 32; const W_var: u8 = 33; const W_void: u8 = 34; const W_while: u8 = 35; const W_with: u8 = 36; const W_let: u8 = 37;
+  const W_static: u8 = 38; const W_yield: u8 = 39; const W_await: u8 = 40; const W_async: u8 = 41; const W_of: u8 = 42; const W_get: u8 = 43;
+  const W_set: u8 = 44; const W_implements: u8 = 45;
+
+  const A_default: u32 = NAMED + 6 * 8; const A_function: u32 = NAMED + 6 * 18; const A_in: u32 = NAMED + 6 * 21;
+  const A_instanceof: u32 = NAMED + 6 * 22; const A_super: u32 = NAMED + 6 * 26; const A_this: u32 = NAMED + 6 * 28;
+  const A_let: u32 = NAMED + 6 * 37; const A_async: u32 = NAMED + 6 * 41; const A_of: u32 = NAMED + 6 * 42; const A_NaN: u32 = NAMED + 6 * 51;
+  const A_Infinity: u32 = NAMED + 6 * 52; const A_length: u32 = NAMED + 6 * 53; const A_name: u32 = NAMED + 6 * 54;
+  const A_prototype: u32 = NAMED + 6 * 55; const A_constructor: u32 = NAMED + 6 * 56; const A_hash_constructor: u32 = NAMED + 6 * 57;
+  const A_arguments: u32 = NAMED + 6 * 58; const A_eval: u32 = NAMED + 6 * 59; const A_new_target: u32 = NAMED + 6 * 60;
+  const A_super_call: u32 = NAMED + 6 * 61; const A_use_strict: u32 = NAMED + 6 * 62; const A_target: u32 = NAMED + 6 * 63;
+  const A_value: u32 = NAMED + 6 * 64; const A_done: u32 = NAMED + 6 * 65; const A___proto__: u32 = NAMED + 6 * 66;
+  const A_undefined: u32 = NAMED + 6 * 67; const A_boolean: u32 = NAMED + 6 * 68; const A_number: u32 = NAMED + 6 * 69;
+  const A_string: u32 = NAMED + 6 * 70; const A_symbol: u32 = NAMED + 6 * 71; const A_bigint: u32 = NAMED + 6 * 72;
+  const A_object: u32 = NAMED + 6 * 73; const A_next: u32 = NAMED + 6 * 74; const A_get_: u32 = NAMED + 6 * 75; const A_set_: u32 = NAMED + 6 * 76;
+  const A_anonymous: u32 = NAMED + 6 * 77; const A_callee: u32 = NAMED + 6 * 78; const A_at: u32 = NAMED + 6 * 79;
+  const A_default_name: u32 = NAMED + 6 * 80; const A_import_meta: u32 = NAMED + 6 * 81; const A_meta: u32 = NAMED + 6 * 82;
+  const A_as: u32 = NAMED + 6 * 83; const A_from: u32 = NAMED + 6 * 84; const A_type: u32 = NAMED + 6 * 85;
+
+  const FIRST_MACHINE_NAME: u32 = 86;
+  const Q_kind: u32 = 0; const Q_make: u32 = 1; const Q_slot: u32 = 2; const Q_put_slot: u32 = 3; const Q_proto: u32 = 4; const Q_put_proto: u32 = 5;
+  const Q_own: u32 = 6; const Q_define: u32 = 7; const Q_remove: u32 = 8; const Q_keys: u32 = 9; const Q_marks: u32 = 10; const Q_put_marks: u32 = 11;
+  const Q_count: u32 = 12; const Q_put_count: u32 = 13; const Q_apply: u32 = 14; const Q_construct: u32 = 15; const Q_resume: u32 = 16;
+  const Q_resumed: u32 = 17; const Q_finished: u32 = 18; const Q_generator: u32 = 19; const Q_callable: u32 = 20; const Q_maker: u32 = 21;
+  const Q_info: u32 = 22; const Q_compile: u32 = 23; const Q_given: u32 = 24; const Q_helpers: u32 = 25; const Q_protos: u32 = 26;
+  const Q_keep: u32 = 27; const Q_wake_up: u32 = 28; const Q_ask: u32 = 29; const Q_now: u32 = 30; const Q_new_symbol: u32 = 31;
+  const Q_symbol_text: u32 = 32; const Q_unit: u32 = 33; const Q_code_at: u32 = 34; const Q_part: u32 = 35; const Q_search: u32 = 36;
+  const Q_search_back: u32 = 37; const Q_char: u32 = 38; const Q_lower: u32 = 39; const Q_upper: u32 = 40; const Q_number_text: u32 = 41;
+  const Q_parse_float: u32 = 42; const Q_parse_int: u32 = 43; const Q_fixed: u32 = 44; const Q_scientific: u32 = 45; const Q_buffer_add: u32 = 46;
+  const Q_buffer_text: u32 = 47; const Q_floor: u32 = 48; const Q_ceil: u32 = 49; const Q_trunc: u32 = 50; const Q_round: u32 = 51;
+  const Q_sqrt: u32 = 52; const Q_abs: u32 = 53; const Q_sin: u32 = 54; const Q_cos: u32 = 55; const Q_tan: u32 = 56; const Q_asin: u32 = 57;
+  const Q_acos: u32 = 58; const Q_atan: u32 = 59; const Q_atan2: u32 = 60; const Q_exp: u32 = 61; const Q_log: u32 = 62; const Q_log2: u32 = 63;
+  const Q_log10: u32 = 64; const Q_pow: u32 = 65; const Q_fround: u32 = 66; const Q_clz32: u32 = 67; const Q_imul: u32 = 68; const Q_random: u32 = 69;
+  const Q_bytes: u32 = 70; const Q_view: u32 = 71; const Q_put_view: u32 = 72; const Q_copy_bytes: u32 = 73; const Q_byte_count: u32 = 74;
+  const Q_dense: u32 = 75; const Q_push: u32 = 76; const Q_pop: u32 = 77; const Q_shift: u32 = 78; const Q_insert: u32 = 79; const Q_cut: u32 = 80;
+  const Q_fill: u32 = 81; const Q_map_find: u32 = 82; const Q_map_put: u32 = 83; const Q_map_drop: u32 = 84; const Q_map_after: u32 = 85;
+  const Q_map_number: u32 = 86; const Q_map_key: u32 = 87; const Q_map_value: u32 = 88; const Q_map_count: u32 = 89; const Q_map_clear: u32 = 90;
+  const Q_match_text: u32 = 91; const Q_trace: u32 = 92; const Q_big_from: u32 = 93; const Q_big_digit: u32 = 94; const Q_give_private: u32 = 95;
+  const Q_put_cell: u32 = 96; const Q_source_from: u32 = 97; const Q_whole: u32 = 98; const Q_place: u32 = 99; const Q_placed: u32 = 100;
+  const Q_put_place: u32 = 101; const Q_pattern: u32 = 102;
+}

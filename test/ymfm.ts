@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256 } from '../src/index.ts';
 import { YMFM_REVISION } from '../checks/ym3812-ymfm.ts';
@@ -33,10 +33,10 @@ const FILES: Record<string, string> = {
 };
 
 // The program that test/<driver>.cpp makes with ymfm's src/ymfm_<source>.cpp of each of `sources`, built into .cache
-// once per revision; null when the host has no C++ compiler.
+// once per revision and text of the driver; null when the host has no C++ compiler.
 export async function ymfmOracle(driver: string, sources: readonly string[]): Promise<string | null> {
   if (spawnSync('c++', ['--version']).status !== 0) return null;
-  const dir = join(root, '.cache', 'ymfm', YMFM_REVISION, driver);
+  const dir = join(root, '.cache', 'ymfm', YMFM_REVISION, `${driver}-${sha256(readFileSync(join(root, 'test', `${driver}.cpp`))).slice(0, 16)}`);
   const exe = join(dir, driver);
   if (existsSync(exe)) return exe;
   mkdirSync(join(dir, 'src'), { recursive: true });
