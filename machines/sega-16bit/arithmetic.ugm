@@ -1,0 +1,148 @@
+// Sega's chips that reckon for the 68000s of its boards of 1987 to 1991. Each has registers of 16 bits: in a tick in which `wr` is 1 the bytes of `din` that `hi` and `lo`
+// name are written to register `a`, and `dout` is what is read there.
+//
+// Derived from MAME's segaic16_m.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+
+// The 315-5248: registers 0 and 1 are the factors, two's complement; 2 and 3 are read as the high and the low half of their product.
+component sega_multiplier {
+  in a: u2;
+  in wr: u1;
+  in hi: u1;
+  in lo: u1;
+  in din: u16;
+  out dout: u16;
+
+  mem regs: u16[2];
+  wire product: u32;
+
+  comb {
+    product = sext(regs[0], 32) * sext(regs[1], 32);
+    dout = a[1] == 0 ? regs[a[0]] : a[0] == 0 ? product[31:16] : product[15:0];
+  }
+
+  tick {
+    if wr == 1 {
+      regs[a[0]] = cat(hi == 1 ? din[15:8] : regs[a[0]][15:8], lo == 1 ? din[7:0] : regs[a[0]][7:0]);
+    }
+  }
+}
+
+// The 315-5249: 0 and 1 are the dividend, 2 the divisor. A write to 8 to F, which are the same registers, divides: with bit 2 of the address 0 they are two's complement, 4 becomes the quotient,
+// within 16 bits, and 5 what is left; with it 1 they are not, and 4 and 5 become the quotient. 6 says of the last division: 14 the divisor was 0, 15 the quotient did not fit.
+component sega_divider {
+  in a: u4;
+  in wr: u1;
+  in hi: u1;
+  in lo: u1;
+  in din: u16;
+  out dout: u16;
+
+  mem regs: u16[8];
+
+  comb {
+    dout = a[2:0] == 3 || a[2:0] == 7 ? 16'hFFFF : regs[a[2:0]];
+  }
+
+  tick {
+    if wr == 1 {
+      if a[1:0] != 3 {
+        regs[cat(1'b0, a[1:0])] = cat(hi == 1 ? din[15:8] : regs[cat(1'b0, a[1:0])][15:8], lo == 1 ? din[7:0] : regs[cat(1'b0, a[1:0])][7:0]);
+      }
+      if a[3] == 1 {
+        let dividend: u32 = cat(regs[0], regs[1]);
+        let by: u16 = regs[2];
+        let signed: u1 = ~a[2];
+        let above: u32 = signed == 1 && dividend[31] == 1 ? 0 - dividend : dividend;
+        let below: u32 = by == 0 ? 32'd1 : zext(signed == 1 && by[15] == 1 ? 0 - by : by, 32);
+        let whole: u32 = above / below;
+        let quotient: u32 = signed == 1 && (dividend[31] ^ (by[15] == 1)) == 1 ? 0 - whole : whole;
+        let fits: u1 = signed == 0 || quotient[31:15] == 0 || quotient[31:15] == 0x1FFFF;
+        let given: u16 = fits == 1 ? quotient[15:0] : quotient[31] == 1 ? 16'h8000 : 16'h7FFF;
+        regs[6] = cat(~fits, by == 0, 14'd0);
+        regs[4] = signed == 1 ? given : quotient[31:16];
+        regs[5] = signed == 1 ? dividend[15:0] - given * by : quotient[15:0];
+      }
+    }
+  }
+}
+
+// The 315-5250. Registers 0 and 1 are two bounds and 2 a value, two's complement. After a write to 0, 1, 2 or 6, which is 2 too, 7 is the value held within the bounds, and 3 is 0 if it was so, 8000
+// if it was below them and 4000 if above; after one to 2 a bit of 4, from bit 0 on, is 1 if it was. A write to 4 empties 4. 5 is 1 and 6 is 2.
+// Its counter of 12 bits goes on at each rise of `count` while bit 0 of register A is 1; after FFF it is what is in register 8, and `irq` is 1 until register 9 is read or written (`rd` for one tick).
+// Register B is for the sound processor: `sound` holds it, and `sound_waits` is 1 until `sound_rd`. 9 to F are written as 8 to B too.
+component sega_comparer {
+  in a: u4;
+  in wr: u1;
+  in rd: u1;
+  in hi: u1;
+  in lo: u1;
+  in din: u16;
+  in count: u1;
+  in sound_rd: u1;
+  out dout: u16;
+  out irq: u1;
+  out sound: u8;
+  out sound_waits: u1;
+
+  mem regs: u16[16];
+  reg bit: u5;
+  reg counter: u12;
+  reg counted: u1;
+  reg asks: u1;
+  reg waits: u1;
+
+  comb {
+    dout = a < 5 || a == 7 ? regs[a] : a == 5 ? regs[1] : a == 6 ? regs[2] : 16'hFFFF;
+    irq = asks;
+    sound = regs[11][7:0];
+    sound_waits = waits;
+  }
+
+  tick {
+    if count == 1 && counted == 0 {
+      if counter == 0xFFF {
+        asks = 1;
+        counter = regs[8][11:0];
+      } else if regs[10][0] == 1 {
+        counter = counter + 1;
+      }
+    }
+    counted = count;
+    if sound_rd == 1 {
+      waits = 0;
+    }
+    if (rd == 1 || wr == 1) && a[3] == 1 && a[1:0] == 1 {
+      asks = 0;
+    }
+    if wr == 1 {
+      let to: u4 = a == 6 ? 4'd2 : a[3] == 1 ? cat(2'd2, a[1:0]) : a;
+      if to == 4 {
+        regs[4] = 0;
+        bit = 0;
+      } else if to != 3 && to != 5 && to != 7 {
+        regs[to] = cat(hi == 1 ? din[15:8] : regs[to][15:8], lo == 1 ? din[7:0] : regs[to][7:0]);
+      }
+      if to == 11 {
+        regs[11] = zext(din[7:0], 16);
+        waits = 1;
+      }
+      if to < 3 {
+        let one: u16 = regs[0];
+        let other: u16 = regs[1];
+        let v: u16 = regs[2];
+        let low: u16 = slt(one, other) ? one : other;
+        let high: u16 = slt(one, other) ? other : one;
+        let under: u1 = slt(v, low);
+        let over: u1 = under == 0 && slt(high, v);
+        regs[7] = under == 1 ? low : over == 1 ? high : v;
+        regs[3] = cat(under, over, 14'd0);
+        if a == 2 {
+          if bit < 16 && under == 0 && over == 0 {
+            regs[4] = regs[4] | (16'd1 << bit);
+          }
+          bit = bit + 1;
+        }
+      }
+    }
+  }
+}

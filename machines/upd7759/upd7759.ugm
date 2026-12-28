@@ -53,7 +53,7 @@ component upd7759 {
 
   // What the chip does when `left` cycles have gone by.
   const IDLE: u4 = 0;
-  const ASKED: u4 = 1;     // it begins with the next four cycles
+  const ASKED: u4 = 1;     // it begins with the next four cycles, or, where a processor gives the bytes, with the next cycle
   const LAST: u4 = 2;      // it reads the number of the last sample,
   const PLACE_HIGH: u4 = 3;
   const PLACE_LOW: u4 = 4; // where the one asked for is,
@@ -106,7 +106,7 @@ component upd7759 {
   tick {
     if clock == 1 {
       quarter = quarter + 1;
-      if doing == ASKED && quarter == 1 {
+      if doing == ASKED && (quarter == 1 || given == 1) {
         asked = given == 1 ? 8'd16 : number;
         doing = FIRST;
         left = 70;

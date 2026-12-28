@@ -43,6 +43,15 @@ export function roadRom(r: Random, size: number): Uint8Array {
 // A word of the characters' RAM: a character, or for the last 256 words what they say about the layers, in which bit 15 of some chooses scrolling by lines or columns.
 export const textWord = (r: Random, at: number): number => (at < 0x700 ? (r(3) === 0 ? 0 : r(65536)) : at >= 0x74c && at < 0x750 ? (r(3) === 0 ? 0x8000 : 0) | r(0x8000) : r(65536));
 
+// The other boards', by the numbers of picture.ugm: 2 System 16A's, 3 System 16B's.
+export function oldSprite(r: Random, kind: 2 | 3): number[] {
+  const top = r(230), bottom = Math.min(0xf0, top + r(r(4) === 0 ? 200 : 60)); // one of no height too
+  const x = r(6) === 0 ? r(512) : 0x90 + r(0x160);
+  const pitch = (r(3) === 0 ? -1 : 1) * r(24);
+  if (kind === 2) return [(bottom << 8) | top, (r(128) << 9) | x, pitch & 0xffff, r(65536), r(65536), r(65536), r(65536), r(65536)];
+  return [(bottom << 8) | top, (r(128) << 9) | x, (r(16) === 0 ? 0x4000 : 0) | (r(32) << 9) | (r(2) << 8) | (pitch & 0xff), r(65536), r(65536), r(3) === 0 ? 0 : r(65536), r(65536), r(65536)];
+}
+
 // Out Run's and the X Board's.
 export function newSprite(r: Random, x: boolean): number[] {
   const size = (): number => [0x200, 0x200, 0x100 + r(0x200), r(0x800), 0x80 + r(0x80)][r(5)];

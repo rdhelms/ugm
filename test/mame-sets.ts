@@ -32,7 +32,7 @@ import { namco8bitData } from './mame-namco-8bit.ts';
 import { namcoMappyData } from './mame-namco-mappy.ts';
 import { iremM72Data } from './mame-irem-m72.ts';
 import { nemesisData } from './mame-nemesis.ts';
-import { outrunData } from './mame-sega.ts';
+import { outrunData, system16Data } from './mame-sega.ts';
 import { setaData } from './mame-seta.ts';
 import { vfdGames } from './mame-vfd-games.ts';
 import { toaplan1Data } from './mame-toaplan1.ts';
@@ -65,6 +65,7 @@ const DATA: Record<string, (texts: string[]) => (g: Game, regions: Map<string, n
   'namco-mappy': () => namcoMappyData,
   nemesis: () => nemesisData,
   'outrun-board': () => outrunData,
+  'sega-system16': () => system16Data,
   seta: () => setaData,
   downtown: () => setaData,
   'taito-f2': () => taitoF2Data,

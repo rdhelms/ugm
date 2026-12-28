@@ -790,4 +790,27 @@ const outrun: Board = {
   takes: (g) => ({ 'outrun init_outrun': 'outrun_board', 'outrundx init_outrun': 'outrun_board', 'shangon init_shangon': 'outrun_board(SUPER = 1)' }[`${g.machine} ${g.init}`] ?? null),
 };
 
-export const BOARDS: Board[] = [pacman, asteroids, astrocadeArcade, capcom1984, capcom8bit, cave, centipede, cps1, dkong, downtown, exidy1977, exidy440, exidy6502, galaga, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, midway8080, namco8bit, namcoMappy, namcoSystem1, nemesis, outrun, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, vertigo, victory, williams];
+// The sets whose 68000 and Z80 are plain ones and whose board has neither an Intel 8751 nor controls of its own. By MAME's machine configuration, and for System 16B by what its driver starts it with, the root and its parameters.
+const SYSTEM16: Record<string, string[]> = {
+  'system16a init_generic': ['system16a'], 'system16a_no7751 init_generic': ['system16a', 'SPEAKS = 0'],
+  'system16b init_generic_5358_small': ['system16b', 'BOARD = 0'], 'system16b init_timescan_5358_small': ['system16b', 'BOARD = 0', 'TILES = 2'], 'system16b init_generic_5358': ['system16b', 'BOARD = 1'],
+  'system16b init_generic_5521': ['system16b'], 'system16b init_generic_5704': ['system16b'], 'system16c init_generic_5704': ['system16b', 'RAM = 131072'], 'system16b_5797 init_generic_5797': ['system16b', 'BOARD = 3'],
+};
+const system16: Board = {
+  machine: 'sega-system16',
+  sources: ['src/mame/sega/segas16a.cpp', 'src/mame/sega/segas16b.cpp'],
+  macros: ['src/mame/sega/segaipt.h'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, gfx1: { name: 'tiles' }, sprites: { name: 'sprites' }, soundcpu: { name: 'soundcpu' }, upd7751: { name: 'upd7751' }, upd7751data: { name: 'speech' },
+  },
+  ports: ['SERVICE', 'P1', 'UNUSED', 'P2', 'DSW2', 'DSW1'].map((tag) => ({ tag, bits: 8 })),
+  takes: (g) => {
+    const [root, ...set] = SYSTEM16[`${g.machine} ${g.init}`] ?? [];
+    if (!root || !['segas16a_state', 'segas16b_state'].includes(g.cls) || g.flags.includes('NOT_WORKING') || g.name === 'fantzonepr' || /bootleg/i.test(g.maker + g.title)) return null; // the prototype's ROMs are damaged
+    if (g.monitor === 'ROT270') set.push('TURN = 1');
+    return set.length ? `${root}(${set.join(', ')})` : root;
+  },
+};
+
+export const BOARDS: Board[] = [pacman, asteroids, astrocadeArcade, capcom1984, capcom8bit, cave, centipede, cps1, dkong, downtown, exidy1977, exidy440, exidy6502, galaga, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, midway8080, namco8bit, namcoMappy, namcoSystem1, nemesis, outrun, seta, snk68, snkZ80, starfire, system16, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, vertigo, victory, williams];

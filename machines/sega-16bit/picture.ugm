@@ -29,9 +29,9 @@
 // of a line of one colour, ROAD_X how many pixels it is to the right (two's complement).
 //
 // A pixel of the finished lines (`lines`) is the number of a colour, with bits 14..13 what a shadow made of it: 0 nothing, 1 darker, 2 lighter,
-// 3 darker or lighter by bit 15 of the colour; bit 15 is black.
+// 3 darker or lighter by bit 15 of the colour; bit 15 is black. With TURN = 1 `screen` has the picture turned a quarter turn (MAME's ROT270), 224 pixels across.
 component sega_picture(TILES: u2, PAGES: u4, SPRITES: u3, ROAD: u2, TILE_BASE: u16 = 0, SPRITE_BASE: u16 = 0x400, ROAD1: u16 = 0, ROAD2: u16 = 0, ROAD3: u16 = 0, ROAD_X: u16 = 0,
-  TEXT_BEHIND: u4 = 8, TILE_BYTES: u32 = 196608, SPRITE_BYTES: u32 = 2097152, ROAD_BYTES: u32 = 65536, TILE_WORDS: u32 = 32768, COLOURS: u32 = 2048, LIST: u32 = 128) {
+  TEXT_BEHIND: u4 = 8, TILE_BYTES: u32 = 196608, SPRITE_BYTES: u32 = 2097152, ROAD_BYTES: u32 = 65536, TILE_WORDS: u32 = 32768, COLOURS: u32 = 2048, LIST: u32 = 128, TURN: u1 = 0) {
   in along0: u1;            // for one tick at the start of each line,
   in line: u9;              //   whose number this is
   in shows: u1;             // 0: the picture is black
@@ -604,7 +604,16 @@ component sega_picture(TILES: u2, PAGES: u4, SPRITES: u3, ROAD: u2, TILE_BASE: u
       } else if line == 224 {
         draw_to(9'd223);
         for i: u17 in 0..71680 {
-          screen[i] = seen(lines[i]);
+          if TURN == 0 {
+            screen[i] = seen(lines[i]);
+          }
+        }
+        if TURN == 1 {
+          for y: u9 in 0..224 {
+            for x: u9 in 0..320 {
+              screen[zext(319 - x, 17) * 224 + zext(y, 17)] = seen(lines[zext(y, 17) * 320 + zext(x, 17)]);
+            }
+          }
         }
       } else if TILES != 0 && line == 261 {
         for i: u3 in 0..4 {
@@ -625,6 +634,33 @@ component sega_picture(TILES: u2, PAGES: u4, SPRITES: u3, ROAD: u2, TILE_BASE: u
     }
     if text_wr == 1 {
       text[text_a] = cat(text_hi == 1 ? text_din[15:8] : text[text_a][15:8], text_lo == 1 ? text_din[7:0] : text[text_a][7:0]);
+    }
+  }
+}
+
+// Where the beam is: a line takes LINE / STEP ticks, and the picture has 262 lines, of which 0 to 223 are shown. At power-on it is at the start of the vertical blank (MAME's start).
+component sega_beam(STEP: u26, LINE: u26) {
+  out starts: u1;           // for one tick: a line starts,
+  out line: u9;             //   whose number this is
+  out ends: u1;             // for one tick: the shown part of a line, 320 of its 400 pixels, is over
+
+  const SHOWN: u26 = LINE / 5 * 4;
+
+  reg along: u26;
+  reg now: u9 = 224;
+
+  comb {
+    starts = along < STEP;
+    line = now;
+    ends = along >= SHOWN && along - SHOWN < STEP;
+  }
+
+  tick {
+    if along + STEP >= LINE {
+      along = along + STEP - LINE;
+      now = now == 261 ? 9'd0 : now + 1;
+    } else {
+      along = along + STEP;
     }
   }
 }
