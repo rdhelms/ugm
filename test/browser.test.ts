@@ -4756,7 +4756,8 @@ describe('the site', () => {
       assert.ok(Math.abs(await top() - before) < 8, `the card is at ${await top()}px, and was at ${before}px`); // a card under the mouse is raised a little
     };
     const before = await top();
-    await last.click();
+    // Not by the mouse: while the card under it still rises, Playwright scrolls the page before it clicks.
+    await last.dispatchEvent('click');
     await ready(page);
     // The games below its panels are the ones after it in the library.
     await page.waitForSelector('#alike:not([hidden]) .card');
