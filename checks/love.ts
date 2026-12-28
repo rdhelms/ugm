@@ -141,24 +141,25 @@ function ran(design: Design, game: Files, end: string): { text: string; pictures
   return { text, pictures };
 }
 
-const compared = (id: string, got: string[], want: readonly string[], what: string): ItemResult => {
-  const failures = want.flatMap((h, i) => (got[i] === h ? [] : [`${what} ${i + 1}`]));
-  return { id, passed: want.length - failures.length, total: want.length, failures };
-};
-const check = (id: string, unit: string, names: readonly string[], one: (env: CheckEnv, design: Design, name: string) => Promise<ItemResult>): Check => ({
+// One item for each line, square or picture of the program or game `name`.
+const compared = (name: string, got: string[], want: readonly string[], what: string): ItemResult[] =>
+  want.map((h, i) => (got[i] === h
+    ? { id: `${name}, ${what} ${i + 1}`, passed: 1, total: 1, failures: [] }
+    : { id: `${name}, ${what} ${i + 1}`, passed: 0, total: 1, failures: ['differs'] }));
+const check = (id: string, unit: string, names: readonly string[], one: (env: CheckEnv, design: Design, name: string) => Promise<ItemResult[]>): Check => ({
   id,
   machine: 'love',
   async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
     const design = await loveDesign(env);
     const items: ItemResult[] = [];
-    for (const name of unitsOfRun(names, units)) items.push(await one(env, design, name));
+    for (const name of unitsOfRun(names, units)) items.push(...await one(env, design, name));
     return { check: id, unit, items };
   },
 });
 
 export const loveAnswers = check('love-answers', 'line', Object.keys(ANSWERS), async (_, design, name) =>
   compared(name, lineHashes(ran(design, answerFiles(name), '\nEND\n').text), RESULTS[name], 'line'));
-export const loveScenes = check('love-scenes', 'square of 40 by 40 dots', Object.keys(SCENES), async (_, design, name) => {
+export const loveScenes = check('love-scenes', '40-by-40-dot square', Object.keys(SCENES), async (_, design, name) => {
   const { pictures } = ran(design, sceneFiles(name), 'SHOT 3\n');
   return compared(name, pictures.flatMap(squareHashes), RESULTS[name], 'square');
 });
