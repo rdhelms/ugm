@@ -1,5 +1,14 @@
 // Turns sound of MPEG's layer III (ISO/IEC 11172-3 and 13818-3, and the lower rates that others added), known as MP3, into
 // samples, a frame at a time. It can go on with several sounds in turn, each of which has a number.
+const MP3_RATES: u16[3] = [44100, 48000, 32000];
+const MP3_SPEEDS: u8[32] = [0, 4, 8, 12, 16, 20, 24, 28, 32, 40, 48, 56, 64, 72, 80, 0, 0, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 0];
+// How long the frame is that the four bytes at h begin, or 0 if they begin none.
+fn mp3_frame_size(h: u32) -> u32 {
+  if h[31:21] != 0x7FF || h[20:19] == 1 || h[18:17] != 1 || h[15:12] == 15 || h[15:12] == 0 || h[11:10] == 3 { return 0; }
+  return ((h[19] == 1 ? 32'd144000 : 32'd72000) * 2 * zext(MP3_SPEEDS[cat(h[19], h[15:12])], 32)) / mp3_frame_rate(h) + zext(h[9], 32);
+}
+fn mp3_frame_rate(h: u32) -> u32 { return zext(MP3_RATES[h[11:10]], 32) >> (h[19] == 1 ? 5'd0 : (h[20] == 1 ? 5'd1 : 5'd2)); }
+
 component mp3(FROM: u32 = 65536, VOICES: u32 = 1) {
   mem source: u8[FROM];
   reg task: u1;                // 1 is written to begin, and is 0 again at the end
@@ -305,23 +314,17 @@ component mp3(FROM: u32 = 65536, VOICES: u32 = 1) {
     task = 0;
     under_way = 0;
   }
-  const RATES: u16[3] = [44100, 48000, 32000];
-  const SPEEDS: u8[32] = [0, 4, 8, 12, 16, 20, 24, 28, 32, 40, 48, 56, 64, 72, 80, 0, 0, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 0];
   proc head_step() {
     if from + 4 > limit { nothing(); return; }
     let h1: u8 = source[from + 1];
     let h2: u8 = source[from + 2];
     let h3: u8 = source[from + 3];
-    if source[from] != 0xFF || h1[7:5] != 7 || h1[4:3] == 1 || h1[2:1] != 1 || h2[7:4] == 15 || h2[7:4] == 0 || h2[3:2] == 3 {
-      from = from + 1;
-      return;
-    }
+    let size: u32 = mp3_frame_size(cat(source[from], h1, h2, h3));
+    if size == 0 { from = from + 1; return; }
     let mpeg1: u1 = h1[3];
-    let hz: u32 = zext(RATES[h2[3:2]], 32) >> (mpeg1 == 1 ? 5'd0 : (h1[4] == 1 ? 5'd1 : 5'd2));
-    let size: u32 = ((mpeg1 == 1 ? 32'd144000 : 32'd72000) * 2 * zext(SPEEDS[cat(mpeg1, h2[7:4])], 32)) / hz + zext(h2[1], 32);
     if from + size > limit { nothing(); return; }
     first_rate = mpeg1;
-    rate = hz;
+    rate = mp3_frame_rate(cat(source[from], h1, h2, h3));
     one_ear = h3[7:6] == 3;
     both_ways = h3[7:6] == 1 ? h3[5:4] : 0;
     let which: u32 = zext(h2[3:2], 32) + (h1[3] == 1 && h1[4] == 1 ? 32'd6 : (h1[4] == 1 ? 32'd3 : 32'd0));

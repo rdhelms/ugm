@@ -37,7 +37,8 @@
 //             followed by the whole of that upstream file, or, with "steps" beside it, by what those make of it; {"option_rom":
 //             N}, the file completed as a PC option ROM of N bytes (optionRom), a change to the work that the part's
 //             notice states; {"tar": a path}, the file of that path in a tar archive; {"lzh": a name}, the file of that
-//             name in an LHA archive; {"code": {"module", "export"}}, what a function of UGM's own code returns for the
+//             name in an LHA archive; {"part": {"folder", "files"}}, a zip archive of only those files of a folder of a zip
+//             archive, by their names from that folder, a name that ends in "/" standing for all files below it; {"code": {"module", "export"}}, what a function of UGM's own code returns for the
 //             file's bytes, named as a made medium's is, a change that the part's notice states; none for the upstream
 //             file itself), `bytes` and `sha256` (the file, exactly)
 //   made      the media that UGM's own code makes, by an id: `name`, `about` (what it is, in plain words), `module` (a
@@ -145,7 +146,7 @@ export type SetupFile = { name: string; about: string; from: string; bytes: numb
 export type MadeFile = { name: string; about: string; module: string; export: string; bytes: Uint8Array | (() => Promise<Uint8Array>) }; // a function: what loads them, on the page (app.ts, setupsOf)
 export type Upstream = { url: string; bytes: number; sha256: string };
 export type Step = { zip: string } | { gzip: true } | { iso: string } | { fat: string } | { range: [number, number] } | { c_array: string } | { append: string; steps?: Step[] } | { option_rom: number }
-  | { tar: string } | { lzh: string } | { code: { module: string; export: string } };
+  | { tar: string } | { lzh: string } | { part: { folder: string; files: string[] } } | { code: { module: string; export: string } };
 export type Pinned = { path: string; from: string; steps: Step[]; bytes: number; sha256: string };
 export type Part = { name: string; licence: string; notice: string; licenceFiles: Pinned[]; source: Pinned[]; holds: string[] | null; bootSector: boolean };
 // dir: the medium's directory on the site, from the page's own (its files are at `${dir}/${path}`); module: the module
@@ -328,7 +329,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*(\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/.test(path)) fail(`${what}: path is not names of letters, digits, _, - and . with / between them`);
       if (!(text(y.from, `${what}: from`) in upstream)) fail(`${what}: no upstream "${y.from}"`);
       const stepsOf = (list: unknown, what: string): Step[] => (Array.isArray(list ?? []) ? (list ?? []) as unknown[] : fail(`${what}: steps is not a list`)).map((st, i): Step => {
-        const KINDS = ['zip', 'gzip', 'iso', 'fat', 'range', 'c_array', 'append', 'option_rom', 'tar', 'lzh', 'code'];
+        const KINDS = ['zip', 'gzip', 'iso', 'fat', 'range', 'c_array', 'append', 'option_rom', 'tar', 'lzh', 'part', 'code'];
         const z = obj(st, `${what}: step ${i}`, [...KINDS, 'steps']);
         if (KINDS.filter((k) => z[k] !== undefined).length !== 1) fail(`${what}: step ${i} has not exactly one of ${KINDS.slice(0, -1).join(', ')} and ${KINDS.at(-1)}`);
         if (z.steps !== undefined && z.append === undefined) fail(`${what}: step ${i}: only append has steps`);
@@ -355,6 +356,11 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
         }
         if (z.tar !== undefined) return { tar: text(z.tar, `${what}: step ${i}: tar`) };
         if (z.lzh !== undefined) return { lzh: text(z.lzh, `${what}: step ${i}: lzh`) };
+        if (z.part !== undefined) {
+          const c = obj(z.part, `${what}: step ${i}: part`, ['folder', 'files']);
+          if (!Array.isArray(c.files) || c.files.length === 0) fail(`${what}: step ${i}: part: files is not a list of names`);
+          return { part: { folder: text(c.folder, `${what}: step ${i}: part: folder`), files: (c.files as unknown[]).map((f) => text(f, `${what}: step ${i}: part: a file`)) } };
+        }
         if (z.code !== undefined) {
           const c = obj(z.code, `${what}: step ${i}: code`, ['module', 'export']);
           return { code: { module: ownModule(c.module, `${what}: step ${i}: code: module`), export: text(c.export, `${what}: step ${i}: code: export`) } };

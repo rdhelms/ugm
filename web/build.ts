@@ -32,6 +32,7 @@ import { roots } from './roots.ts';
 import { readHistory } from './site/history.ts';
 import { parseArticle, type Article } from './site/markdown.ts';
 import { APP, directoryOf, ORIGIN, sitePages, type Checked, type MachineClaims, type SiteInput } from './site/pages.ts';
+import { zip, zipNames } from './zip.ts';
 import { lzhFile, tarFile } from '../checks/formats.ts';
 import { nodeEnv } from '../test/corpus.ts';
 import { codeHash, KEPT, proofOf, type Hashes } from '../test/kept.ts';
@@ -374,6 +375,14 @@ function zipEntry(data: Uint8Array, name: string): Uint8Array {
   throw new Error(`the archive holds no ${name}`);
 }
 
+// A zip archive of some files of a folder of a zip archive (setup.ts, Step).
+function zipPart(data: Uint8Array, folder: string, files: string[]): Uint8Array {
+  const all = zipNames(data).filter((n) => n.startsWith(`${folder}/`) && !n.endsWith('/')).map((n) => n.slice(folder.length + 1));
+  const none = files.find((f) => !all.some((n) => n === f || (f.endsWith('/') && n.startsWith(f))));
+  if (none !== undefined) throw new Error(`the archive's ${folder} holds no ${none}`);
+  return zip(all.filter((n) => files.some((f) => n === f || (f.endsWith('/') && n.startsWith(f)))).sort().map((name) => ({ name, bytes: zipEntry(data, `${folder}/${name}`) })));
+}
+
 // The function that a module of this repository exports by a name.
 function exported(module: string, name: string): (...given: Uint8Array[]) => Uint8Array {
   const f = (createRequire(import.meta.url)(join(root, module)) as Record<string, unknown>)[name];
@@ -404,6 +413,7 @@ async function takeStep(bytes: Uint8Array, st: Step, upstream: (id: string) => P
   }
   if ('tar' in st) return tarFile(bytes, st.tar);
   if ('lzh' in st) return lzhFile(bytes, st.lzh);
+  if ('part' in st) return zipPart(bytes, st.part.folder, st.part.files);
   if ('code' in st) return exported(st.code.module, st.code.export)(bytes);
   return optionRom(bytes, st.option_rom);
 }

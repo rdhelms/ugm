@@ -1,7 +1,7 @@
 // Reads PNG pictures (Portable Network Graphics, ISO/IEC 15948): of every colour type and depth, interlaced or not. Whoever
 // holds this component writes where the data are and where the dots go, and then 1 to `task`, which is 0 again when all is
 // done. What a picture says about the screen that it was made on (gAMA, cHRM, iCCP) does not change its colours.
-component png(FROM: u32 = 65536, TO: u32 = 65536, RAW: u32 = 65536) {
+component png(FROM: u32 = 65536, TO: u32 = 65536, RAW: u32 = 65536, SYMBOLS: u32 = 32) {
   mem source: u8[FROM];       // the parts of the picture's data are moved together there
   mem target: u32[TO];         // 31..24 alpha, red, green, blue: not multiplied by alpha
   mem raw: u8[RAW];            // the picture's rows, expanded
@@ -43,7 +43,7 @@ component png(FROM: u32 = 65536, TO: u32 = 65536, RAW: u32 = 65536) {
   reg more_wrapped: u1;
   reg more_to: u32;
   reg more_limit: u32;
-  inst unpack: inflate(FROM = FROM, TO = RAW, source = source, target = raw, task = more_task, wrapped = more_wrapped, from = packed, to = more_to,
+  inst unpack: inflate(FROM = FROM, TO = RAW, SYMBOLS = SYMBOLS, source = source, target = raw, task = more_task, wrapped = more_wrapped, from = packed, to = more_to,
     limit = more_limit);
 
   fn word(a: u32) -> u32 { return cat(source[a], source[a + 1], source[a + 2], source[a + 3]); }
@@ -121,8 +121,8 @@ component png(FROM: u32 = 65536, TO: u32 = 65536, RAW: u32 = 65536) {
     }
   }
   proc move_part() {
-    for i: u32 in 0..64 { if i < left { source[packed_to + i] = source[at + i]; } }
-    let n: u32 = left < 64 ? left : 64;
+    let n: u32 = left < 2 * SYMBOLS ? left : 2 * SYMBOLS;
+    for i: u32 in 0..2 * SYMBOLS { if i < n { source[packed_to + i] = source[at + i]; } }
     packed_to = packed_to + n;
     at = at + n;
     left = left - n;

@@ -1,0 +1,377 @@
+// JavaScript: the programming language of web pages (ECMA-262, the ECMAScript language), in which very many games are written, as a
+// machine: its compiler (parse.ugm, compile.ugm), the instructions that the compiler makes and what they do (run.ugm), objects and
+// their properties (objects.ugm), texts and numbers (text.ugm), and the part of its standard library that only a machine can do
+// (natives.ugm). The rest of the standard library is itself a program in JavaScript (library.ugm), which runs first.
+//
+// Around the machine stands an embedder: a web page (machines/web-page), or a bench that only prints. It gives the machine a
+// program in `given`, and carries out what the machine asks of it (`doing` ASK).
+//
+// Values. A value is 64 bits. Below 0xFFF9 in its upper 16 bits it is a number, IEEE 754's binary64, whose only NaN is
+// 0x7FF8000000000000. The others say in those 16 bits what they are, and in their lower 32 which one:
+//   INT     a number that is whole and fits 32 bits in two's complement. The same number can also stand as a binary64
+//   ONE     undefined, null, false, true, and HOLE, which no program sees: an element that is not there, or a variable whose
+//           declaration has not run
+//   STR SYM BIG OBJ   a string, symbol, BigInt or object: the number of its first word in `heap`
+//   REF     no value of the program's: another row of words in `heap`
+//
+// The heap. `heap` is words of 64 bits, and what is in it are rows of words. The first of a row has what it is (63..56), whether
+// it was found in use (55), marks (54..48), how many words it has (47..24), and 24 bits more:
+//   strings   a string of units of 8 bits (STR8) or, if a unit needs more, 16 (STR16). The word after: its length (23..0), the
+//             number of a reserved word (31..24) and its hash (63..32), 0 before it is needed. Then the units, the first in bits 0
+//             and up. A string that is a name of a property is an atom, of which there is one for each content; bits 23..0 are
+//             then the next atom with the same place in `atoms`. A ROPE is two strings of which the program has made one: the
+//             word after has its length and how deep it is (47..32), and then come both, or once its units were needed the
+//             string that has them, and 0
+//   objects   bits 23..0 are the shape. The word after: its values (31..0) and its elements (63..32), rows of values, 0 for none;
+//             then the array's length, or a number that no element's index reaches (31..0), and the prototype (63..32), 0 for null;
+//             then a value that depends on what it is, or several
+//
+// Shapes. Objects that got the same properties in the same order from the same prototype have the same shape, which says where
+// among an object's values each property is. An object with many properties, or one that lost some, has shape 0 and a table
+// of its own (objects.ugm).
+//
+// Garbage. When no room is left, what can be reached from the machine's own words is marked, and the rest is free. This happens
+// only at the start of an instruction, which first asks for all the room that it needs (`room`).
+//
+// Time. The language gives its instructions no duration. A tick runs up to STEPS steps, each an instruction or a part of the
+// compiler's work.
+
+component javascript(
+  STEPS: u32 = 256,
+  HEAP: u32 = 4194304,       // words, at most 2^24
+  STACK: u32 = 262144,       // values of the functions that run
+  CODE: u32 = 1048576,       // words of instructions
+  SOURCE: u32 = 2097152,     // units of all the programs' texts
+  NODES: u32 = 524288,       // of the tree of a program that is compiled
+  BUFFER: u32 = 1048576      // units
+) {
+  mem heap: u64[HEAP];
+  mem stack: u64[STACK];
+  mem code: u64[CODE];
+
+  // ----- what the machine shares with its embedder
+
+  // While `doing` is ASK, the embedder carries out number `asked`: its arguments are asked_n values from stack[ask_at] on. It writes
+  // the result to `answer`, and RUN to `doing`; or THROW, and to `answer` what is thrown. If it needs room for the result, it
+  // writes how many words to `need`, and ROOM to `doing`, which is ASK again when so many words are free from `free_at` on.
+  reg doing: u4;
+  const OFF: u4 = 0;
+  const RUN: u4 = 1;
+  const COMPILE: u4 = 2;
+  const REST: u4 = 3;             // nothing runs, until `wake`
+  const ASK: u4 = 4;
+  const ROOM: u4 = 5;
+  const THROW: u4 = 6;
+  const ANSWERED: u4 = 7;
+  const FAILED: u4 = 8;           // the machine has run out of something that no program can go on without
+  reg asked: u8;
+  reg ask_at: u32;
+  reg asked_n: u32;
+  reg answer: u64;
+  reg need: u32;
+  in wake: u1;                    // the library's function `woken` is called when nothing runs
+
+  const INT: u16 = 0xFFF9;
+  const ONE: u16 = 0xFFFA;
+  const STR: u16 = 0xFFFB;
+  const SYM: u16 = 0xFFFC;
+  const BIG: u16 = 0xFFFD;
+  const OBJ: u16 = 0xFFFE;
+  const REF: u16 = 0xFFFF;
+  const UNDEFINED: u64 = 0xFFFA000000000000;
+  const NULL: u64 = 0xFFFA000000000001;
+  const FALSE: u64 = 0xFFFA000000000002;
+  const TRUE: u64 = 0xFFFA000000000003;
+  const HOLE: u64 = 0xFFFA000000000004;
+  const GONE: u64 = 0xFFFA000000000005;   // thrown to end a generator: runs `finally` and nothing else
+  fn is(v: u64, t: u16) -> u1 { return v[63:48] == t; }
+  fn is_number(v: u64) -> u1 { return v[63:48] <= INT; }
+  fn is_nullish(v: u64) -> u1 { return v[63:1] == UNDEFINED[63:1]; }
+  fn make_value(t: u16, p: u32) -> u64 { return cat(t, 16'd0, p); }
+  fn int_of(v: u32) -> u64 { return cat(INT, 16'd0, v); }
+  fn str(p: u32) -> u64 { return cat(STR, 16'd0, p); }
+  fn obj(p: u32) -> u64 { return cat(OBJ, 16'd0, p); }
+  fn ref(p: u32) -> u64 { return cat(REF, 16'd0, p); }
+  fn bool(b: u1) -> u64 { return b == 1 ? TRUE : FALSE; }
+
+  // What a row of words is.
+  const FREE: u8 = 0;
+  const STR8: u8 = 1;
+  const STR16: u8 = 2;
+  const ROPE: u8 = 3;
+  const SYMBOL: u8 = 4;           // then its description, and whether it is private (1), well-known (2) or registered (3)
+  const BIGINT: u8 = 5;           // then its sign, and its digits of 64 bits, the lowest first
+  const VALUES: u8 = 6;           // values
+  const RAW: u8 = 7;              // bits that are no values
+  const TABLE: u8 = 8;            // of the properties of an object with shape 0 (objects.ugm)
+  const INDICES: u8 = 9;          // the same for elements
+  const PAIR: u8 = 10;            // the getter and setter of a property
+  // Objects, and what their value or values are.
+  const OBJECT: u8 = 16;
+  const ARRAY: u8 = 17;
+  const FUNCTION: u8 = 18;        // the variables around it (REF), its number, its home object, and what makes a class's fields
+  const BOUND: u8 = 19;           // the function, `this`, an array of arguments
+  const ERROR: u8 = 20;
+  const BOXED: u8 = 21;           // a primitive value
+  const DATE: u8 = 22;
+  const REGEXP: u8 = 23;
+  const MAP: u8 = 24;             // its table (natives.ugm)
+  const SET: u8 = 25;
+  const BUFFER_OBJECT: u8 = 26;   // its bytes (REF to RAW), how many they are
+  const TYPED: u8 = 27;           // the buffer's object, its kind, where it begins, how many elements
+  const VIEW: u8 = 28;            // likewise
+  const GENERATOR: u8 = 29;       // the values of its function (REF), the state, where it goes on
+  const PROMISE: u8 = 30;
+  const ARGUMENTS: u8 = 31;
+  const PROXY: u8 = 32;           // the target, the handler
+  const GLOBAL: u8 = 33;          // whose properties are in `globals`
+  const OTHER: u8 = 34;           // a kind of the library's or the embedder's
+
+  // Marks of objects.
+  const FIXED: u7 = 1;            // it gets no new properties
+  const SPECIAL: u7 = 2;          // some of its own properties are not among its values
+  const AHEAD: u7 = 4;            // it is the prototype of another
+  const SPARSE: u7 = 8;           // its elements have a table
+  const LAZY: u7 = 16;            // a function whose `name`, `length` and `prototype` were not asked for yet
+  const STILL: u7 = 32;           // an array whose length is not to be changed
+  const GIVES: u7 = 64;           // a class with private methods, which its objects get
+  // Marks of strings.
+  const ATOM: u7 = 1;
+  const INDEX: u7 = 2;            // it is a number from 0 to 4294967294 as an array's index is written
+  const STAYS: u7 = 4;            // the code or the machine names it
+  const WIDE: u7 = 8;             // a ROPE with a unit that needs 16 bits
+
+  fn head(kind: u8, marks: u7, size: u32, low: u32) -> u64 { return cat(kind, 1'd0, marks, size[23:0], low[23:0]); }
+  fn kind_of(p: u32) -> u8 { return heap[p][63:56]; }
+  fn size_of(p: u32) -> u32 { return zext(heap[p][47:24], 32); }
+  fn low_of(p: u32) -> u32 { return zext(heap[p][23:0], 32); }
+  fn has_mark(p: u32, m: u7) -> u1 { return heap[p][54:48] & m != 0; }
+  proc set_mark(p: u32, m: u7) { heap[p] = heap[p] | (zext(m, 64) << 48); }
+  proc clear_mark(p: u32, m: u7) { heap[p] = heap[p] & ~(zext(m, 64) << 48); }
+  proc set_low(p: u32, v: u32) { heap[p] = cat(heap[p][63:24], v[23:0]); }
+
+  // ----- room
+
+  reg free_at: u32;               // the next row goes here,
+  reg free_end: u32;              // if it ends by here. The rows from here on are as the last marking left them
+  // Rows of LARGE words and more go into the heap's upper half, and the others into the lower one, so that small rows which stay
+  // do not lie strewn between large ones that come and go. A half that is full borrows from the other.
+  const LARGE: u32 = 32768;
+  const UPPER: u32 = HEAP >> 1 & 0xFFFFFFFE;
+  reg upper: u1;                  // the half in which free_at is,
+  reg elsewhere: u32;             // and the free_end of the other one
+  reg used: u32;                  // words of the rows in use at the last marking
+  reg made: u32;
+  reg short: u1;                  // there is no room, though all garbage was collected
+
+  proc close_run() {
+    if free_end != free_at { heap[free_at] = head(FREE, 0, free_end - free_at, 0); }
+    free_at = free_end;
+  }
+  proc start_sweep() {
+    free_at = 2;
+    free_end = 2;
+    upper = 0;
+    elsewhere = UPPER;
+  }
+  proc turn() {                   // to the other half
+    close_run();
+    let e: u32 = elsewhere;
+    elsewhere = free_end;
+    free_at = e;
+    free_end = e;
+    upper = ~upper;
+  }
+  // Goes on until n words are free together, or to the half's end.
+  proc sweep(n: u32) {
+    for i: u32 in 0..HEAP {
+      if free_end - free_at >= n || free_end >= (upper == 1 ? HEAP : UPPER) { return; }
+      let h: u64 = heap[free_end];
+      let size: u32 = zext(h[47:24], 32);
+      if h[55] == 1 {
+        heap[free_end] = cat(h[63:56], 1'd0, h[54:0]);
+        close_run();
+        free_end = free_end + size;
+        free_at = free_end;
+      } else {
+        free_end = free_end + size;
+      }
+    }
+  }
+  // n words together are free from free_at on, unless `short`.
+  proc room(n: u32) {
+    short = 0;
+    if free_end - free_at < n { find_room(n); }
+  }
+  proc find_room(n: u32) {
+    let large: u1 = n >= LARGE;
+    if upper != large { turn(); }
+    sweep(n);
+    if free_end - free_at < n {
+      collect();
+      if large { turn(); }
+      sweep(n);
+      if free_end - free_at < n {
+        turn();
+        sweep(n);
+        if free_end - free_at < n { short = 1; return; }
+      }
+    }
+    // What a large row leaves free is not for the small ones that come after it.
+    if large && free_end - free_at > n + 1 {
+      let rest: u32 = free_at + (n + 1 & 0xFFFFFFFE);
+      heap[rest] = head(FREE, 0, free_end - rest, 0);
+      free_end = rest;
+    }
+  }
+  // A row of `size` words, for which there is room; `made` is where. Rows have an even number of words.
+  proc make(kind: u8, marks: u7, size: u32, low: u32) {
+    let n: u32 = size + 1 & 0xFFFFFFFE;
+    made = free_at;
+    heap[free_at] = head(kind, marks, n, low);
+    free_at = free_at + n;
+  }
+  // The same, filled with `fill`.
+  proc make_filled(kind: u8, size: u32, fill: u64) {
+    make(kind, 0, size, 0);
+    let n: u32 = size + 1 & 0xFFFFFFFE;
+    for i: u32 in 1..HEAP {
+      if i >= n { return; }
+      heap[made + i] = fill;
+    }
+  }
+
+  // ----- garbage
+
+  const MARKS: u32 = 65536;
+  mem mark_rows: u32[MARKS];          // rows whose words are still to be followed
+  reg mark_n: u32;
+  reg spilled: u1;                // there were more
+  mem kept: u64[64];              // values that the machine or the embedder still needs
+
+  proc mark(p: u32) {
+    let h: u64 = heap[p];
+    if h[55] == 1 || p == 0 { return; }
+    heap[p] = h | 0x0080000000000000;
+    used = used + zext(h[47:24], 32);
+    if h[63:56] <= STR16 {
+      if h[48] == 0 { heap[p] = cat(h[63:56], 1'd1, h[54:24], 24'd0); } // (it no longer knows its atom, which may go)
+      return;
+    }
+    if h[63:56] == RAW || h[63:56] == BIGINT { return; }
+    if mark_n == MARKS { spilled = 1; } else { mark_rows[mark_n] = p; mark_n = mark_n + 1; }
+  }
+  proc mark_value(v: u64) {
+    if v[63:48] >= STR { mark(v[31:0]); }
+  }
+  proc follow(p: u32) {
+    let k: u8 = kind_of(p);
+    let n: u32 = size_of(p);
+    if k == TABLE {
+      let count: u32 = heap[p + 1][31:0];
+      for i: u32 in 0..HEAP { if i >= count { return; } mark(heap[p + 3 + i][31:0]); }
+    } else if k != INDICES {
+      var from: u32 = 1;
+      if k == ROPE { mark(heap[p + 2][31:0]); mark(heap[p + 3][31:0]); return; }
+      if k >= OBJECT {
+        mark(heap[p + 1][31:0]);
+        mark(heap[p + 1][63:32]);
+        mark(heap[p + 2][63:32]);
+        from = 3;
+      }
+      for i: u32 in 0..HEAP { if i + from >= n { return; } mark_value(heap[p + from + i]); }
+    }
+  }
+  proc follow_all() {
+    for i: u32 in 0..HEAP {
+      if mark_n == 0 { return; }
+      mark_n = mark_n - 1;
+      follow(mark_rows[mark_n]);
+    }
+  }
+  proc mark_roots() {
+    for i: u32 in 0..64 { mark_value(kept[i]); }
+    mark_value(answer);
+    mark_value(once_a);
+    mark_value(once_b);
+    mark_value(once_c);
+    for i: u32 in 0..HELPERS { mark(helpers[i]); }
+    for i: u32 in 0..PROTOS { mark(protos[i]); }
+    mark_stack(beyond());
+    mark_globals();
+    mark_shapes();
+    mark_functions();
+  }
+  proc mark_stack(n: u32) { for i: u32 in 0..STACK { if i >= n { return; } mark_value(stack[i]); } }
+  proc mark_globals() { for i: u32 in 0..GLOBALS { if i >= global_n { return; } mark_value(globals[i]); mark(zext(global_name[i][23:0], 32)); } }
+  proc mark_shapes() {
+    for i: u32 in 0..SHAPES {
+      if i >= shape_n { return; }
+      mark(zext(shape_info[i][63:40], 32));
+      mark(shape_prop[i][63:32]);
+    }
+  }
+  proc mark_functions() { for i: u32 in 0..FUNCTIONS { if i >= fn_n { return; } mark(fn_name[i]); mark(fn_template[i]); } }
+  // The atoms that nothing uses leave their table; while a program is compiled, all stay.
+  proc purge_atoms() { for i: u32 in 0..ATOMS { if atoms[i] != 0 { purge_place(i); } } }
+  proc purge_place(k: u32) {
+    var p: u32 = atoms[k];
+    atoms[k] = 0;
+    for i: u32 in 0..HEAP {
+      if p == 0 { return; }
+      let h: u64 = heap[p];
+      if h[55] == 1 || (h[54:48] & STAYS) != 0 || compiling == 1 {
+        mark(p);
+        set_low(p, atoms[k]);
+        atoms[k] = p;
+      }
+      p = zext(h[23:0], 32);
+    }
+  }
+  proc collect() {
+    close_run();
+    // The rows that were not swept since the last marking may still be marked by it.
+    sweep(HEAP + 1);
+    turn();
+    sweep(HEAP + 1);
+    close_run();
+    used = 0;
+    mark_n = 0;
+    spilled = 0;
+    mark_roots();
+    follow_all();
+    for again: u32 in 0..1024 {
+      if spilled == 1 {
+        spilled = 0;
+        var p: u32 = 2;
+        for i: u32 in 0..HEAP {
+          if p < HEAP {
+            let size: u32 = size_of(p);
+            if heap[p][55] == 1 { let k: u8 = kind_of(p); if k > STR16 && k != RAW && k != BIGINT { follow(p); follow_all(); } }
+            p = p + size;
+          }
+        }
+      }
+    }
+    purge_atoms();
+    for i: u32 in 0..FOUND { found_key[i] = 0; }
+    start_sweep();
+  }
+
+  // ----- a tick
+
+  tick {
+    match doing {
+      OFF => { boot(); }
+      ROOM => { room(need); doing = short == 1 ? FAILED : ASK; }
+      REST => { if wake == 1 { call_woken(); } }
+      _ => { }
+    }
+    for i: u32 in 0..STEPS same_path(pc, extra) {
+      if doing == RUN { run(); }
+      else if doing == COMPILE { compile_step(); }
+      else if doing == MATCH { match_step(); }
+      else if doing == ANSWERED || doing == THROW { answered(); }
+    }
+  }
+}

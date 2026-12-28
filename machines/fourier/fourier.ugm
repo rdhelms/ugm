@@ -1,0 +1,56 @@
+// Fourier's transform of 2 to the power of `bits` complex numbers (binary64s), at most SIZE, in their place: the sum over n of (x + i y)[n] times
+// e to the power of -2 pi i k n / N, or with `back` of the same without the minus; nothing is divided. One round over the numbers in a tick.
+component fourier(SIZE: u32 = 32768, SIZE_BITS: u32 = 15) {
+  mem x: u64[SIZE];
+  mem y: u64[SIZE];
+  mem cosines: u64[SIZE];        // of a turn's SIZE parts
+  reg task: u1;                  // 1 is written to begin, and is 0 again at the end
+  reg bits: u32;
+  reg back: u1;
+  reg round: u32;                // 0 the order is changed, then as many as there are bits
+  reg prepared: u1;
+
+  const PART: u64 = 0x401921FB54442D18;                       // 2 pi
+  proc prepare() {
+    let part: u64 = f64_div(PART, f64_from_i32(SIZE));
+    for i: u32 in 0..SIZE { cosines[i] = f64_cos(f64_mul(f64_from_i32(i), part)); }
+    prepared = 1;
+  }
+  proc exchange(n: u32) {
+    for i: u32 in 0..SIZE {
+      if i >= n { return; }
+      var j: u32 = 0;
+      for b: u32 in 0..SIZE_BITS { if b < bits { j = (j << 1) | ((i >> b) & 1); } }
+      if i < j {
+        let p: u64 = x[i]; x[i] = x[j]; x[j] = p;
+        let q: u64 = y[i]; y[i] = y[j]; y[j] = q;
+      }
+    }
+  }
+  proc pairs(n: u32, apart_bits: u32) {
+    let apart: u32 = 1 << apart_bits;
+    for i: u32 in 0..SIZE / 2 {
+      if i >= n >> 1 { return; }
+      let low: u32 = i & (apart - 1);
+      let a: u32 = ((i >> apart_bits) << (apart_bits + 1)) | low;
+      let b: u32 = a + apart;
+      let turn: u32 = low << (SIZE_BITS - 1 - apart_bits);
+      let c: u64 = cosines[turn];
+      let sine: u64 = cosines[(turn + SIZE / 4 * 3) & (SIZE - 1)];
+      let s: u64 = back == 1 ? sine : f64_neg(sine);
+      let p: u64 = f64_sub(f64_mul(x[b], c), f64_mul(y[b], s));
+      let q: u64 = f64_add(f64_mul(x[b], s), f64_mul(y[b], c));
+      x[b] = f64_sub(x[a], p);
+      y[b] = f64_sub(y[a], q);
+      x[a] = f64_add(x[a], p);
+      y[a] = f64_add(y[a], q);
+    }
+  }
+  tick {
+    if prepared == 0 { prepare(); }
+    else if task == 1 {
+      if round == 0 { exchange(1 << bits); } else { pairs(1 << bits, round - 1); }
+      if round == bits { task = 0; round = 0; } else { round = round + 1; }
+    }
+  }
+}

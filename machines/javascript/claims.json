@@ -1,0 +1,52 @@
+{
+  "machine": "javascript",
+  "original": false,
+  "claims": [
+    {
+      "id": "passes-test262",
+      "subject": "javascript",
+      "statement": "On the WebAssembly tier (src/wasm.ts), javascript passes 9,865 of 10,137 tests of test262, the test suite of the language's standard. These are each fourth of the suite's tests, in the order of their paths, of the language, of its standard library and of its Annex B, except those that need what javascript does not have: what the standard got after its edition of 2024 or does not have yet, such as Temporal; threads that share memory; more than one global object; and the standard library for languages and countries (ECMA-402). Each test runs in strict mode and outside of it, unless it asks for one of them or is a module, and passes when it does what it asks for in both. Most of the tests that fail are about variables that eval declares, about arguments objects whose elements change with the parameters, and about functions declared in blocks outside of strict mode. How long a program takes is not compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "test262, the ECMAScript test suite",
+        "url": "https://github.com/tc39/test262/tree/3bdf15a6e251c469fea90cc613486b84272785a7",
+        "revision": "3bdf15a6e251c469fea90cc613486b84272785a7",
+        "licence": "BSD-3-Clause",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "ECMA-262, the ECMAScript language specification",
+          "url": "https://github.com/tc39/test262/blob/3bdf15a6e251c469fea90cc613486b84272785a7/README.md"
+        }
+      },
+      "check": "javascript-test262",
+      "expect": {
+        "unit": "test",
+        "total": 10137,
+        "passing": 9865
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "javascript",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), javascript runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that javascript uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs javascript). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "javascript-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

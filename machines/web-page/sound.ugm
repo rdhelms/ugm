@@ -1,0 +1,511 @@
+// What a page's sound is made with. The library knows what the program connected to what; it asks here for the work on the samples
+// themselves, BLOCK of them at a time. A bus is BLOCK samples of one channel, binary64s.
+extend web_page {
+  const BLOCK: u32 = 128;
+  const BUSES: u32 = 4096;
+  mem bus: u64[BUSES * BLOCK];
+  const F_BLOCK_PART: u64 = 0x3F80000000000000;   // 1 / BLOCK
+  fn bus_at(i: u32) -> u32 { return (i & (BUSES - 1)) * BLOCK; }
+  fn f_mix(a: u64, b: u64, part: u64) -> u64 { return f64_add(a, f64_mul(f64_sub(b, a), part)); }
+  fn wide_real(v: u32) -> u64 { return f64_from_f32(v); }
+  // A binary32 of a Float32Array, whose row this is.
+  fn single_at(r: u32, i: u32) -> u32 { let w: u64 = heap[r + ROW_HEAD + (i >> 1)]; return i[0] == 1 ? w[63:32] : w[31:0]; }
+  proc put_single(r: u32, i: u32, v: u64) {
+    let at: u32 = r + ROW_HEAD + (i >> 1);
+    let w: u64 = heap[at];
+    let s: u32 = f32_from_f64(v);
+    heap[at] = i[0] == 1 ? cat(s, w[31:0]) : cat(w[63:32], s);
+  }
+
+  // ----- what is heard: samples that wait, to which each context adds its own
+
+  const WAITS: u32 = 16384;
+  mem ring_l: u64[WAITS];
+  mem ring_r: u64[WAITS];
+  reg ear_l: u16;
+  reg ear_r: u16;
+  reg heard_n: u32;              // how many samples were heard
+  reg more_at: u32;              // when that is reached, more are to be made
+  reg sounds: u1;                // something makes sound
+  fn ear_of(v: u64) -> u16 {
+    let s: u64 = f64_mul(v, 0x40DFFFC000000000);
+    return f64_lt(s, 0x40DFFFC000000000) == 0 ? (f64_nan(s) == 1 ? 0 : 0x7FFF) : (f64_lt(s, 0xC0E0000000000000) == 1 ? 0x8000 : whole(f64_whole(s, 3))[15:0]);
+  }
+  proc hear() {
+    let at: u32 = heard_n & (WAITS - 1);
+    ear_l = ear_of(ring_l[at]);
+    ear_r = ear_of(ring_r[at]);
+    ring_l[at] = 0;
+    ring_r[at] = 0;
+    heard_n = heard_n + 1;
+  }
+  // Adds two buses to what will be heard. The numbers of p: 0 where the first sample goes, 1 how many samples are heard for each of the context's,
+  // 2 and 3 the samples before.
+  proc to_ears(l: u32, r: u32, p: u32) {
+    let from: u64 = heap[p];
+    let rate: u64 = heap[p + 1];
+    if rate == F_ONE {
+      let base: u32 = whole(from)[31:0];
+      for i: u32 in 0..BLOCK {
+        let k: u32 = (base + i) & (WAITS - 1);
+        ring_l[k] = f64_add(ring_l[k], bus[l + i]);
+        ring_r[k] = f64_add(ring_r[k], bus[r + i]);
+      }
+    } else {
+      let base: u32 = ceil_of(from);
+      let per: u64 = f64_div(F_ONE, rate);
+      var part: u64 = f64_mul(f64_sub(real_of(base), from), per);
+      for i: u32 in 0..2048 {
+        if f64_lt(part, 0x4060000000000000) == 1 {
+          let at: u32 = floor_of(part);
+          let rest: u64 = f64_sub(part, real_of(at));
+          let k: u32 = (base + i) & (WAITS - 1);
+          ring_l[k] = f64_add(ring_l[k], f_mix(at == 0 ? heap[p + 2] : bus[l + at - 1], bus[l + at], rest));
+          ring_r[k] = f64_add(ring_r[k], f_mix(at == 0 ? heap[p + 3] : bus[r + at - 1], bus[r + at], rest));
+          part = f64_add(part, per);
+        }
+      }
+      heap[p + 2] = bus[l + BLOCK - 1];
+      heap[p + 3] = bus[r + BLOCK - 1];
+    }
+    heap[p] = f64_add(from, f64_mul(rate, 0x4060000000000000));
+  }
+
+  // ----- sounds from files, made into samples ahead of when they are heard
+
+  const TONES: u32 = 33554432;
+  mem tones: u16[TONES];
+  const CODED: u32 = 16777216;
+  mem coded: u8[CODED];
+  reg job: u2;                   // 1 an MP3 file is made into samples, 2 a Vorbis file
+  reg job_to: u32;               // where in `tones` its next sample goes
+  reg job_ears: u32;             // for how many channels
+  reg job_n: u32;                // how many samples there are for each
+  reg job_most: u32;             // and may be, at most
+  reg job_skip: u32;             // how many are left out before the first
+  reg job_rate: u32;
+  reg job_waits: u1;             // a frame is being made
+  reg job_over: u1;              // the library is to look
+  reg frame_task: u1;
+  reg frame_from: u32;
+  reg frame_limit: u32;
+  reg frame_voice: u32;
+  reg frame_fresh: u1;
+  reg frame_n: u32;
+  reg frame_rate: u32;
+  reg frame_at: u32;
+  mem frame_made: u16[2304];
+  inst layer_3: mp3(FROM = CODED, VOICES = 1, source = coded, task = frame_task, from = frame_from, limit = frame_limit, voice = frame_voice,
+    fresh = frame_fresh, made = frame_made, made_n = frame_n, rate = frame_rate);
+  reg xiph_task: u2;
+  reg xiph_ears: u32;
+  reg xiph_n: u32;
+  reg xiph_over: u1;
+  mem xiph_made: u16[8192];
+  inst xiph: vorbis(FROM = CODED, source = coded, task = xiph_task, from = frame_from, limit = frame_limit, ears = xiph_ears, rate = frame_rate,
+    made = xiph_made, made_n = xiph_n, over = xiph_over);
+  proc job_ends() { job = 0; job_waits = 0; job_over = 1; }
+  proc keep_sample(l: u16, r: u16) {
+    if job_n < job_most {
+      if job_skip != 0 { job_skip = job_skip - 1; } else {
+        tones[job_to] = l;
+        if job_ears == 2 { tones[job_to + 1] = r; }
+        job_to = job_to + job_ears;
+        job_n = job_n + 1;
+      }
+    }
+    frame_at = frame_at + 1;
+  }
+  proc xiph_step() {
+    if xiph_task != 0 { return; }
+    if frame_fresh == 1 { frame_fresh = 0; frame_at = 0; xiph_task = 1; return; }
+    if xiph_ears == 0 || job_n >= job_most { job_ends(); return; }
+    if frame_at < xiph_n {
+      for i: u32 in 0..32 { if frame_at < xiph_n { if xiph_ears == 1 { keep_sample(xiph_made[frame_at], 0); } else { keep_sample(xiph_made[frame_at * 2], xiph_made[frame_at * 2 + 1]); } } }
+      return;
+    }
+    if xiph_over == 1 { job_ends(); return; }
+    job_rate = frame_rate;
+    frame_at = 0;
+    xiph_task = 2;
+  }
+  proc decode_step() {
+    if job == 2 { xiph_step(); return; }
+    if job != 1 || frame_task == 1 { return; }
+    if job_waits == 0 { frame_at = 0; frame_task = 1; job_waits = 1; return; }
+    if frame_n == 0 || job_n >= job_most { job_ends(); return; }
+    job_rate = frame_rate;
+    for i: u32 in 0..32 { if frame_at < frame_n { keep_sample(frame_made[frame_at * 2], frame_made[frame_at * 2 + 1]); } }
+    if frame_at >= frame_n { frame_fresh = 0; job_waits = 0; }
+  }
+  // Another rate: each sample is a sum of 32 around its place, by a sine that dies away on both sides (sin x / x with Blackman's window), from which what
+  // the lower of the two rates cannot hold is left out.
+  const TURNS: u32 = 256;
+  const TAPS: u32 = 32;
+  mem taps: u64[(TURNS + 1) * TAPS];
+  reg taps_for: u64;
+  proc make_taps(step: u64) {
+    if taps_for == step { return; }
+    taps_for = step;
+    let keeps: u64 = f64_mul(0x3FECCCCCCCCCCCCD, f64_lt(F_ONE, step) == 1 ? f64_div(F_ONE, step) : F_ONE);
+    for i: u32 in 0..(TURNS + 1) * TAPS {
+      let x: u64 = f64_sub(f64_sub(real_of(i & (TAPS - 1)), 0x402E000000000000), f64_mul(real_of(i >> 5), 0x3F70000000000000));
+      let turn: u64 = f64_mul(f64_mul(x, keeps), 0x400921FB54442D18);
+      let w: u64 = f64_mul(f64_add(f64_mul(x, 0x3FA0000000000000), 0x3FE0000000000000), 0x401921FB54442D18);
+      let window: u64 = f64_add(f64_sub(0x3FDAE147AE147AE1, f64_mul(0x3FE0000000000000, f64_cos(w))), f64_mul(0x3FB47AE147AE147B, f64_cos(f64_add(w, w))));
+      taps[i] = f64_mul(f64_mul(window, keeps), f64_lt(f64_abs(turn), 0x3EB0C6F7A0B5ED8D) == 1 ? F_ONE : f64_div(f64_sin(turn), turn));
+    }
+  }
+  // (from, how many, channels, to, the first and the last to make, how many samples on for each)
+  proc change_rate(from: u32, n: u32, ears: u32, to: u32, first: u32, last: u32, step: u64) {
+    make_taps(step);
+    for i: u32 in 0..1048576 {
+      if first + i >= last { return; }
+      let place: u64 = f64_mul(real_of(first + i), step);
+      let k: u32 = floor_of(place);
+      let part: u64 = f64_mul(f64_sub(place, real_of(k)), 0x4070000000000000);
+      let row: u32 = floor_of(part);
+      let rest: u64 = f64_sub(part, real_of(row));
+      for e: u32 in 0..2 {
+        if e < ears {
+          var sum: u64 = 0;
+          for t: u32 in 0..TAPS {
+            let at: u32 = k + t - 15;
+            if at < n { sum = f64_add(sum, f64_mul(real_of(sext(tones[from + at * ears + e], 32)), f_mix(taps[row * TAPS + t], taps[row * TAPS + TAPS + t], rest))); }
+          }
+          tones[to + (first + i) * ears + e] = ear_of(f64_mul(sum, 0x3F00000000000000));
+        }
+      }
+    }
+  }
+  // A number as a file holds it: what 1: 8 bits, 2: 16, 3: 24, 4: 32, 5 a binary32, 6 a binary64, 7 mu-law, 8 A-law.
+  fn plain_sample(at: u32, what: u32) -> u16 {
+    match what {
+      1 => { return cat(bytes[at] ^ 0x80, 8'd0); }
+      2 => { return cat(bytes[at + 1], bytes[at]); }
+      3 => { return cat(bytes[at + 2], bytes[at + 1]); }
+      4 => { return cat(bytes[at + 3], bytes[at + 2]); }
+      5 => { return ear_of(f64_from_f32(cat(bytes[at + 3], bytes[at + 2], bytes[at + 1], bytes[at]))); }
+      6 => { return ear_of(cat(bytes[at + 7], bytes[at + 6], bytes[at + 5], bytes[at + 4], bytes[at + 3], bytes[at + 2], bytes[at + 1], bytes[at])); }
+      7 => {
+        let u: u8 = ~bytes[at];
+        let much: u16 = ((zext(u[3:0], 16) * 8 + 132) << u[6:4]) - 132;
+        return u[7] == 1 ? 0 - much : much;
+      }
+      _ => {
+        let a: u8 = bytes[at] ^ 0x55;
+        let part: u16 = zext(a[3:0], 16) * 16 + 8;
+        let much: u16 = a[6:4] == 0 ? part : (part + 256) << (a[6:4] - 1);
+        return a[7] == 1 ? much : 0 - much;
+      }
+    }
+  }
+
+  // ----- the parts of a sound
+
+  // The samples of a buffer or of a sound's file: `from` is where in `tones` they begin, or 0xFFFFFFFF for a Float32Array's row.
+  fn tone(from: u32, ears: u32, ear: u32, r: u32, i: u32) -> u64 {
+    if from == 0xFFFFFFFF { return f64_from_f32(single_at(r, i)); }
+    return f64_mul(real_of(sext(tones[from + i * ears + ear], 32)), 0x3F00000000000000);
+  }
+  // The numbers of p: 0 where in the samples, 1 and 2 how many steps on for each of the block's samples, at its start and at its end, 3 and 4 the loop's
+  // start and end or 0, 5 and 6 which samples of the block, 7 where in `tones` or -1, 8 how many channels there, 9 which. 10 becomes where it is then.
+  proc play_samples(to: u32, p: u32, r: u32, n: u32) {
+    let first: u32 = whole(heap[p + 5])[31:0];
+    let last: u32 = whole(heap[p + 6])[31:0];
+    let from: u32 = heap[p + 7][63] == 1 ? 0xFFFFFFFF : whole(heap[p + 7])[31:0];
+    let ears: u32 = whole(heap[p + 8])[31:0];
+    let ear: u32 = whole(heap[p + 9])[31:0];
+    let loops: u1 = f64_lt(heap[p + 3], heap[p + 4]);
+    let loop_end: u64 = heap[p + 4];
+    let long: u64 = f64_sub(loop_end, heap[p + 3]);
+    let end: u64 = real_of(n);
+    let slope: u64 = f64_mul(f64_sub(heap[p + 2], heap[p + 1]), F_BLOCK_PART);
+    var step: u64 = heap[p + 1];
+    var at: u64 = heap[p];
+    for i: u32 in 0..BLOCK {
+      if i >= first && i < last && f64_lt(at, end) == 1 && at[63] == 0 {
+        let k: u32 = floor_of(at);
+        let rest: u64 = f64_sub(at, real_of(k));
+        let one: u64 = tone(from, ears, ear, r, k);
+        if rest == 0 { bus[to + i] = f64_add(bus[to + i], one); } else {
+          let next: u32 = loops == 1 && f64_lt(real_of(k + 1), loop_end) == 0 ? floor_of(heap[p + 3]) : k + 1;
+          bus[to + i] = f64_add(bus[to + i], f_mix(one, next < n ? tone(from, ears, ear, r, next) : 0, rest));
+        }
+        at = f64_add(at, step);
+        if loops == 1 {
+          if f64_lt(at, loop_end) == 0 { at = f64_sub(at, long); if f64_lt(at, loop_end) == 0 { at = heap[p + 3]; } }
+          else if step[63] == 1 && f64_lt(at, heap[p + 3]) == 1 { at = f64_add(at, long); }
+        }
+      }
+      step = f64_add(step, slope);
+    }
+    heap[p + 10] = at;
+  }
+
+  // Waves of an oscillator: one period each, in 36 ranges, 3 for each octave, each with fewer of the higher parts than the one before, so that none is
+  // higher than what the samples can hold.
+  const WAVE: u32 = 4096;
+  const RANGES: u32 = 36;
+  const KINDS: u32 = 12;
+  mem waves: u32[WAVE * RANGES * KINDS];
+  const PARTS: u16[RANGES] = [
+    2048, 1625, 1290, 1024, 812, 645, 512, 406, 322, 256, 203, 161, 128, 101, 80, 64, 50, 40, 32, 25, 20, 16, 12, 10, 8, 6, 5, 4, 3, 2, 2, 1, 1, 1, 0, 0
+  ];
+  // The numbers of p: 0 the phase, 0 to 1, 1 and 2 its steps at the start and the end of the block, or, with a bus of frequencies, what these are
+  // multiplied by, 5 and 6 which samples of the block, 7 half the context's rate.
+  proc oscillate(to: u32, p: u32, kind: u32, by: u32) {
+    let first: u32 = whole(heap[p + 5])[31:0];
+    let last: u32 = whole(heap[p + 6])[31:0];
+    let slope: u64 = f64_mul(f64_sub(heap[p + 2], heap[p + 1]), F_BLOCK_PART);
+    var step: u64 = heap[p + 1];
+    var phase: u64 = heap[p];
+    // Which range: 0 for frequencies below the lowest whose parts all fit, and 3 more for each octave above.
+    var range: u64 = 0;
+    let base: u32 = kind * RANGES * WAVE;
+    for i: u32 in 0..BLOCK {
+      let now_step: u64 = by == 0xFFFFFFFF ? step : f64_mul(bus[by + i], step);
+      if i >= first && i < last {
+        if i == first || by != 0xFFFFFFFF || slope[62:0] != 0 {
+          let much: u64 = f64_mul(f64_abs(now_step), 0x40B0000000000000);        // of the lowest
+          range = f64_lt(much, 0x3FE0000000000000) == 1 ? 0 : f64_add(f64_mul(f64_log2(much), 0x4008000000000000), F_ONE);
+          if range[63] == 1 { range = 0; }
+          if f64_lt(range, 0x4041800000000000) == 0 { range = 0x4041800000000000; }
+        }
+        let r0: u32 = floor_of(range);
+        let r1: u32 = r0 == RANGES - 1 ? r0 : r0 + 1;
+        let place: u64 = f64_mul(phase, 0x40B0000000000000);
+        let k: u32 = floor_of(place) & (WAVE - 1);
+        let k1: u32 = (k + 1) & (WAVE - 1);
+        let rest: u64 = f64_sub(place, f64_whole(place, 1));
+        let low: u64 = f_mix(wide_real(waves[base + r1 * WAVE + k]), wide_real(waves[base + r1 * WAVE + k1]), rest);
+        let upper: u64 = f_mix(wide_real(waves[base + r0 * WAVE + k]), wide_real(waves[base + r0 * WAVE + k1]), rest);
+        bus[to + i] = f64_add(bus[to + i], f_mix(upper, low, f64_sub(range, real_of(r0))));
+        phase = f64_add(phase, now_step);
+        phase = f64_sub(phase, f64_whole(phase, 1));
+      }
+      step = f64_add(step, slope);
+    }
+    heap[p] = phase;
+  }
+
+  mem four_x: u64[32768];
+  mem four_y: u64[32768];
+  reg four_task: u1;
+  reg four_bits: u32;
+  reg four_back: u1;
+  inst fourth: fourier(SIZE = 32768, SIZE_BITS = 15, x = four_x, y = four_y, task = four_task, bits = four_bits, back = four_back);
+  // One range of a wave, whose parts are in two rows of binary64s: cosines and sines.
+  proc wave_begin(range: u32, x: u32, y: u32, n: u32) {
+    let parts: u32 = zext(PARTS[range], 32);
+    for i: u32 in 0..WAVE {
+      let there: u1 = i > 0 && i < n && i <= parts && i < WAVE / 2;
+      four_x[i] = there == 1 ? heap[x + ROW_HEAD + i] : 0;
+      four_y[i] = there == 1 ? f64_neg(heap[y + ROW_HEAD + i]) : 0;
+    }
+    four_bits = 12;
+    four_back = 1;
+    four_task = 1;
+  }
+  proc wave_end(kind: u32, range: u32, scale: u64) {
+    for i: u32 in 0..WAVE { waves[(kind * RANGES + range) * WAVE + i] = f32_from_f64(f64_mul(four_x[i], scale)); }
+  }
+  fn wave_peak() -> u64 {
+    var loudest: u64 = 0;
+    for i: u32 in 0..WAVE { let v: u64 = f64_abs(four_x[i]); if f64_lt(loudest, v) == 1 { loudest = v; } }
+    return loudest;
+  }
+  // The loudness of each of n / 2 frequencies in the last n of the samples in a Float32Array of 32768, in which the next one goes to `at`: with
+  // Blackman's window, and smoothed over time in another.
+  proc spectrum_begin(from: u32, at: u32, n: u32, bits: u32) {
+    for i: u32 in 0..32768 {
+      if i < n {
+        let turn: u64 = f64_mul(f64_div(real_of(i), real_of(n)), 0x401921FB54442D18);
+        let w: u64 = f64_add(f64_sub(0x3FDAE147AE147AE1, f64_mul(0x3FE0000000000000, f64_cos(turn))), f64_mul(0x3FB47AE147AE147B, f64_cos(f64_add(turn, turn))));
+        four_x[i] = f64_mul(w, wide_real(single_at(from, (at - n + i) & 32767)));
+        four_y[i] = 0;
+      }
+    }
+    four_bits = bits;
+    four_back = 0;
+    four_task = 1;
+  }
+  proc spectrum_end(n: u32, to: u32, smooth: u64) {
+    let scale: u64 = f64_div(F_ONE, real_of(n));
+    for i: u32 in 0..16384 {
+      if i < n >> 1 {
+        let much: u64 = f64_mul(f64_sqrt(f64_add(f64_mul(four_x[i], four_x[i]), f64_mul(four_y[i], four_y[i]))), scale);
+        put_single(to, i, f_mix(much, wide_real(single_at(to, i)), smooth));
+      }
+    }
+  }
+
+  // A filter with two poles and two zeros. The numbers of p: 0 to 4 b0, b1, b2, a1, a2, and from 5 on the two last samples in, then out.
+  proc filter(to: u32, from: u32, p: u32) {
+    var x1: u64 = heap[p + 5]; var x2: u64 = heap[p + 6]; var y1: u64 = heap[p + 7]; var y2: u64 = heap[p + 8];
+    for i: u32 in 0..BLOCK {
+      let x: u64 = bus[from + i];
+      let y: u64 = f64_sub(f64_add(f64_add(f64_mul(heap[p], x), f64_mul(heap[p + 1], x1)), f64_mul(heap[p + 2], x2)), f64_add(f64_mul(heap[p + 3], y1), f64_mul(heap[p + 4], y2)));
+      bus[to + i] = y;
+      x2 = x1; x1 = x; y2 = y1; y1 = y;
+    }
+    heap[p + 5] = x1; heap[p + 6] = x2;
+    heap[p + 7] = f64_lt(f64_abs(y1), 0x3870000000000000) == 1 ? 0 : y1;
+    heap[p + 8] = f64_lt(f64_abs(y2), 0x3870000000000000) == 1 ? 0 : y2;
+  }
+  // What a Float32Array of n samples kept, n a power of 2: those from so many samples ago as p says, 0 at the start of the block and 1 at its end.
+  proc from_delay(to: u32, r: u32, n: u32, at: u32, p: u32, by: u32) {
+    let slope: u64 = f64_mul(f64_sub(heap[p + 1], heap[p]), F_BLOCK_PART);
+    var ago: u64 = heap[p];
+    for i: u32 in 0..BLOCK {
+      let much: u64 = by == 0xFFFFFFFF ? ago : f64_mul(bus[by + i], ago);
+      let k: u32 = floor_of(much);
+      let rest: u64 = f64_sub(much, real_of(k));
+      let one: u64 = wide_real(single_at(r, (at + i - k) & (n - 1)));
+      bus[to + i] = rest == 0 ? one : f_mix(one, wide_real(single_at(r, (at + i - k - 1) & (n - 1))), rest);
+      ago = f64_add(ago, slope);
+    }
+  }
+  // A curve of n numbers, the first for -1 and the last for 1.
+  proc shape(to: u32, from: u32, r: u32, n: u32) {
+    let end_at: u64 = real_of(n - 1);
+    for i: u32 in 0..BLOCK {
+      let v: u64 = f64_mul(f64_mul(f64_add(bus[from + i], F_ONE), 0x3FE0000000000000), end_at);
+      if f64_lt(0, v) == 0 { bus[to + i] = wide_real(single_at(r, 0)); }
+      else if f64_lt(v, end_at) == 0 { bus[to + i] = wide_real(single_at(r, n - 1)); }
+      else {
+        let k: u32 = floor_of(v);
+        bus[to + i] = f_mix(wide_real(single_at(r, k)), wide_real(single_at(r, k + 1)), f64_sub(v, real_of(k)));
+      }
+    }
+  }
+  // Makes two buses quieter where two others are loud. The numbers of p: 0 the threshold in decibels, 1 the knee, 2 the ratio, 3 and 4 how much of a step is made in a sample when
+  // it gets quieter and louder, 5 what all is multiplied by, 6 the gain now, 7 the gain now in decibels.
+  proc compress(l: u32, r: u32, p: u32, to_l: u32, to_r: u32) {
+    var gain: u64 = heap[p + 6];
+    let flat: u64 = f64_sub(F_ONE, f64_div(F_ONE, heap[p + 2]));
+    for i: u32 in 0..BLOCK {
+      let a: u64 = f64_abs(bus[l + i]);
+      let b: u64 = f64_abs(bus[r + i]);
+      let much: u64 = f64_lt(a, b) == 1 ? b : a;
+      var want: u64 = 0;         // decibels to take away
+      if f64_lt(0x3EE4F8B588E368F1, much) == 1 {
+        let above: u64 = f64_sub(f64_mul(f64_log10(much), 0x4034000000000000), heap[p]);
+        if f64_lt(0, above) == 1 {
+          want = f64_lt(above, heap[p + 1]) == 1 ? f64_div(f64_mul(flat, f64_mul(above, above)), f64_mul(heap[p + 1], 0x4000000000000000))
+            : f64_mul(flat, f64_sub(above, f64_mul(heap[p + 1], 0x3FE0000000000000)));
+        }
+      }
+      gain = f_mix(gain, want, f64_lt(gain, want) == 1 ? heap[p + 3] : heap[p + 4]);
+      let all: u64 = f64_mul(heap[p + 5], f64_pow(0x4024000000000000, f64_div(gain, 0xC034000000000000)));
+      bus[to_l + i] = f64_mul(bus[to_l + i], all);
+      if to_l != to_r { bus[to_r + i] = f64_mul(bus[to_r + i], all); }
+    }
+    heap[p + 6] = gain;
+    heap[p + 7] = f64_neg(gain);
+  }
+
+  // ----- what the library asks for
+
+  proc ask_sound() {
+    let to: u32 = bus_at(count_in(0));
+    let from: u32 = bus_at(count_in(1));
+    match asked {
+      100 => { for i: u32 in 0..BLOCK { bus[to + i] = 0; } }                       // (bus): silence
+      101 => {                   // (to, from, gain at the start, at the end): added
+        var gain: u64 = number_in(2);
+        let slope: u64 = f64_mul(f64_sub(number_in(3), gain), F_BLOCK_PART);
+        for i: u32 in 0..BLOCK {
+          bus[to + i] = f64_add(bus[to + i], f64_mul(bus[from + i], gain));
+          gain = f64_add(gain, slope);
+        }
+      }
+      102 => { play_samples(to, row_in(1) + ROW_HEAD, row_in(2), count_in(3)); }   // (to, numbers, row, how many)
+      103 => { oscillate(to, row_in(1) + ROW_HEAD, count_in(2), count_in(3) == 0xFFFFFFFF ? 0xFFFFFFFF : bus_at(count_in(3))); }   // (to, numbers, kind, frequencies or -1)
+      104 => {                   // (kind, cosines, sines, how many, as they are): a wave's ranges, one at a time
+        if second == 0 { second = 1; wave_at = 0; wave_begin(0, row_in(1), row_in(2), count_in(3)); return; }
+        if wave_at == 0 {
+          wave_scale = value_in(4) == javascript.TRUE || wave_peak() == 0 ? F_ONE : f64_div(F_ONE, wave_peak());
+        }
+        wave_end(count_in(0), wave_at, wave_scale);
+        wave_at = wave_at + 1;
+        if wave_at < RANGES { wave_begin(wave_at, row_in(1), row_in(2), count_in(3)); return; }
+      }
+      105 => { filter(to, from, row_in(2) + ROW_HEAD); }                           // (to, from, numbers)
+      106 => { from_delay(to, row_in(1), count_in(2), count_in(3), row_in(4) + ROW_HEAD, count_in(5) == 0xFFFFFFFF ? 0xFFFFFFFF : bus_at(count_in(5))); }   // (to, row, size, at, numbers, times or -1)
+      107 => { for i: u32 in 0..BLOCK { put_single(row_in(0), (count_in(2) + i) & (count_in(3) - 1), bus[from + i]); } }        // (row, from, at, size)
+      108 => { shape(to, from, row_in(2), count_in(3)); }                          // (to, from, row, how many)
+      109 => {                   // (to, from, by): one multiplied by the other, added
+        let by: u32 = bus_at(count_in(2));
+        for i: u32 in 0..BLOCK { bus[to + i] = f64_add(bus[to + i], f64_mul(bus[from + i], bus[by + i])); }
+      }
+      110 => { for i: u32 in 0..BLOCK { bus[to + i] = wide_real(single_at(row_in(1), count_in(2) + i)); } }   // (to, row, at)
+      111 => {                   // (row, at, size, its power of 2, row, smoothing)
+        if second == 0 { second = 1; spectrum_begin(row_in(0), count_in(1), count_in(2), count_in(3)); return; }
+        spectrum_end(count_in(2), row_in(4), number_in(5));
+      }
+      112 => { compress(to, from, row_in(2) + ROW_HEAD, bus_at(count_in(3)), bus_at(count_in(4))); }   // (left, right, numbers, and the two to change)
+      113 => { to_ears(to, from, row_in(2) + ROW_HEAD); }                          // (left, right, numbers)
+      114 => { done(real_of(heard_n)); return; }
+      115 => { sounds = value_in(0) == javascript.TRUE; more_at = count_in(1); }   // (whether, when)
+      116 => {                   // (to, first, last, value at the first, after the last): added
+        let first: u32 = count_in(1);
+        let slope: u64 = f64_div(f64_sub(number_in(4), number_in(3)), real_of(count_in(2) - first));
+        for i: u32 in 0..BLOCK { if i >= first && i < count_in(2) { bus[to + i] = f64_add(bus[to + i], f_mix_step(number_in(3), slope, i - first)); } }
+      }
+      117 => {                   // (what, from, how many, to): samples of `bytes`
+        for i: u32 in 0..TONES { if i < count_in(2) { tones[count_in(3) + i] = plain_sample(count_in(1) + i * zext(SAMPLE_SIZES[count_in(0)[2:0]], 32), count_in(0) == 0 ? 8 : count_in(0)); } }
+      }
+      118 => {                   // (what, how many bytes of `bytes`, to, channels, how many samples, left out at the start, from which byte)
+        for i: u32 in 0..BYTES { if i < count_in(1) { coded[i] = bytes[i]; } }
+        frame_from = count_in(6); frame_limit = count_in(1); frame_fresh = 1; frame_voice = 0;
+        job = count_in(0)[1:0]; job_to = count_in(2); job_ears = count_in(3); job_most = count_in(4); job_skip = count_in(5);
+        job_n = 0; job_waits = 0; job_over = 0;
+      }
+      119 => { done(int_value(count_in(0) == 0 ? job_n : (count_in(0) == 1 ? zext(job, 32) : job_rate))); job_over = 0; return; }
+      120 => {                   // (row, from, how many, tones, channels, which, samples a sample): a sound's samples go to a Float32Array
+        for i: u32 in 0..TONES {
+          if i < count_in(2) {
+            let place: u64 = f64_mul(real_of(i), number_in(6));
+            let k: u32 = floor_of(place);
+            put_single(row_in(0), i, f_mix(tone(count_in(3), count_in(4), count_in(5), 0, k), k + 1 < count_in(1) ? tone(count_in(3), count_in(4), count_in(5), 0, k + 1) : 0, f64_sub(place, real_of(k))));
+          }
+        }
+      }
+      121 => { done(bus[to + (count_in(1) & (BLOCK - 1))]); return; }              // (bus, which)
+      122 => {                   // (to, first, last, value at the first, how much of its distance from the last argument stays with each): added
+        var away_: u64 = f64_sub(number_in(3), number_in(5));
+        for i: u32 in 0..BLOCK { if i >= count_in(1) && i < count_in(2) { bus[to + i] = f64_add(bus[to + i], f64_add(number_in(5), away_)); away_ = f64_mul(away_, number_in(4)); } }
+      }
+      123 => { change_rate(count_in(0), count_in(1), count_in(2), count_in(3), count_in(4), count_in(5), number_in(6)); }
+      126 => { done(int_value(count_in(0) == 0 ? first_frame(count_in(1), count_in(2)) : frames_from(count_in(1), count_in(2)))); return; } // (0, from, to), or how many
+      _ => { }
+    }
+    done(javascript.UNDEFINED);
+  }
+  // An MP3 file lies in `bytes`: where its first frame is that another follows, and how many there are.
+  fn mp3_frame_at(a: u32) -> u32 { return mp3_frame_size(cat(bytes[a], bytes[a + 1], bytes[a + 2], bytes[a + 3])); }
+  fn first_frame(from: u32, to: u32) -> u32 {
+    for z: u32 in 0..BYTES {
+      let k: u32 = from + z;
+      if k + 4 >= to { return to; }
+      let size: u32 = mp3_frame_at(k);
+      if size != 0 && (k + size + 4 >= to || mp3_frame_at(k + size) != 0) { return k; }
+    }
+    return to;
+  }
+  fn frames_from(from: u32, to: u32) -> u32 {
+    var k: u32 = from;
+    var n: u32 = 0;
+    for z: u32 in 0..BYTES {
+      if k + 4 >= to { return n; }
+      let size: u32 = mp3_frame_at(k);
+      if size == 0 { k = k + 1; } else { k = k + size; n = n + 1; }
+    }
+    return n;
+  }
+  const SAMPLE_SIZES: u8[8] = [1, 1, 2, 3, 4, 4, 8, 1];
+  fn f_mix_step(v: u64, slope: u64, n: u32) -> u64 { return f64_add(v, f64_mul(slope, real_of(n))); }
+  reg wave_at: u32;
+  reg wave_scale: u64;
+}

@@ -1,0 +1,1014 @@
+// What the library asks of the machine itself: %name(...), with up to eight arguments. The names stand in names.ugm.
+
+extend javascript {
+  in time: u64;                   // milliseconds since 1970, a binary64
+  in steps_time: u64;             // milliseconds since the start, a binary64
+  // The text that the embedder gives, in UTF-8: %given makes a string of a part of it.
+  const GIVEN: u32 = 4194304;
+  mem given: u8[GIVEN];
+  reg seed: u64;
+
+  fn whole_of(v: u64) -> u64 { return v[63:48] < INT ? value_of(v) : v; } // (INT wherever the number fits)
+  proc native(q: u32, to: u32, base: u32, n: u32) {
+    let x: u64 = n > 0 ? whole_of(stack[base]) : UNDEFINED;
+    let y: u64 = n > 1 ? whole_of(stack[base + 1]) : UNDEFINED;
+    let z: u64 = n > 2 ? whole_of(stack[base + 2]) : UNDEFINED;
+    let a: u32 = fp + to;
+    if q >= Q_floor && q <= Q_random { mathematics(q, a, x, y); return; }
+    if q >= Q_unit && q <= Q_buffer_text { texts(q, a, x, y, z); return; }
+    if q >= Q_bytes { tables(q, a, x, y, z, base, n); return; }
+    let p: u32 = x[31:0];
+    match q {
+      Q_kind => { set(a, int_of(kind_number(x))); }                                     // (value)
+      Q_make => {                                                                       // (kind, prototype, slots ...)
+        room(OBJECT_ROOM + 8);
+        if short == 1 { no_room(); return; }
+        let k: u8 = x[7:0];
+        make_object(k, k == ARRAY || k == PROXY || (k == TYPED) || (k == BOXED && z[63:48] == STR) ? SPECIAL : 0, k == OBJECT || k == ARRAY ? 4 : 8, y[63:48] == OBJ ? y[31:0] : 0);
+        if k != ARRAY && k != OBJECT { for i: u32 in 0..5 { if i + 2 < n { heap[made + 3 + i] = whole_of(stack[base + 2 + i]); } } }
+        set(a, obj(made));
+      }
+      Q_slot => { set(a, heap[p + 3 + y[31:0]]); }
+      Q_put_slot => { heap[p + 3 + y[31:0]] = z; }
+      Q_proto => { let o: u32 = proto_of(p); set(a, o == 0 ? NULL : obj(o)); }
+      Q_put_proto => { room(512); if short == 1 { no_room(); } else { set_proto(p, y[63:48] == OBJ ? y[31:0] : 0); } }
+      Q_own => { look_own(a, p, y, z[31:0]); }                                               // (object, key, what): 0 the marks or undefined, 1 value or getter, 2 setter
+      Q_define => { define(p, y, z, stack[base + 3][7:0], n > 4 ? stack[base + 4][31:0] : 0); }
+      Q_remove => {                                                                     // (object, key)
+        to_key(y);
+        if key_way == 1 { find_own_element(p, key_i); if holder != 0 { remove_element(p, key_i); } }
+        else { find_own(p, key_p); let q0: u32 = key_p; if holder != 0 { room(512); if short == 1 { no_room(); } else { remove_property(p, q0); } } }
+      }
+      Q_keys => { list_keys(a, p, y[31:0]); }                                           // (object, which): 1 strings, 2 symbols, 4 only those that are shown
+      Q_marks => { set(a, int_of(zext(heap[p][54:48], 32))); }
+      Q_put_marks => { heap[p] = cat(heap[p][63:55], y[6:0], heap[p][47:0]); }
+      Q_count => { set(a, count_of(length_of(p))); }
+      Q_put_count => { let m: u32 = wrapped(number_of(y)); if m < length_of(p) { shorten(p, m); } else { set_length(p, m); done = 1; } set(a, bool(done)); }
+      Q_apply => { let b: u32 = beyond(); stack[b] = x; stack[b + 3] = y; stack[b + 4] = z; spread_call(b, z, 0, 0, to); }  // (function, this, array)
+      Q_construct => { let b: u32 = beyond(); stack[b] = x; stack[b + 3] = UNDEFINED; stack[b + 4] = y; spread_call(b, y, 1, z[31:0], to); } // (function, array, new.target)
+      Q_resume => { resume(to, p, y[31:0], z); }
+      Q_resumed => { set(a, int_of(resumed)); }
+      Q_finished => { set(a, GONE); }
+      Q_generator => { set(a, bool(x[63:48] == OBJ && kind_of(p) == GENERATOR)); }
+      Q_callable => { set(a, bool(x[63:48] == OBJ && is_callable(p) == 1)); }
+      Q_maker => { set(a, bool(is_maker(x))); }
+      Q_info => { info(a, p, y[31:0]); }
+      Q_compile => { begin_compile_value(x, a, y[2:0]); }                               // (text, kind)
+      Q_given => { given_text(a, x[31:0], y[31:0]); }
+      Q_helpers => { for i: u32 in 0..HELPERS { if i < n { helpers[i] = stack[base + i][31:0]; } } }
+      Q_protos => {
+        room(OBJECT_ROOM + PROTOS + 8);
+        if short == 1 { no_room(); return; }
+        make_object(ARRAY, SPECIAL, 4, protos[P_ARRAY]);
+        let l: u32 = made;
+        make_filled(VALUES, PROTOS, HOLE);
+        for i: u32 in 0..PROTOS - 1 { if protos[i] != 0 { heap[made + 1 + i] = obj(protos[i]); } }
+        heap[l + 1] = cat(made, heap[l + 1][31:0]);
+        set_length(l, zext(P_RESULT, 32));
+        set(a, obj(l));
+      }
+      Q_keep => { kept[x[5:0]] = y; }
+      Q_wake_up => { set(a, obj(global_object)); }
+      Q_ask => { asked = x[7:0]; ask_at = base + 1; asked_n = n - 1; ask_to = a; doing = ASK; }
+      Q_now => { set(a, x == TRUE ? steps_time : time); }
+      Q_new_symbol => {                                                                 // (description, type)
+        room(4);
+        if short == 1 { no_room(); return; }
+        make(SYMBOL, 0, 4, 0);
+        heap[made + 1] = x;
+        heap[made + 2] = y;
+        heap[made + 3] = UNDEFINED;
+        set(a, cat(SYM, 16'd0, made));
+      }
+      Q_symbol_text => { set(a, y == UNDEFINED ? heap[p + 1] : heap[p + 2]); }
+      _ => { doing = FAILED; }
+    }
+  }
+  fn kind_number(v: u64) -> u32 {
+    match v[63:48] {
+      OBJ => { return zext(kind_of(v[31:0]), 32); }
+      STR => { return 4; }
+      SYM => { return 5; }
+      BIG => { return 6; }
+      ONE => { return v == UNDEFINED ? 0 : (v == NULL ? 1 : 2); }
+      _ => { return 3; }
+    }
+  }
+  proc begin_compile_value(v: u64, a: u32, kind: u3) {
+    flatten(v[31:0]);
+    begin_compile(flat, a, kind, 0);
+  }
+  proc look_own(a: u32, p: u32, k: u64, what: u32) {
+    to_key(k);
+    if key_way == 1 { find_own_element(p, key_i); } else { find_own(p, key_p); }
+    if strange != 0 {
+      if strange == NUMBERS && found == 0 { set(a, UNDEFINED); return; }
+      if what == 0 { set(a, int_of(zext(found, 32))); return; }
+      strange_at = p;
+      if strange != ASKS { deliver(a - fp, key_way == 1 ? count_of(key_i) : key_value(key_p), obj(p)); }
+      return;
+    }
+    if holder == 0 { set(a, UNDEFINED); return; }
+    if what == 0 { set(a, int_of(zext(found, 32))); return; }
+    let v: u64 = value_at(holder, place);
+    set(a, found & CALLS != 0 ? heap[v[31:0] + what] : v);
+  }
+  // The keys of p itself in the language's order: indices upwards, then names and then symbols as they came.
+  proc list_keys(a: u32, p: u32, which: u32) {
+    if kind_of(p) == FUNCTION && has_mark(p, LAZY) == 1 { wake_function(p); }
+    let e: u32 = elements_of(p);
+    let sparse: u1 = has_mark(p, SPARSE);
+    var most: u32 = 0;
+    if which[0] == 1 {
+      most = e == 0 ? 0 : (sparse == 1 ? table_n(heap[e + 1][31:0]) : (length_of(p) < size_of(e) ? length_of(p) : size_of(e) - 1));
+      if kind_of(p) == TYPED { most = typed_n(p); }
+      if kind_of(p) == BOXED && heap[p + 3][63:48] == STR { most = most + len_of(heap[p + 3][31:0]); }
+    }
+    most = most + (kind_of(p) == GLOBAL ? global_n : (low_of(p) != 0 ? MOST_SHAPED : (values_of(p) == 0 ? 0 : table_n(heap[values_of(p) + 1][31:0]))));
+    room(OBJECT_ROOM + 2 * most + 16);
+    if short == 1 { no_room(); return; }
+    make_object(ARRAY, SPECIAL, 4, protos[P_ARRAY]);
+    let l: u32 = made;
+    make_filled(VALUES, most + 2, HOLE);
+    list_at = made + 1;
+    list_n = 0;
+    heap[l + 1] = cat(made, 32'd0);
+    if which[0] == 1 {
+      if kind_of(p) == TYPED { list_numbers(typed_n(p)); }
+      if kind_of(p) == BOXED && heap[p + 3][63:48] == STR { list_numbers(len_of(heap[p + 3][31:0])); }
+      if e != 0 { if sparse == 1 { list_sparse(heap[e + 1][31:0], which[2]); } else { list_dense(e); } }
+      list_names(p, 0, which[2]);
+    }
+    if which[1] == 1 { list_names(p, 1, which[2]); }
+    set_length(l, list_n);
+    set(a, obj(l));
+  }
+  reg list_at: u32;
+  reg list_n: u32;
+  proc list_value(v: u64) { heap[list_at + list_n] = v; list_n = list_n + 1; }
+  proc list_numbers(n: u32) { for i: u32 in 0..HEAP { if i >= n { return; } list_value(int_of(i)); } }
+  proc list_dense(e: u32) { let n: u32 = size_of(e) - 1; for i: u32 in 0..HEAP { if i >= n { return; } if heap[e + 1 + i] != HOLE { list_value(int_of(i)); } } }
+  proc list_sparse(t: u32, shown: u1) { // put in their order by a sort that is quick when they nearly are
+    let n: u32 = table_n(t);
+    let from: u32 = list_n;
+    for i: u32 in 0..HEAP {
+      if i >= n { sort_numbers(list_at + from, list_n - from); return; }
+      let w: u64 = heap[t + 3 + i];
+      if w[31:0] != 0 && (shown == 0 || w[39:32] & SHOWN != 0) { list_value(zext(w[31:0] - 1, 64)); }
+    }
+  }
+  // Sorts n words from `at` on, as numbers below 2^32, which then become values: a heap sort.
+  proc sort_numbers(at: u32, n: u32) {
+    for i: u32 in 0..HEAP { if i < n / 2 { sift(at, n / 2 - 1 - i, n); } else { sort_rest(at, n); return; } }
+  }
+  proc sort_rest(at: u32, n: u32) {
+    for i: u32 in 1..HEAP {
+      if i >= n { sort_values(at, n); return; }
+      let v: u64 = heap[at];
+      heap[at] = heap[at + n - i];
+      heap[at + n - i] = v;
+      sift(at, 0, n - i);
+    }
+  }
+  proc sort_values(at: u32, n: u32) { for i: u32 in 0..HEAP { if i >= n { return; } heap[at + i] = count_of(heap[at + i][31:0]); } }
+  proc sift(at: u32, from: u32, n: u32) {
+    var i: u32 = from;
+    let v: u64 = heap[at + from];
+    for k: u32 in 0..32 {
+      var c: u32 = i * 2 + 1;
+      if c >= n { heap[at + i] = v; return; }
+      if c + 1 < n && heap[at + c + 1] > heap[at + c] { c = c + 1; }
+      if heap[at + c] <= v { heap[at + i] = v; return; }
+      heap[at + i] = heap[at + c];
+      i = c;
+    }
+  }
+  proc list_names(p: u32, symbols: u1, shown: u1) {
+    if kind_of(p) == GLOBAL {
+      for i: u32 in 0..GLOBALS {
+        if i >= global_n { return; }
+        let m: u64 = global_name[i];
+        if i > 0 && m[48] == 0 && globals[i] != HOLE { list_name(zext(m[23:0], 32), m[31:24], symbols, shown); }
+      }
+      return;
+    }
+    if symbols == 0 && has_mark(p, SPECIAL) == 1 && shown == 0 && (kind_of(p) == ARRAY || (kind_of(p) == BOXED && heap[p + 3][63:48] == STR)) { list_value(str(A_length)); }
+    var s: u32 = low_of(p);
+    if s != 0 {
+      let n: u32 = zext(shape_info[s][39:24], 32);
+      for i: u32 in 0..MOST_SHAPED { if i < n { parts[n - 1 - i] = s; s = zext(shape_info[s][23:0], 32); } }
+      for i: u32 in 0..MOST_SHAPED { if i < n { let w: u64 = shape_prop[parts[i]]; list_name(w[63:32], w[31:24], symbols, shown); } }
+      return;
+    }
+    if values_of(p) == 0 { return; }
+    let t: u32 = heap[values_of(p) + 1][31:0];
+    for i: u32 in 0..HEAP {
+      if i >= table_n(t) { return; }
+      let w: u64 = heap[t + 3 + i];
+      if w[31:0] != 0 { list_name(w[31:0], w[39:32], symbols, shown); }
+    }
+  }
+  proc list_name(key: u32, marks: u8, symbols: u1, shown: u1) {
+    if shown == 1 && marks & SHOWN == 0 { return; }
+    if kind_of(key) == SYMBOL { if symbols == 1 && heap[key + 2] != int_of(1) { list_value(cat(SYM, 16'd0, key)); } }
+    else if symbols == 0 { list_value(str(key)); }
+  }
+  // About a function: 0 its text, 1 its marks, 2 its number, 3 the name it had in the text.
+  proc info(a: u32, p: u32, what: u32) {
+    if kind_of(p) != FUNCTION { set(a, UNDEFINED); return; }
+    let f: u32 = heap[p + 4][31:0];
+    match what {
+      0 => {
+        let n: u32 = fn_to[f] - fn_from[f];
+        buf_n = 0;
+        copy_text(fn_from[f], n);
+        string_of(0, buf_n);
+        set(a, str(made));
+      }
+      1 => { set(a, int_of(zext(fn_marks[f], 32))); }
+      2 => { set(a, int_of(f)); }
+      _ => { set(a, str(fn_name[f] == 0 ? NAMED : fn_name[f])); }
+    }
+  }
+  proc copy_text(from: u32, n: u32) { for i: u32 in 0..BUFFER { if i >= n { return; } put(source[from + i]); } }
+  // Bytes of UTF-8 as a string; what is none becomes U+FFFD.
+  proc given_text(a: u32, from: u32, n: u32) {
+    buf_n = 0;
+    given_at = from;
+    read_given(from + n);
+    string_of(0, buf_n);
+    set(a, str(made));
+  }
+  reg given_at: u32;
+  proc read_given(end: u32) {
+    for i: u32 in 0..GIVEN {
+      if given_at >= end { return; }
+      let c: u8 = given[given_at];
+      given_at = given_at + 1;
+      if c < 0x80 { put(zext(c, 16)); }
+      else { read_long(c, end); }
+    }
+  }
+  proc read_long(c: u8, end: u32) {
+    let n: u32 = c >= 0xC2 && c < 0xE0 ? 1 : (c >= 0xE0 && c < 0xF0 ? 2 : (c >= 0xF0 && c < 0xF5 ? 3 : 0));
+    if n == 0 { put(0xFFFD); return; }
+    var v: u21 = zext(n == 1 ? c & 0x1F : (n == 2 ? c & 0x0F : c & 0x07), 21);
+    for i: u32 in 0..3 {
+      if i < n {
+        let d: u8 = given_at < end ? given[given_at] : 0;
+        if d[7:6] != 2 || (i == 0 && ((c == 0xE0 && d < 0xA0) || (c == 0xED && d >= 0xA0) || (c == 0xF0 && d < 0x90) || (c == 0xF4 && d >= 0x90))) { put(0xFFFD); return; }
+        v = cat(v[14:0], d[5:0]);
+        given_at = given_at + 1;
+      }
+    }
+    put_code(v);
+  }
+
+  // ----- texts
+
+  proc texts(q: u32, a: u32, x: u64, y: u64, z: u64) {
+    match q {
+      Q_unit => { flatten(x[31:0]); let i: u32 = limited(y); set(a, i < len_of(flat) ? int_of(zext(unit(flat, i), 32)) : NAN64); }
+      Q_code_at => { // the code point
+        flatten(x[31:0]);
+        let i: u32 = limited(y);
+        if i >= len_of(flat) { set(a, UNDEFINED); return; }
+        let c: u16 = unit(flat, i);
+        if c[15:10] == 0b110110 && i + 1 < len_of(flat) && unit(flat, i + 1)[15:10] == 0b110111 {
+          set(a, int_of(zext(cat(c[9:0], unit(flat, i + 1)[9:0]), 32) + 0x10000));
+        } else { set(a, int_of(zext(c, 32))); }
+      }
+      Q_part => { // (string, from, to): whatever they are
+        flatten(x[31:0]);
+        let n: u32 = len_of(flat);
+        let i: u32 = limited(y);
+        let j: u32 = z == UNDEFINED ? n : limited(z);
+        let f: u32 = i[31] == 1 ? 0 : (i > n ? n : i);
+        let t: u32 = j[31] == 1 ? 0 : (j > n ? n : j);
+        part_of(flat, f, t > f ? t - f : 0);
+        set(a, str(made));
+      }
+      Q_search | Q_search_back => {
+        flatten(x[31:0]);
+        let s: u32 = flat;
+        flatten(y[31:0]);
+        search(s, flat, z[31:0], q == Q_search_back);
+        set(a, int_of(search_at));
+      }
+      Q_char => { one_unit(int32(x)[15:0]); set(a, str(made)); }
+      Q_lower | Q_upper => { change_case(a, x[31:0], q == Q_upper); }
+      Q_number_text => { if y == UNDEFINED || y == int_of(10) { number_text(x); } else { based_text(number_of(x), y[31:0]); } set(a, str(made)); }
+      Q_parse_float => {
+        flatten(x[31:0]);
+        read_from = flat;
+        read_at = 0;
+        read_end = len_of(flat);
+        skip_space();
+        let c: u16 = next_unit(0);
+        if c == 43 || c == 45 { read_at = read_at + 1; }
+        if starts_with_infinity() == 1 { read_value = INF64; } else { read_decimal(0); if read_any == 0 { read_value = NAN64; } }
+        set(a, value_of(c == 45 ? f64_neg(read_value) : read_value));
+      }
+      Q_parse_int => {
+        flatten(x[31:0]);
+        read_from = flat;
+        read_at = 0;
+        read_end = len_of(flat);
+        skip_space();
+        let c: u16 = next_unit(0);
+        if c == 43 || c == 45 { read_at = read_at + 1; }
+        var base: u32 = y[31:0];
+        if (base == 0 || base == 16) && next_unit(0) == 48 && next_unit(1) | 32 == 120 { read_at = read_at + 2; base = 16; }
+        if base == 0 { base = 10; }
+        read_based(base, 0);
+        if read_any == 0 { set(a, NAN64); } else { set(a, value_of(c == 45 ? f64_neg(read_value) : read_value)); }
+      }
+      Q_fixed => { fixed_text(number_of(x), y[31:0]); set(a, str(made)); }
+      Q_scientific => { digits_text(number_of(x), y[31:0]); set(a, str(made)); }
+      Q_buffer_add => { // (string, whether it is the first)
+        flatten(x[31:0]);
+        if y == TRUE { buf_n = 0; }
+        put_string(flat);
+      }
+      _ => { string_of(0, buf_n); set(a, str(made)); }
+    }
+  }
+  reg search_at: u32;
+  proc search(s: u32, t: u32, from: u32, back: u1) { // where t stands in s, the first from `from` on or the last up to there
+    let n: u32 = len_of(s);
+    let m: u32 = len_of(t);
+    search_at = 0xFFFFFFFF;
+    if m > n { return; }
+    var i: u32 = back == 1 && from > n - m ? n - m : from;
+    let c: u16 = m == 0 ? 0 : unit(t, 0);
+    for k: u32 in 0..HEAP {
+      if i > n - m { return; }
+      if m == 0 || unit(s, i) == c {
+        stands = 1;
+        match_units(s, i, t, m);
+        if stands == 1 { search_at = i; return; }
+      }
+      i = back == 1 ? i - 1 : i + 1;
+    }
+  }
+  reg stands: u1;
+  proc match_units(s: u32, at: u32, t: u32, m: u32) {
+    for i: u32 in 1..HEAP {
+      if i >= m { return; }
+      if unit(s, at + i) != unit(t, i) { stands = 0; return; }
+    }
+  }
+  // Letters as small or as capital ones, unit by unit; the library does what changes how many there are.
+  proc change_case(a: u32, p: u32, up: u1) {
+    flatten(p);
+    let s: u32 = flat;
+    let n: u32 = len_of(s);
+    buf_n = 0;
+    for i: u32 in 0..BUFFER {
+      if i >= n { string_of(0, n); set(a, str(made)); return; }
+      let c: u16 = unit(s, i);
+      put(up == 1 ? capital_letter(c) : small_letter(c));
+    }
+  }
+  fn capital_letter(c: u16) -> u16 {
+    if c < 128 { return c >= 97 && c <= 122 ? c - 32 : c; }
+    if c == 0xB5 { return 0x39C; }
+    if c == 0xFF { return 0x178; }
+    if c >= 0xE0 && c <= 0xFE && c != 0xF7 { return c - 32; }
+    if c < 256 { return c; }
+    // The capital letter whose small one this is, if it stands near.
+    for i: u32 in 0..LOWERS {
+      let by: u16 = LOWER_BY[i];
+      let from: u16 = LOWER_FROM[i] + by;
+      let to: u16 = LOWER_TO[i] + by;
+      if c >= from && c <= to && small_letter(c - by) == c { return c - by; }
+    }
+    return c;
+  }
+  // A number in another base than 10, exact as far as a binary64 goes.
+  proc based_text(v0: u64, base: u32) {
+    if f64_nan(v0) == 1 { made = A_NaN; return; }
+    buf_n = 0;
+    if v0[63] == 1 && v0[62:0] != 0 { put(45); }
+    var v: u64 = f64_abs(v0);
+    if v == INF64 { put_string(A_Infinity); string_of(0, buf_n); return; }
+    let whole: u64 = f64_whole(v, 2);
+    var part: u64 = f64_add(v, f64_neg(whole));
+    let b: u64 = f64_from_i32(base);
+    // The digits before the point, the last one first.
+    let from: u32 = buf_n;
+    based_whole(whole, b);
+    turn_around(from, buf_n);
+    if part != 0 {
+      put(46);
+      // As many digits as tell the number from its neighbours.
+      var gap: u64 = f64_mul(HALF, f64_add(v + 1, f64_neg(v)));
+      based_part(part, gap, b);
+    }
+    string_of(0, buf_n);
+  }
+  proc based_whole(whole: u64, b: u64) {
+    var w: u64 = whole;
+    for i: u32 in 0..1100 {
+      let d: u64 = f64_fmod(w, b);
+      put_digit(f64_int(d)[31:0]);
+      w = f64_div(f64_add(w, f64_neg(d)), b);
+      if w[62:0] == 0 { return; }
+    }
+  }
+  proc based_part(p: u64, g: u64, b: u64) {
+    var part: u64 = p;
+    var gap: u64 = g;
+    for i: u32 in 0..1100 {
+      part = f64_mul(part, b);
+      gap = f64_mul(gap, b);
+      let d: u32 = f64_int(part)[31:0];
+      part = f64_add(part, f64_neg(f64_from_i32(d)));
+      if f64_lt(HALF, part) == 1 && f64_lt(0x3FF0000000000000, f64_add(part, gap)) == 1 { put_up(d + 1, b); return; }
+      put_digit(d);
+      if f64_lt(part, gap) == 1 { return; }
+    }
+  }
+  proc put_up(d0: u32, b: u64) { // the last digit is one more, which can carry
+    let base: u32 = f64_int(b)[31:0];
+    if d0 < base { put_digit(d0); return; }
+    for i: u32 in 0..1100 {
+      let c: u16 = buf[buf_n - 1];
+      if c == 46 { return; }
+      let d: u32 = digit_of(c) + 1;
+      buf_n = buf_n - 1;
+      if d < base { put_digit(d); return; }
+    }
+  }
+  proc put_digit(d: u32) { put(d < 10 ? d[15:0] + 48 : d[15:0] + 87); }
+  proc turn_around(from: u32, end: u32) {
+    for i: u32 in 0..1100 {
+      let j: u32 = end - 1 - i;
+      if from + i >= j { return; }
+      let c: u16 = buf[from + i];
+      buf[from + i] = buf[j];
+      buf[j] = c;
+    }
+  }
+  // The digits of v * 10^places as a whole number, rounded, half up: in buf. v is 0 or more and below 10^21, or places is negative.
+  proc scaled_digits(v: u64, places: u32) {
+    let e: u32 = zext(v[62:52] == 0 ? 1 : v[62:52], 32) - 1075;
+    big_set(0, zext(cat(v[62:52] != 0, v[51:0]), 64));
+    big_set(1, 1);
+    times_ten(places[31], places[31] == 1 ? 0 - places : places);
+    big_shift(e[31], e[31] == 1 ? 0 - e : e);
+    // A / B, by comparing, a digit at a time from the first on. (B is made longer only after the digits are counted.)
+    double_and_add();
+    buf_n = 0;
+    count_digits();
+    put_digits();
+  }
+  proc double_and_add() { // A = 2 A + B, B = 2 B
+    var c: u64 = 0;
+    for i: u32 in 0..BIGS {
+      c = c + zext(bigs[i], 64) * 2 + zext(bigs[BIGS + i], 64);
+      bigs[i] = c[31:0];
+      c = zext(c[63:32], 64);
+    }
+    big_shift(1, 1);
+  }
+  reg places_up: u32;
+  proc count_digits() { // B * 10^places_up is more than A
+    places_up = 0;
+    for i: u32 in 0..700 { if big_order() == 1 { return; } big_times(1, 10, 0); places_up = places_up + 1; }
+  }
+  proc put_digits() {
+    if places_up == 0 { put_digit(0); return; }
+    for i: u32 in 0..700 {
+      if i >= places_up { return; }
+      big_times(0, 10, 0);
+      var d: u32 = 0;
+      for j: u32 in 0..9 { if big_order() != 1 { big_less(); d = d + 1; } }
+      put_digit(d);
+    }
+  }
+  proc fixed_text(v0: u64, places: u32) {
+    let v: u64 = f64_abs(v0);
+    scaled_digits(v, places);
+    let n: u32 = buf_n;
+    // buf has the digits; the text goes after them.
+    if v0[63] == 1 && v0[62:0] != 0 { put(45); }
+    for i: u32 in 0..130 {
+      let whole: u32 = n > places ? n - places : 0;
+      if i == 0 && whole == 0 { put(48); }
+      if i < whole { put(buf[i]); }
+    }
+    if places != 0 {
+      put(46);
+      for i: u32 in 0..100 {
+        if i < places { let at: u32 = n + i; put(at < places ? 48 : buf[at - places]); }
+      }
+    }
+    string_of(n, buf_n - n);
+  }
+  // v above 0 with so many digits: the digits, a space, and the exponent of the first: for toPrecision and toExponential.
+  proc digits_text(v: u64, count: u32) {
+    find_digits(v);
+    var x: u32 = digits_n + tens - 1;
+    // (A number just below a power of ten can have that power as its shortest digits.)
+    let below: u1 = digits_n == 1 && digit(0) == 49;
+    if below == 1 { scaled_digits(v, count - x); }
+    if below == 1 && buf_n <= count { x = x - 1; } else { scaled_digits(v, count - 1 - x); }
+    if buf_n > count { x = x + 1; buf_n = count; }
+    put(32);
+    if x[31] == 1 { put(45); put_decimal(0 - x); } else { put_decimal(x); }
+    string_of(0, buf_n);
+  }
+
+  // ----- mathematics
+
+  proc mathematics(q: u32, a: u32, x: u64, y: u64) {
+    if x[63:48] == INT {
+      match q {
+        Q_floor | Q_ceil | Q_trunc | Q_round => { set(a, x); return; }
+        Q_abs => { if x[31:0] != 0x80000000 { set(a, x[31] == 1 ? int_of(0 - x[31:0]) : x); return; } }
+        _ => { }
+      }
+    }
+    let p: u64 = number_of(x);
+    match q {
+      Q_floor => { set(a, value_of(f64_whole(p, 1))); }
+      Q_ceil => { set(a, value_of(f64_whole(p, 0))); }
+      Q_trunc => { set(a, value_of(f64_whole(p, 2))); }
+      Q_round => {
+        if p[62:52] >= 1075 { set(a, p); return; }
+        let w: u64 = f64_whole(p, 1);
+        let up: u1 = f64_lt(f64_add(p, f64_neg(w)), HALF);
+        let r: u64 = up == 1 ? w : f64_add(w, 0x3FF0000000000000);
+        set(a, r[62:0] == 0 ? (p[63] == 1 ? 0x8000000000000000 : int_of(0)) : value_of(r));
+      }
+      Q_sqrt => { set(a, value_of(f64_sqrt(p))); }
+      Q_abs => { set(a, f64_abs(p)); }
+      Q_sin => { set(a, f64_sin(p)); }
+      Q_cos => { set(a, f64_cos(p)); }
+      Q_tan => { set(a, f64_tan(p)); }
+      Q_asin => { set(a, f64_asin(p)); }
+      Q_acos => { set(a, f64_acos(p)); }
+      Q_atan => { set(a, f64_atan(p)); }
+      Q_atan2 => { set(a, f64_atan2(p, number_of(y))); }
+      Q_exp => { set(a, f64_exp_of(p)); }
+      Q_log => { set(a, f64_log(p)); }
+      Q_log2 => { set(a, f64_log2(p)); }
+      Q_log10 => { set(a, f64_log10(p)); }
+      Q_pow => { set(a, power(p, number_of(y))); }
+      Q_fround => { set(a, f64_from_f32(f32_from_f64(p))); }
+      Q_clz32 => { set(a, int_of(zext(clz32(int32(x)), 32))); }
+      Q_imul => { set(a, int_of(int32(x) * int32(y))); }
+      _ => { // random: xorshift64*
+        var s: u64 = seed ^ (seed == 0 ? time ^ 0x9E3779B97F4A7C15 : 0);
+        s = s ^ (s >> 12);
+        s = s ^ (s << 25);
+        s = s ^ (s >> 27);
+        seed = s;
+        let r: u64 = s * 0x2545F4914F6CDD1D;
+        set(a, f64_scale(f64_from_int(0, zext(r[63:11], 64)), 0 - 53));
+      }
+    }
+  }
+
+  // ----- arrays of numbers. A BUFFER_OBJECT has its bytes in a RAW row from word 2 on, and how many there are; a TYPED array has the
+  // buffer, its kind, where it begins, and how many elements it has, or undefined where it goes to the buffer's end.
+
+  const I8: u32 = 0;
+  const U8: u32 = 1;
+  const C8: u32 = 2;              // clamped
+  const I16: u32 = 3;
+  const U16: u32 = 4;
+  const I32: u32 = 5;
+  const U32: u32 = 6;
+  const F32: u32 = 7;
+  const F64: u32 = 8;
+  const I64: u32 = 9;             // of BigInts
+  const U64: u32 = 10;
+  fn number_size(k: u32) -> u2 { return k <= C8 ? 0 : (k <= U16 ? 1 : (k <= F32 ? 2 : 3)); } // 2^this bytes
+  fn buffer_bytes(b: u32) -> u32 { return heap[b + 4][31:0]; }
+  fn typed_n(p: u32) -> u32 {
+    let b: u32 = heap[p + 3][31:0];
+    let n: u64 = heap[p + 6];
+    let have: u32 = buffer_bytes(b);
+    let from: u32 = heap[p + 5][31:0];
+    let s: u2 = number_size(heap[p + 4][31:0]);
+    if n == UNDEFINED { return from > have ? 0 : have - from >> s; }
+    return from + (n[31:0] << s) > have ? 0 : n[31:0];
+  }
+  fn raw_bits(r: u32, at: u32, s: u2) -> u64 { // of 2^s bytes, at a place that is a multiple of that
+    let w: u64 = heap[r + 2 + (at >> 3)] >> cat(at[2:0], 3'd0);
+    return s == 0 ? w & 0xFF : (s == 1 ? w & 0xFFFF : (s == 2 ? w & 0xFFFFFFFF : w));
+  }
+  proc put_raw(r: u32, at: u32, s: u2, v: u64) {
+    let w: u32 = r + 2 + (at >> 3);
+    let sh: u6 = cat(at[2:0], 3'd0);
+    let m: u64 = s == 0 ? 0xFF : (s == 1 ? 0xFFFF : (s == 2 ? 0xFFFFFFFF : 0xFFFFFFFFFFFFFFFF));
+    heap[w] = heap[w] & ~(m << sh) | ((v & m) << sh);
+  }
+  fn number_from(k: u32, w: u64) -> u64 { // the value that such bits are
+    match k {
+      I8 => { return int_of(sext(w[7:0], 32)); }
+      I16 => { return int_of(sext(w[15:0], 32)); }
+      I32 => { return int_of(w[31:0]); }
+      U32 => { return count_of(w[31:0]); }
+      F32 => { return f64_from_f32(w[31:0]); }
+      F64 => { return f64_nan(w) == 1 ? NAN64 : w; }
+      _ => { return int_of(w[31:0]); }
+    }
+  }
+  fn bits_from(k: u32, v: u64) -> u64 { // of a number
+    match k {
+      F64 => { return number_of(v); }
+      F32 => { return zext(f32_from_f64(number_of(v)), 64); }
+      C8 => { return zext(clamped(v), 64); }
+      _ => { return zext(int32(v), 64); }
+    }
+  }
+  fn clamped(v: u64) -> u32 {
+    if v[63:48] == INT { return v[31] == 1 ? 0 : (v[31:0] > 255 ? 255 : v[31:0]); }
+    if f64_nan(v) == 1 || v[63] == 1 { return 0; }
+    if v[62:52] >= 1031 { return 255; }
+    return f64_int(f64_whole(v, 3))[31:0];
+  }
+  proc typed_get(a: u32, p: u32, i: u32) {
+    let k: u32 = heap[p + 4][31:0];
+    let s: u2 = number_size(k);
+    let w: u64 = raw_bits(heap[heap[p + 3][31:0] + 3][31:0], heap[p + 5][31:0] + (i << s), s);
+    if k >= I64 { big_result(a, w, k == I64); return; }
+    set(a, number_from(k, w));
+  }
+  proc typed_put(p: u32, i: u32, v: u64) {
+    let k: u32 = heap[p + 4][31:0];
+    let s: u2 = number_size(k);
+    put_raw(heap[heap[p + 3][31:0] + 3][31:0], heap[p + 5][31:0] + (i << s), s, v[63:48] == BIG ? big_word(v[31:0]) : bits_from(k, v));
+  }
+
+  // ----- arrays, and the tables of maps
+
+  proc tables(q: u32, a: u32, x: u64, y: u64, z: u64, base: u32, n: u32) {
+    let p: u32 = x[31:0];
+    let u: u64 = n > 3 ? whole_of(stack[base + 3]) : UNDEFINED;
+    let v: u64 = n > 4 ? whole_of(stack[base + 4]) : UNDEFINED;
+    match q {
+      Q_bytes => { // (how many): a REF
+        let m: u32 = wrapped(number_of(x));
+        room((m >> 3) + 8);
+        if short == 1 { no_room(); return; }
+        make_filled(RAW, (m + 7 >> 3) + 2, 0);
+        set(a, ref(made));
+      }
+      Q_view => { // (buffer, place, kind, whether the lowest byte is first): any place
+        let k: u32 = z[31:0];
+        var w: u64 = 0;
+        let r: u32 = heap[p + 3][31:0];
+        for i: u4 in 0..8 {
+          if zext(i, 32) < (32'd1 << number_size(k)) {
+            let c: u64 = raw_bits(r, y[31:0] + zext(i, 32), 0);
+            w = u == TRUE ? w | (c << cat(i[2:0], 3'd0)) : (w << 8) | c;
+          }
+        }
+        if k >= I64 { big_result(a, w, k == I64); return; }
+        set(a, number_from(k, w));
+      }
+      Q_put_view => { // (buffer, place, kind, lowest first, number)
+        let k: u32 = z[31:0];
+        let w: u64 = v[63:48] == BIG ? big_word(v[31:0]) : bits_from(k, v);
+        let r: u32 = heap[p + 3][31:0];
+        let m: u32 = 32'd1 << number_size(k);
+        for i: u4 in 0..8 {
+          if zext(i, 32) < m {
+            let j: u32 = u == TRUE ? zext(i, 32) : m - 1 - zext(i, 32);
+            put_raw(r, y[31:0] + zext(i, 32), 0, w >> cat(j[2:0], 3'd0));
+          }
+        }
+      }
+      Q_copy_bytes => { copy_bytes(heap[p + 3][31:0], y[31:0], heap[z[31:0] + 3][31:0], u[31:0], v[31:0]); } // (buffer, to, buffer, from, how many)
+      Q_byte_count => { set(a, int_of(typed_n(p))); }
+      Q_dense => { set(a, bool(is_dense(x))); }
+      Q_push => { // (array, value): its length, or undefined if the library must do it
+        if is_dense(x) == 0 || has_mark(p, FIXED) == 1 { set(a, UNDEFINED); return; }
+        let i: u32 = length_of(p);
+        let more: u32 = element_room(p, i);
+        if more != 0 { room(more); if short == 1 { no_room(); return; } }
+        add_element(p, i, y, PLAIN);
+        set(a, count_of(i + 1));
+      }
+      Q_pop => {
+        let i: u32 = length_of(p) - 1;
+        let e: u32 = elements_of(p);
+        if i + 1 == 0 { set(a, UNDEFINED); return; }
+        let w: u64 = i + 1 < size_of(e) ? heap[e + 1 + i] : HOLE;
+        set(a, w == HOLE ? UNDEFINED : w);
+        if i + 1 < size_of(e) { heap[e + 1 + i] = HOLE; }
+        set_length(p, i);
+      }
+      Q_shift => { // (array, from, how many): these go, what comes after moves down
+        let m: u32 = z[31:0];
+        let k: u32 = length_of(p);
+        let e: u32 = elements_of(p);
+        move_down(e + 1 + y[31:0], e + 1 + y[31:0] + m, k - y[31:0] - m);
+        empty(e, k - m, k);
+        set_length(p, k - m);
+      }
+      Q_insert => { // (array, from, how many): undefined there, what comes after moves up
+        let m: u32 = z[31:0];
+        let k: u32 = length_of(p);
+        if m == 0 { return; }
+        let more: u32 = element_room(p, k + m - 1);
+        if more > 0 {
+          room(k + m + (k + m >> 1) + 16);
+          if short == 1 { no_room(); return; }
+          let old: u32 = elements_of(p);
+          make_filled(VALUES, k + m + (k + m >> 1) + 8, HOLE);
+          if old != 0 { copy_words(made + 1, old + 1, k); }
+          heap[p + 1] = cat(made, heap[p + 1][31:0]);
+        }
+        let e: u32 = elements_of(p);
+        move_up(e + 1 + y[31:0] + m, e + 1 + y[31:0], k - y[31:0]);
+        for i: u32 in 0..HEAP { if i >= m { set_length(p, k + m); return; } heap[e + 1 + y[31:0] + i] = UNDEFINED; }
+      }
+      Q_cut => { // (dense array, from, to): a new array of these elements
+        let m: u32 = z[31:0] - y[31:0];
+        room(OBJECT_ROOM + m + 8);
+        if short == 1 { no_room(); return; }
+        make_object(ARRAY, SPECIAL, 4, protos[P_ARRAY]);
+        let o: u32 = made;
+        if m != 0 {
+          make(VALUES, 0, m + 1, 0);
+          if m[0] == 0 { heap[made + 1 + m] = HOLE; }
+          copy_words(made + 1, elements_of(p) + 1 + y[31:0], m);
+          heap[o + 1] = cat(made, heap[o + 1][31:0]);
+        }
+        set_length(o, m);
+        set(a, obj(o));
+      }
+      Q_fill => { // (TYPED array, number, from, to)
+        let k: u32 = heap[p + 4][31:0];
+        let s: u2 = number_size(k);
+        let r: u32 = heap[heap[p + 3][31:0] + 3][31:0];
+        let at: u32 = heap[p + 5][31:0];
+        fill_raw(r, at + (z[31:0] << s), at + (u[31:0] << s), s, y[63:48] == BIG ? big_word(y[31:0]) : bits_from(k, y));
+      }
+      Q_map_find => { map_find(p, y); set(a, bool(map_at != 0)); }
+      Q_map_put => { map_put(p, y, z); }
+      Q_map_drop => { map_drop(a, p, y); }
+      Q_map_after => { map_after(a, p, y); }
+      Q_map_number => { set(a, int_of(heap[map_row(p) + 6 + y[31:0] * 3][63:32])); }
+      Q_map_key => { set(a, heap[map_row(p) + 4 + y[31:0] * 3]); }
+      Q_map_value => { map_find(p, y); set(a, map_at == 0 ? UNDEFINED : heap[map_at + 1]); }
+      Q_map_count => { let r: u32 = map_row(p); set(a, r == 0 ? int_of(0) : int_of(heap[r + 1][31:0] - zext(heap[r + 1][47:32], 32))); }
+      Q_map_clear => { heap[p + 3] = UNDEFINED; }
+      Q_match_text => { begin_match(a, x, y, z[31:0], u[31:0], v[31:0], stack[base + 5][31:0]); }  // (program, string, from, 1 only there + 2 by code points + 4 any case, groups, counters)
+      Q_trace => { trace_text(a); }
+      Q_big_digit => { // (BigInt, i): its digit i of 16 bits or undefined, or for -1 whether it is below 0
+        let i: u32 = y[31:0];
+        if i == 0xFFFFFFFF { set(a, int_of(heap[p + 1][31:0])); return; }
+        if (i >> 2) + 2 >= size_of(p) { set(a, UNDEFINED); return; }
+        set(a, int_of(zext((heap[p + 2 + (i >> 2)] >> cat(i[1:0], 4'd0))[15:0], 32)));
+      }
+      Q_big_from => { // (below 0, array of digits)
+        let m: u32 = length_of(y[31:0]);
+        let e: u32 = elements_of(y[31:0]);
+        room((m >> 2) + 8);
+        if short == 1 { no_room(); return; }
+        make_filled(BIGINT, m == 0 ? 4 : (m + 3 >> 2) + 2, 0);
+        heap[made + 1] = zext(x[0:0] & (x == TRUE), 64);
+        if size_of(made) == 2 { doing = FAILED; return; }
+        for i: u32 in 0..HEAP { if i >= m { set(a, cat(BIG, 16'd0, made)); return; } heap[made + 2 + (i >> 2)] = heap[made + 2 + (i >> 2)] | (heap[e + 1 + i] & 0xFFFF) << cat(i[1:0], 4'd0); }
+      }
+      Q_give_private => { give_private(p, y[31:0]); }                                   // (object, class)
+      Q_put_cell => { globals[p] = y; }
+      Q_source_from => { set(a, int_of(src_from)); }
+      Q_place => { set(a, cat(REF, y[15:0], p)); }                                       // (a module's row, a place): what an importing variable holds
+      Q_placed => { let v2: u64 = linked_value(x); set(a, v2 == HOLE ? GONE : v2); }           // (that): the value, or %finished() if there is none yet
+      Q_put_place => { heap[p + y[31:0]] = z; }                                         // (a module's row, a place, value)
+      Q_pattern => { // (node, what) of the program that was compiled last: 0 the first regular expression from there on, or its (1) text, (2) marks
+        if y == int_of(0) {
+          for i: u32 in 0..NODES { if x[31:0] + i >= node_n { set(a, UNDEFINED); return; } if n_kind[x[31:0] + i] == N_REGEXP { set(a, int_of(x[31:0] + i)); return; } }
+        }
+        else { set(a, str(y == int_of(1) ? n_a[x[31:0]] : n_b[x[31:0]])); }
+      }
+      Q_whole => { set(a, bool(is_dense(x) == 1 && is_whole(p) == 1)); }
+      _ => { doing = FAILED; }
+    }
+  }
+  fn is_dense(v: u64) -> u1 { // an array of which all elements stand in their row, perhaps with holes
+    if v[63:48] != OBJ { return 0; }
+    let p: u32 = v[31:0];
+    if kind_of(p) != ARRAY || heap[p][54:48] & (SPARSE | STILL | FIXED) != 0 { return 0; }
+    return length_of(p) == 0 || (elements_of(p) != 0 && length_of(p) < size_of(elements_of(p)));
+  }
+  fn is_whole(p: u32) -> u1 { // a dense array without holes
+    let n: u32 = length_of(p);
+    let e: u32 = elements_of(p);
+    for i: u32 in 0..HEAP { if i >= n { return 1; } if heap[e + 1 + i] == HOLE { return 0; } }
+    return 1;
+  }
+  // The private methods and accessors of class c, for its object p.
+  proc give_private(p: u32, c: u32) {
+    if low_of(c) != 0 {
+      let n: u32 = zext(shape_info[low_of(c)][39:24], 32);
+      var s: u32 = low_of(c);
+      for i: u32 in 0..MOST_SHAPED {
+        if i >= n { return; }
+        let w: u64 = shape_prop[s];
+        if w[31:24] & HIDES != 0 { give_one(p, c, w[63:32]); }
+        s = zext(shape_info[s][23:0], 32);
+      }
+      return;
+    }
+    if values_of(c) == 0 { return; }
+    let t: u32 = heap[values_of(c) + 1][31:0];
+    for i: u32 in 0..HEAP {
+      if i >= table_n(t) { return; }
+      let w: u64 = heap[t + 3 + i];
+      if w[31:0] != 0 && w[39:32] & HIDES != 0 { give_one(p, c, w[31:0]); }
+    }
+  }
+  proc give_one(p: u32, c: u32, k: u32) {
+    find_kept(p, k);
+    if holder != 0 { if extra == 0 { fault(F_PRIVATE_TWICE, cat(SYM, 16'd0, k)); } return; }
+    find_kept(c, k);
+    let v: u64 = value_at(holder, place);
+    let m: u8 = found & ~HIDES;
+    room(change_room(p) + 8);
+    if short == 1 { no_room(); return; }
+    add_property(p, k, v, m);
+  }
+  // Where the program is: the functions that run and are not the library's, the last first.
+  proc trace_text(a: u32) {
+    buf_n = 0;
+    var f: u32 = func;
+    var b: u32 = fp;
+    var n: u32 = 0;
+    for i: u32 in 0..64 {
+      if f != 0 && n < 10 {
+        if fn_marks[f] & LIBRARY_ONE == 0 { n = n + 1; put(10); put_string(A_at); put_string(fn_name[f] == 0 ? A_anonymous : fn_name[f]); }
+        let w: u64 = stack[b + 1];
+        f = zext(w[59:44], 32);
+        b = zext(w[19:0], 32);
+      }
+    }
+    string_of(0, buf_n);
+    set(a, str(made));
+  }
+  proc move_down(to: u32, from: u32, n: u32) { for i: u32 in 0..HEAP { if i >= n { return; } heap[to + i] = heap[from + i]; } }
+  proc move_up(to: u32, from: u32, n: u32) { for i: u32 in 0..HEAP { if i >= n { return; } heap[to + n - 1 - i] = heap[from + n - 1 - i]; } }
+  proc copy_bytes(q: u32, to: u32, r: u32, from: u32, n: u32) { // they can overlap
+    if (to | from | n)[2:0] == 0 {
+      if q == r && to > from { move_up(q + 2 + (to >> 3), r + 2 + (from >> 3), n >> 3); } else { move_down(q + 2 + (to >> 3), r + 2 + (from >> 3), n >> 3); }
+      return;
+    }
+    for i: u32 in 0..HEAP * 8 {
+      if i >= n { return; }
+      let j: u32 = q == r && to > from ? n - 1 - i : i;
+      put_raw(q, to + j, 0, raw_bits(r, from + j, 0));
+    }
+  }
+  proc fill_raw(r: u32, from: u32, to: u32, s: u2, v: u64) {
+    var at: u32 = from;
+    for i: u32 in 0..HEAP * 8 {
+      if at >= to { return; }
+      put_raw(r, at, s, v);
+      at = at + (32'd1 << s);
+    }
+  }
+
+  // The entries of a MAP or SET are in a VALUES row in the order in which they came, three words each from word 4 on: key, value, and
+  // the next entry of the same place (31..0, counted from 1) with the entry's number (63..32), which counts all that the map ever got.
+  // The row's first words: how many entries it has (31..0) and how many of them are gone (47..32), and the row of the places (REF).
+  // Entries that are gone have the key HOLE. Who goes through a map keeps the number of an entry, which stays right when the row is
+  // made again without those that are gone. The second word of a map's own is the next number.
+  fn map_row(p: u32) -> u32 { return heap[p + 3][63:48] == REF ? heap[p + 3][31:0] : 0; }
+  reg map_at: u32;
+  reg map_from: u32;              // what leads to it
+  reg map_hash: u32;
+  fn map_key_of(v: u64) -> u64 { return v[63:48] <= INT ? (v == 0x8000000000000000 ? int_of(0) : value_of(v)) : v; }
+  proc hash_value(v: u64) {
+    if v[63:48] == STR {
+      flatten(v[31:0]);
+      hash_string(flat);
+      map_hash = heap[flat + 1][63:32];
+    } else if v[63:48] == BIG { map_hash = mixed(6, big_word(v[31:0])); }
+    else { map_hash = mixed(5, v); }
+  }
+  proc map_find(p: u32, k0: u64) {
+    map_at = 0;
+    let r: u32 = map_row(p);
+    if r == 0 { return; }
+    let k: u64 = map_key_of(k0);
+    hash_value(k);
+    let places: u32 = heap[r + 2][31:0];
+    map_from = places + 1 + (map_hash & (size_of(places) - 3));
+    var e: u32 = heap[map_from][31:0];
+    for i: u32 in 0..HEAP {
+      if e == 0 { return; }
+      let at: u32 = r + 1 + e * 3;
+      if heap[at] == k { map_at = at; return; }
+      if k[63:48] == STR && heap[at][63:48] == STR {
+        flatten(heap[at][31:0]);
+        let b: u32 = flat;
+        flatten(k[31:0]);
+        compare_strings(b, flat);
+        if same == 1 { map_at = at; return; }
+      }
+      if k[63:48] == BIG && heap[at][63:48] == BIG && big_same(k[31:0], heap[at][31:0]) == 1 { map_at = at; return; }
+      map_from = at + 2;
+      e = heap[at + 2][31:0];
+    }
+  }
+  // (Rows of places have 2^k + 2 words, of which the first and last are no places.)
+  proc map_put(p: u32, k0: u64, v: u64) {
+    map_find(p, k0);
+    if map_at != 0 { heap[map_at + 1] = v; return; }
+    var r: u32 = map_row(p);
+    let used_n: u32 = r == 0 ? 0 : heap[r + 1][31:0];
+    if r == 0 || (used_n + 2) * 3 + 4 > size_of(r) {
+      let live: u32 = r == 0 ? 0 : used_n - zext(heap[r + 1][47:32], 32);
+      var most: u32 = 8;
+      for i: u32 in 0..22 { if most < live + (live >> 1) + 2 { most = most << 1; } }
+      room(most * 4 + 16);
+      if short == 1 { no_room(); return; }
+      make_map(most);
+      if r != 0 { map_copy(made, r, used_n); }
+      heap[p + 3] = ref(made);
+      r = made;
+      map_find(p, k0); // (where it goes)
+    }
+    let number: u32 = heap[p + 4][63:48] == INT ? heap[p + 4][31:0] : 0;
+    heap[p + 4] = int_of(number + 1);
+    map_add(r, map_key_of(k0), v, number);
+  }
+  proc make_map(most: u32) {
+    make_filled(RAW, most + 2, 0);
+    let places: u32 = made;
+    make_filled(VALUES, most * 3 + 4, UNDEFINED);
+    heap[made + 1] = 0;
+    heap[made + 2] = ref(places);
+    heap[made + 3] = 0;
+  }
+  proc map_add(r: u32, k: u64, v: u64, number: u32) { // map_hash is k's
+    let n: u32 = heap[r + 1][31:0] + 1;
+    let at: u32 = r + 1 + n * 3;
+    let places: u32 = heap[r + 2][31:0];
+    let place0: u32 = places + 1 + (map_hash & (size_of(places) - 3));
+    heap[at] = k;
+    heap[at + 1] = v;
+    heap[at + 2] = cat(number, heap[place0][31:0]);
+    heap[place0] = zext(n, 64);
+    heap[r + 1] = heap[r + 1] + 1;
+  }
+  proc map_copy(q: u32, r: u32, n: u32) {
+    for i: u32 in 0..HEAP {
+      if i >= n { return; }
+      let at: u32 = r + 4 + i * 3;
+      if heap[at] != HOLE { hash_value(heap[at]); map_add(q, heap[at], heap[at + 1], heap[at + 2][63:32]); }
+    }
+  }
+  proc map_drop(a: u32, p: u32, k: u64) {
+    map_find(p, k);
+    set(a, bool(map_at != 0));
+    if map_at == 0 { return; }
+    heap[map_from] = cat(heap[map_from][63:32], heap[map_at + 2][31:0]);
+    heap[map_at] = HOLE;
+    heap[map_at + 1] = UNDEFINED;
+    let r: u32 = map_row(p);
+    heap[r + 1] = heap[r + 1] + 0x100000000;
+  }
+  // The first entry whose number is y or more: its place among the entries, or -1.
+  proc map_after(a: u32, p: u32, y: u64) {
+    let r: u32 = map_row(p);
+    set(a, int_of(0xFFFFFFFF));
+    if r == 0 { return; }
+    let n: u32 = heap[r + 1][31:0];
+    var lo: u32 = 0;
+    var hi: u32 = n;
+    for i: u32 in 0..24 {
+      if lo < hi {
+        let m: u32 = lo + hi >> 1;
+        if heap[r + 6 + m * 3][63:32] < y[31:0] { lo = m + 1; } else { hi = m; }
+      }
+    }
+    for i: u32 in 0..HEAP {
+      if lo >= n { return; }
+      if heap[r + 4 + lo * 3] != HOLE { set(a, int_of(lo)); return; }
+      lo = lo + 1;
+    }
+  }
+
+  // ----- BigInts
+
+  fn big_zero(p: u32) -> u1 { return heap[p + 2] == 0 && size_of(p) <= 4; }
+  fn big_word(p: u32) -> u64 { return heap[p + 1][0] == 1 ? 0 - heap[p + 2] : heap[p + 2]; }
+  fn big_same(p: u32, q: u32) -> u1 { return heap[p + 1] == heap[q + 1] && heap[p + 2] == heap[q + 2]; }
+  proc big_result(a: u32, w: u64, signed: u1) {
+    room(4);
+    if short == 1 { no_room(); return; }
+    make(BIGINT, 0, 4, 0);
+    heap[made + 1] = zext(signed & w[63], 64);
+    heap[made + 2] = signed == 1 && w[63] == 1 ? 0 - w : w;
+    heap[made + 3] = 0;
+    set(a, cat(BIG, 16'd0, made));
+  }
+}
