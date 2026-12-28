@@ -116,6 +116,12 @@ describe('the machine for a file', () => {
       ['disk.st', atariStDisk(), 'atari-st'],
       ['disk.xdf', filled(1261568), 'x68000'],
       ['disk.dim', filled(1261824), 'x68000'],
+      ['disk.hdm', filled(1261568, { 0: [0x60, 0x3c] }), 'x68000'],
+      ['disk.HDM', filled(1261568, { 0: [0xeb, 0x3c, 0x90] }), 'pc98'],
+      ['disk.img', filled(1261568), 'pc98'],
+      ['disk.fdi', filled(1265664, { 8: [0, 0x10, 0, 0] }), 'pc98'],
+      ['disk.d88', filled(1281968, { 32: [0xb0, 2, 0, 0] }), 'pc98'],
+      ['disk.dcp', filled(1261730, { 0: [1, 1, 1, 1] }), 'pc98'],
       ['tape.mdv', filled(174930, { 10: [255, 255] }), 'ql'],
       ['disk.dsk', filled(819200, { 1024: ascii('BD') }), 'mac'],
       ['disk.image', filled(838484, { 1108: ascii('BD') }), 'mac'],
@@ -269,11 +275,19 @@ describe('the machine for a file', () => {
     assert.deepEqual(machinesFor(...opened), ['nes']);
     assert.deepEqual(found(nes, second).map((w) => Object.values(w.gives)[0].name), [nes.name, second.name]);
     const dos = [{ name: 'GAME/GAME.EXE', bytes: Uint8Array.from(ascii('MZ')) }, { name: 'GAME/SETUP.EXE', bytes: Uint8Array.from(ascii('MZ')) }, { name: 'GAME/DATA/LEVEL.DAT', bytes: filled(9) }];
-    assert.deepEqual(found(...dos).map((w) => [w.machine, w.folder, w.instead.map((x) => x.machine)]), [['dos-pc', true, ['ibmpc']]], 'the PC XT yields to the DOS PC, and is offered beside it');
+    assert.deepEqual(found(...dos).map((w) => [w.machine, w.folder, w.instead.map((x) => x.machine)]), [['dos-pc', true, ['ibmpc', 'pc98']]], 'the PC XT and the PC-9801 yield to the DOS PC, and are offered beside it');
     assert.deepEqual(machinesFor(nes, ...dos), ['nes']);
     const { folder, files } = zipFolder('GAME.ZIP', dos);
     assert.equal(folder, 'GAME');
     assert.deepEqual(commandsOf(files), ['GAME.EXE', 'SETUP.EXE']);
+  });
+
+  test('a DOS program that calls the PC-9801\'s start-up ROM is that machine\'s, and so is its disk image beside a DOS program', () => {
+    const exe = (...code: number[]): Uint8Array => filled(4096, { 0: ascii('MZ'), 1000: code });
+    const ways = (...files: OpenedFile[]) => found(...files).map((w) => [w.machine, w.setup.name, w.folder]);
+    assert.deepEqual(ways({ name: 'GAME.EXE', bytes: exe(0xb4, 0x40, 0xcd, 0x18) }, { name: 'GAME.DOC', bytes: filled(9) }), [['pc98', 'A game’s files', true]], 'it shows the graphics');
+    assert.deepEqual(ways({ name: 'GAME.EXE', bytes: exe(0xb4, 0x00, 0xcd, 0x16) }), [['dos-pc', 'A DOS game', true]]);
+    assert.deepEqual(ways({ name: 'FDIW.EXE', bytes: exe() }, { name: 'GAME.FDI', bytes: filled(1261730, { 0: [1, 1, 1, 1] }) }), [['pc98', 'A disk', false]]);
   });
 
   test('a DOS game\'s folder is opened with the disc images in it as its CDs, and a disc alone with the programs on it', () => {
