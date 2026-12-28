@@ -285,7 +285,7 @@ export function viewOf(design: Design, root: Part, focus: Part, reads: Reads, ou
     const e = entityOf(key);
     return e !== null ? new Set([e]) : (sources.get(key) ?? new Set());
   };
-  const links = new Map<string, Set<string>>(); // "a\tb" -> the names of what b reads from a
+  let links: Links = new Map(); // "a\tb" -> the names of what b reads from a
   const link = (a: string, b: string, what: string) => {
     if (a === b) return;
     const k = `${a}\t${b}`;
@@ -315,6 +315,11 @@ export function viewOf(design: Design, root: Part, focus: Part, reads: Reads, ou
   if ([...links.keys()].some((k) => k.split('\t').includes('outside'))) {
     nodes.unshift({ id: 'outside', kind: 'outside', title: outsideTitle, detail: 'outside this part', side: 'in', tip: 'everything outside this part' });
   }
+  if (links.size > LEGIBLE) {
+    const held = worked(nodes, links);
+    nodes.splice(0, nodes.length, ...held.nodes);
+    links = held.links;
+  }
   const edges: GraphEdge[] = [];
   for (const [k, what] of links) {
     const [a, b] = k.split('\t');
@@ -325,6 +330,49 @@ export function viewOf(design: Design, root: Part, focus: Part, reads: Reads, ou
   }
   const clock = top && host.clock ? clockText(Number(host.clock.num) / Number(host.clock.den)) : '';
   return alike({ nodes, edges, note: clock });
+}
+
+type Links = Map<string, Set<string>>;
+
+// With more connections than this, a drawing shows the memories that are worked on together as one group: a line for
+// each pair of them would leave no line that an eye can follow.
+const LEGIBLE = 400;
+
+// The memories that are worked on together are those of which each one's values reach every other, directly or through
+// more of them. The group has the connections of its members, and those between its members are not drawn.
+function worked(nodes: readonly GraphNode[], links: Links): { nodes: GraphNode[]; links: Links } {
+  const memories = new Set(nodes.filter((n) => n.kind === 'memory').map((n) => n.id));
+  const to = new Map<string, string[]>([...memories].map((m) => [m, []]));
+  const from = new Map<string, string[]>([...memories].map((m) => [m, []]));
+  for (const k of links.keys()) {
+    const [a, b] = k.split('\t');
+    if (memories.has(a) && memories.has(b)) { to.get(a)!.push(b); from.get(b)!.push(a); }
+  }
+  const reached = (start: string, next: Map<string, string[]>): Set<string> => {
+    const seen = new Set([start]);
+    for (const m of seen) for (const n of next.get(m)!) seen.add(n);
+    return seen;
+  };
+  const groupOf = new Map<string, string>();
+  const out: GraphNode[] = [];
+  for (const n of nodes) {
+    if (groupOf.has(n.id)) continue;
+    const back = memories.has(n.id) ? reached(n.id, from) : new Set<string>();
+    const together = memories.has(n.id) ? new Set([...reached(n.id, to)].filter((m) => back.has(m))) : new Set<string>();
+    if (together.size < 3) { out.push(n); continue; }
+    const id = `${n.id}+`;
+    for (const m of together) groupOf.set(m, id);
+    const children = nodes.filter((m) => together.has(m.id));
+    out.push({ id, kind: 'group', title: `${children.length} memories, worked on together`, detail: '', tip: 'the values of each reach all the others', children });
+  }
+  const kept: Links = new Map();
+  for (const [k, what] of links) {
+    const [a, b] = k.split('\t').map((e) => groupOf.get(e) ?? e);
+    if (a === b) continue;
+    const key = `${a}\t${b}`;
+    kept.set(key, new Set([...(kept.get(key) ?? []), ...what]));
+  }
+  return { nodes: out, links: kept };
 }
 
 // The graph with the parts that are connected alike drawn as one group: parts are connected alike when each is

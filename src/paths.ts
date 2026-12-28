@@ -138,7 +138,10 @@ export const MOST_PATHS = 1 << 13; // the most paths of one machine, about 80 MB
 
 const MOST_STEPS = 40; // the most steps of a path
 const MOST_ACTS = 260; // the most acts, after which a path ends with the step that it is in
-const MOST_NODES = 60000;
+// The most acts and computed values of a path with its last step. A step that would take it further, such as one that moves much of a
+// memory, is not in it: engines refuse a function of more than 50,000 locals or 7,654,321 bytes, and are slow to compile a long one.
+const LONGEST = 4000;
+const MOST_NODES = 20000;
 
 // Whether evaluating an expression can do more than compute on values that are at hand: a memory's read, or a call.
 const heavyOf = new WeakMap<I.Expr, boolean>();
@@ -270,10 +273,16 @@ export class Recorder {
 
   // ----- nodes -----
 
+  private act(a: Act): void {
+    if (this.acts.length >= LONGEST) throw new Stop('a step of too many acts');
+    this.acts.push(a);
+  }
+
   private constant(w: number, v: Val): Node { return constant(w, v); }
 
   private node(op: Op, w: number, v: Val, can: Val, a: Node | null, b: Node | null, c: Node | null, n: number, at = 0, bytes = 0, args: Node[] | null = null): Node {
     if (w > 64) throw new Stop('a computed value of more than 64 bits');
+    if (this.nodes >= MOST_NODES) throw new Stop('too many computed values');
     // A key that few nodes share, and then a comparison of all that tells two nodes apart.
     let h = OP[op] * 31 + w;
     h = (Math.imul(h, 0x01000193) ^ keyOf(a)) | 0;
@@ -623,7 +632,7 @@ export class Recorder {
     const before = this.nodes;
     const w = this.d.mems[mem].width * bytes;
     const x = this.node('load', w, v, maskV(w), at, null, null, mem, this.version[mem], bytes);
-    if (x.id >= before) this.acts.push({ k: 'load', node: x });
+    if (x.id >= before) this.act({ k: 'load', node: x });
     return x;
   }
 
@@ -634,7 +643,7 @@ export class Recorder {
     if (isC(c)) return !isZero(c.v);
     const holds = !isZero(c.v);
     if (c.w !== 1) return this.truth(this.bin('ne', c, this.constant(c.w, 0)));
-    this.acts.push({ k: 'test', cond: c, holds, step: this.step });
+    this.act({ k: 'test', cond: c, holds, step: this.step });
     this.learn(c, c.v);
     return holds;
   }
@@ -847,7 +856,7 @@ export class Recorder {
     const before = this.nodes;
     const half = (bits: number, at: number): Node => this.node('call', bits, toVal((big(v) >> BigInt(64 * at)) & maskB(bits), bits), maskV(bits), null, null, null, fn, at, 0, parts);
     const halves = w > 64 ? [half(64, 0), half(w - 64, 1)] : [half(w, 0)];
-    if (this.nodes > before) this.acts.push({ k: 'call', halves });
+    if (this.nodes > before) this.act({ k: 'call', halves });
     return w > 64 ? this.pair(halves[1], halves[0], w) : halves[0];
   }
 

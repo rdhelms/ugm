@@ -1,0 +1,805 @@
+// Turns sound of Ogg files (RFC 3533) with Vorbis I in them, as Xiph.Org's specification describes it, into samples, a packet at a time.
+// Floors of type 0, which no program wrote after 2001, are left out: such a file has no sound here.
+component vorbis(FROM: u32 = 65536) {
+  mem source: u8[FROM];
+  reg task: u2;                  // 1 is written to begin with a file, 2 for its next packet; it is 0 again at the end
+  reg from: u32;                 // where the file is
+  reg limit: u32;                // where it ends
+  reg ears: u32;                 // for how many channels it is, 0 if it is none that can be read
+  reg rate: u32;
+  const MADE: u32 = 8192;
+  mem made: u16[MADE];           // samples, left and right in turn, or of the only channel
+  reg made_n: u32;               // how many for each of the two; 0 also after the first packet
+  reg over: u1;                  // there is no further packet
+
+  // ----- packets, of the parts that the pages hold
+
+  const PACKET: u32 = 262144;
+  mem packet: u8[PACKET];
+  reg packet_n: u32;
+  reg parts_at: u32;             // the next part's length is there
+  reg parts_n: u32;              // how many parts of the page are left
+  reg data_at: u32;
+  reg bit_at: u32;
+  reg short: u1;                 // more was read than the packet has
+  fn byte(a: u32) -> u8 { return a < limit ? source[a] : 0; }
+  proc next_page() {
+    for i: u32 in 0..4096 {
+      if data_at + 27 >= limit { over = 1; return; }
+      if byte(data_at) == 0x4F && byte(data_at + 1) == 0x67 && byte(data_at + 2) == 0x67 && byte(data_at + 3) == 0x53 {
+        parts_n = zext(byte(data_at + 26), 32);
+        parts_at = data_at + 27;
+        data_at = data_at + 27 + zext(byte(data_at + 26), 32);
+        return;
+      }
+      data_at = data_at + 1;
+    }
+  }
+  reg gathered: u1;
+  proc gather() {
+    for k: u32 in 0..16 {
+      if gathered == 1 || over == 1 { return; }
+      if parts_n == 0 { next_page(); } else {
+        let n: u32 = zext(byte(parts_at), 32);
+        if packet_n + 255 < PACKET {
+          for i: u32 in 0..255 { if i < n { packet[packet_n + i] = byte(data_at + i); } }
+          packet_n = packet_n + n;
+        }
+        data_at = data_at + n;
+        parts_at = parts_at + 1;
+        parts_n = parts_n - 1;
+        if n < 255 { gathered = 1; }
+      }
+    }
+  }
+  fn bits_at(b: u32) -> u32 {
+    let a: u32 = b >> 3;
+    return (cat(packet[a + 4], packet[a + 3], packet[a + 2], packet[a + 1], packet[a]) >> b[2:0])[31:0];
+  }
+  reg got: u32;
+  proc take(n: u32) {
+    if bit_at + n > packet_n * 8 { short = 1; got = 0; return; }
+    got = n == 32 ? bits_at(bit_at) : bits_at(bit_at) & ((1 << n) - 1);
+    bit_at = bit_at + n;
+  }
+  fn bits_for(v: u32) -> u32 {   // how many bits v has
+    for i: u32 in 0..32 { if v >> i == 0 { return i; } }
+    return 32;
+  }
+
+  // ----- the books of codes
+
+  const BOOKS: u32 = 256;
+  mem book_size: u32[BOOKS];
+  mem book_parts: u32[BOOKS];    // how many numbers an entry stands for
+  mem book_root: u32[BOOKS];
+  mem book_kind: u8[BOOKS];
+  mem book_low: u64[BOOKS];
+  mem book_step: u64[BOOKS];
+  mem book_adds: u1[BOOKS];      // each number is added to the one before
+  mem book_values: u32[BOOKS];   // where its numbers begin
+  mem book_count: u32[BOOKS];
+  reg books_n: u32;
+  const NODES: u32 = 524288;
+  mem next: u32[NODES * 2];      // where a 0 and a 1 lead: 0 nowhere, with bit 31 to an entry
+  reg nodes_n: u32;
+  const VALUES: u32 = 1048576;
+  mem values: u16[VALUES];
+  reg values_n: u32;
+  mem long: u8[65536];           // how long each entry's code is, 0 for one that is not used
+  mem free: u32[33];
+  reg bad: u1;
+  fn number(v: u32) -> u64 { return f64_scale(f64_from_int(v[31], zext(v[20:0], 64)), zext(v[30:21], 32) - 788); }
+  fn as_real(v: u32) -> u64 { return f64_from_i32(v); }
+  // Puts an entry where its code leads.
+  proc put_code(root: u32, code: u32, n: u32, entry_: u32) {
+    var at: u32 = root;
+    for i: u32 in 0..32 {
+      let way: u32 = at * 2 + ((code >> (31 - i)) & 1);
+      if i == n - 1 { next[way] = 0x80000000 | entry_; return; }
+      if next[way] == 0 {
+        if nodes_n >= NODES { bad = 1; return; }
+        next[way] = nodes_n;
+        nodes_n = nodes_n + 1;
+      }
+      at = next[way] & 0x7FFFFFFF;
+      if at >= NODES { bad = 1; return; }
+    }
+  }
+  // The codes: each entry in turn has the lowest one of its length that is free.
+  proc make_codes(root: u32, n: u32) {
+    var first: u1 = 1;
+    var used: u32 = 0;
+    var only: u32 = 0;
+    for i: u32 in 0..33 { free[i] = 0; }
+    for e: u32 in 0..65536 {
+      if e < n && long[e] != 0 && bad == 0 {
+        let z: u32 = zext(long[e], 32);
+        used = used + 1;
+        only = e;
+        if first == 1 {
+          first = 0;
+          put_code(root, 0, z, e);
+          for i: u32 in 1..33 { if i <= z { free[i] = 1 << (32 - i); } }
+        } else {
+          var k: u32 = z;
+          for i: u32 in 0..32 { if k != 0 && free[k] == 0 { k = k - 1; } }
+          if k == 0 { bad = 1; } else {
+            let code: u32 = free[k];
+            free[k] = 0;
+            put_code(root, code, z, e);
+            for i: u32 in 1..33 { if i > k && i <= z { free[i] = code + (1 << (32 - i)); } }
+          }
+        }
+      }
+    }
+    // The only entry of a book has either bit as its code.
+    if used == 1 { next[root * 2] = 0x80000000 | only; next[root * 2 + 1] = 0x80000000 | only; }
+  }
+  proc read_lengths(n: u32) {
+    take(1);
+    if got == 1 {
+      take(5);
+      var size: u32 = got + 1;
+      var at: u32 = 0;
+      for i: u32 in 0..33 {
+        if at < n && short == 0 {
+          take(bits_for(n - at));
+          let some: u32 = got;
+          for k: u32 in 0..65536 { if k < some && at + k < 65536 { long[at + k] = size[7:0]; } }
+          at = at + some;
+          size = size + 1;
+        }
+      }
+      if at != n { bad = 1; }
+      return;
+    }
+    take(1);
+    let sparse: u1 = got[0];
+    for i: u32 in 0..65536 {
+      if i >= n { return; }
+      got = 1;
+      if sparse == 1 { take(1); }
+      if got == 1 { take(5); long[i] = (got + 1)[7:0]; } else { long[i] = 0; }
+    }
+  }
+  // The largest number whose power of n is no more than size.
+  fn root_of(size: u32, n: u32) -> u32 {
+    var r: u32 = 0;
+    for i: u32 in 1..65537 {
+      var p: u64 = 1;
+      for k: u32 in 0..16 { if k < n && p <= 65536 { p = p * zext(i, 64); } }
+      if (n > 16 && i > 1) || p > zext(size, 64) { return r; }
+      r = i;
+    }
+    return r;
+  }
+  proc read_book(b: u32) {
+    take(24);
+    if got != 0x564342 { bad = 1; return; }
+    take(16);
+    let parts: u32 = got;
+    book_parts[b] = parts;
+    take(24);
+    let n: u32 = got;
+    if n > 65536 || n == 0 || nodes_n >= NODES { bad = 1; return; }
+    book_size[b] = n;
+    read_lengths(n);
+    book_root[b] = nodes_n;
+    nodes_n = nodes_n + 1;
+    make_codes(book_root[b], n);
+    take(4);
+    let kind: u32 = got;
+    book_kind[b] = kind[7:0];
+    if kind == 0 { return; }
+    if kind > 2 || parts == 0 { bad = 1; return; }
+    take(32);
+    book_low[b] = number(got);
+    take(32);
+    book_step[b] = number(got);
+    take(4);
+    let size: u32 = got + 1;
+    take(1);
+    book_adds[b] = got[0];
+    let count_: u32 = kind == 1 ? root_of(n, parts) : n * parts;
+    book_count[b] = count_;
+    book_values[b] = values_n;
+    if values_n + count_ > VALUES { bad = 1; return; }
+    for i: u32 in 0..VALUES {
+      if i >= count_ { values_n = values_n + count_; return; }
+      take(size);
+      values[values_n + i] = got[15:0];
+    }
+  }
+  reg entry: u32;
+  // The next code's entry. `short` says that there is none.
+  proc read_entry(b: u32) {
+    let w: u32 = bits_at(bit_at);
+    var at: u32 = book_root[b];
+    for i: u32 in 0..32 {
+      at = next[at * 2 + zext((w >> i)[0], 32)];
+      if at[31] == 1 {
+        bit_at = bit_at + i + 1;
+        if bit_at > packet_n * 8 { short = 1; }
+        entry = zext(at[30:0], 32);
+        return;
+      }
+      if at == 0 { short = 1; return; }
+    }
+    short = 1;
+  }
+
+  // ----- the start of a file: how its packets are made up
+
+  const FLOORS: u32 = 64;
+  mem floor_parts: u32[FLOORS];
+  mem floor_class: u8[FLOORS * 32];
+  mem class_parts: u32[FLOORS * 16];
+  mem class_bits: u32[FLOORS * 16];
+  mem class_main: u32[FLOORS * 16];
+  mem class_books: u32[FLOORS * 16 * 8];                     // plus 1, 0 for none
+  mem floor_times: u32[FLOORS];
+  mem floor_n: u32[FLOORS];
+  mem floor_x: u32[FLOORS * 256];
+  mem floor_order: u8[FLOORS * 256];
+  mem floor_low: u8[FLOORS * 256];
+  mem floor_high: u8[FLOORS * 256];
+  proc read_floor(f: u32) {
+    take(16);
+    if got != 1 { bad = 1; return; }
+    take(5);
+    let parts: u32 = got;
+    floor_parts[f] = parts;
+    var most: u32 = 0;
+    for i: u32 in 0..32 { if i < parts { take(4); floor_class[f * 32 + i] = got[7:0]; if got + 1 > most { most = got + 1; } } }
+    for c: u32 in 0..16 {
+      if c < most {
+        take(3); class_parts[f * 16 + c] = got + 1;
+        take(2); class_bits[f * 16 + c] = got;
+        let ways: u32 = 1 << got;
+        if ways > 1 { take(8); class_main[f * 16 + c] = got; }
+        for i: u32 in 0..8 { if i < ways { take(8); class_books[f * 128 + c * 8 + i] = got; } }
+      }
+    }
+    take(2);
+    floor_times[f] = got + 1;
+    take(4);
+    let size: u32 = got;
+    let base: u32 = f * 256;
+    floor_x[base] = 0;
+    floor_x[base + 1] = 1 << size;
+    var n: u32 = 2;
+    for i: u32 in 0..32 {
+      if i < parts {
+        for k: u32 in 0..8 {
+          if k < class_parts[f * 16 + zext(floor_class[f * 32 + i], 32)] && n < 256 { take(size); floor_x[base + n] = got; n = n + 1; }
+        }
+      }
+    }
+    floor_n[f] = n;
+    for i: u32 in 0..256 {
+      if i < n {
+        // Its place in their order, and its nearest neighbours among those before it.
+        var place: u32 = 0;
+        var low: u32 = 0;
+        var high: u32 = 1;
+        for k: u32 in 0..256 {
+          if k < n && (floor_x[base + k] < floor_x[base + i] || (floor_x[base + k] == floor_x[base + i] && k < i)) { place = place + 1; }
+          if k < i {
+            if floor_x[base + k] < floor_x[base + i] && floor_x[base + k] > floor_x[base + low] { low = k; }
+            if floor_x[base + k] > floor_x[base + i] && floor_x[base + k] < floor_x[base + high] { high = k; }
+          }
+        }
+        floor_order[base + place] = i[7:0];
+        floor_low[base + i] = low[7:0];
+        floor_high[base + i] = high[7:0];
+      }
+    }
+  }
+  const RESTS: u32 = 64;
+  mem rest_kind: u32[RESTS];
+  mem rest_begin: u32[RESTS];
+  mem rest_end: u32[RESTS];
+  mem rest_size: u32[RESTS];
+  mem rest_classes: u32[RESTS];
+  mem rest_main: u32[RESTS];
+  mem rest_books: u32[RESTS * 64 * 8];                       // plus 1, 0 for none
+  mem which: u8[64];
+  proc read_rest(r: u32) {
+    take(16); rest_kind[r] = got;
+    if got > 2 { bad = 1; return; }
+    take(24); rest_begin[r] = got;
+    take(24); rest_end[r] = got;
+    take(24); rest_size[r] = got + 1;
+    take(6); rest_classes[r] = got + 1;
+    let n: u32 = got + 1;
+    take(8); rest_main[r] = got;
+    for i: u32 in 0..64 {
+      if i < n {
+        take(3);
+        let low: u32 = got;
+        take(1);
+        if got == 1 { take(5); which[i] = (got << 3 | low)[7:0]; } else { which[i] = low[7:0]; }
+      }
+    }
+    for i: u32 in 0..64 {
+      if i < n { for k: u32 in 0..8 { if (which[i] >> k)[0] == 1 { take(8); rest_books[r * 512 + i * 8 + k] = got + 1; } else { rest_books[r * 512 + i * 8 + k] = 0; } } }
+    }
+  }
+  const MAPS: u32 = 64;
+  const EARS: u32 = 8;           // channels, at most
+  mem map_steps: u32[MAPS];
+  mem step_one: u32[MAPS * 256];
+  mem step_two: u32[MAPS * 256];
+  mem map_mux: u32[MAPS * 8];
+  mem map_floor: u32[MAPS * 16];
+  mem map_rest: u32[MAPS * 16];
+  mem map_parts: u32[MAPS];
+  proc read_map(m: u32) {
+    take(16);
+    if got != 0 { bad = 1; return; }
+    take(1);
+    if got == 1 { take(4); got = got + 1; } else { got = 1; }
+    let parts: u32 = got;
+    map_parts[m] = parts;
+    map_steps[m] = 0;
+    take(1);
+    if got == 1 {
+      take(8);
+      let steps: u32 = got + 1;
+      map_steps[m] = steps;
+      let size: u32 = bits_for(ears - 1);
+      for i: u32 in 0..256 { if i < steps { take(size); step_one[m * 256 + i] = got & (EARS - 1); take(size); step_two[m * 256 + i] = got & (EARS - 1); } }
+    }
+    take(2);
+    for i: u32 in 0..EARS { map_mux[m * 8 + i] = 0; if i < ears && parts > 1 { take(4); map_mux[m * 8 + i] = got; } }
+    for i: u32 in 0..16 { if i < parts { take(8); take(8); map_floor[m * 16 + i] = got & 63; take(8); map_rest[m * 16 + i] = got & 63; } }
+  }
+  mem mode_long: u1[64];
+  mem mode_map: u32[64];
+  reg modes_n: u32;
+  reg short_bits: u32;           // a short block has 2 to the power of this samples
+  reg long_bits: u32;
+  const BLOCK_MOST: u32 = 8192;
+  mem slope: u64[2 * BLOCK_MOST];                            // for short and long blocks: how a block begins
+  mem turn_c: u64[2 * BLOCK_MOST];                           // cosines and sines of (4 n + 1) / 8 of a block's part of pi
+  mem turn_s: u64[2 * BLOCK_MOST];
+  mem after_c: u64[2 * BLOCK_MOST];                          // and of 2 n
+  mem after_s: u64[2 * BLOCK_MOST];
+  mem loud: u64[256];                                        // the steps of loudness
+  const PI: u64 = 0x400921FB54442D18;
+  proc prepare(at: u32, n: u32) {
+    let part_: u64 = f64_div(PI, as_real(n));
+    for i: u32 in 0..BLOCK_MOST / 2 {
+      if i < n / 2 {
+        let s: u64 = f64_sin(f64_mul(f64_add(as_real(i), 0x3FE0000000000000), part_));
+        slope[at + i] = f64_sin(f64_mul(HALF_PI, f64_mul(s, s)));
+        let a: u64 = f64_mul(f64_mul(as_real(4 * i + 1), 0x3FE0000000000000), part_);
+        turn_c[at + i] = f64_cos(a);
+        turn_s[at + i] = f64_sin(a);
+        let b: u64 = f64_mul(as_real(2 * i), part_);
+        after_c[at + i] = f64_cos(b);
+        after_s[at + i] = f64_sin(b);
+      }
+    }
+  }
+  proc read_start() {            // the first packet
+    if packet_n < 30 || packet[0] != 1 || packet[1] != 0x76 || packet[2] != 0x6F { bad = 1; return; }
+    ears = zext(packet[11], 32);
+    rate = cat(packet[15], packet[14], packet[13], packet[12]);
+    short_bits = zext(packet[28][3:0], 32);
+    long_bits = zext(packet[28][7:4], 32);
+    if ears == 0 || ears > EARS || rate == 0 || short_bits < 6 || long_bits > 13 || short_bits > long_bits || cat(packet[10], packet[9], packet[8], packet[7]) != 0 { bad = 1; }
+  }
+  reg reading: u3;               // what the third packet has next
+  reg count: u32;
+  reg index: u32;
+  proc read_setup() {
+    if index == count {
+      index = 0;
+      match reading {
+        0 => {
+          if packet[0] != 5 { bad = 1; return; }
+          bit_at = 56;
+          nodes_n = 1;
+          values_n = 0;
+          take(8);
+          count = got + 1;
+          for i: u32 in 0..NODES * 2 { next[i] = 0; }
+        }
+        1 => { take(6); for i: u32 in 0..64 { if i < got + 1 { take_16(); } } take(6); count = got + 1; }
+        2 => { take(6); count = got + 1; }
+        3 => { take(6); count = got + 1; }
+        4 => {
+          take(6);
+          modes_n = got + 1;
+          for i: u32 in 0..64 { if i < modes_n { take(1); mode_long[i] = got[0]; take(32); take(8); mode_map[i] = got & 63; } }
+          count = 1;
+        }
+        _ => { }
+      }
+      reading = reading + 1;
+      return;
+    }
+    match reading {
+      1 => { read_book(index); }
+      2 => { read_floor(index); }
+      3 => { read_rest(index); }
+      4 => { read_map(index); }
+      _ => { prepare(0, 1 << short_bits); prepare(BLOCK_MOST, 1 << long_bits); step_loud(); }
+    }
+    index = index + 1;
+  }
+  proc take_16() { bit_at = bit_at + 16; }
+  proc step_loud() { for i: u32 in 0..256 { loud[i] = f64_pow(0x4024000000000000, f64_mul(as_real(i - 255), 0x3F9C000000000000)); } }
+
+  // ----- a packet of sound
+
+  const HALF_MOST: u32 = 4096;        // half of the longest block
+  mem level: u64[HALF_MOST * EARS];   // what is left of each frequency beside its floor, then all of it
+  mem kept: u64[HALF_MOST * EARS];    // the second half of the block before
+  reg kept_n: u32;
+  reg mode: u32;
+  reg wide: u1;
+  reg wide_before: u1;
+  reg wide_after: u1;
+  reg silent: u8;                // channels without a floor
+  reg silent_first: u8;          // as the packet said
+  mem floor_y: u32[EARS * 256];
+  mem floor_on: u1[EARS * 256];
+  mem classes: u8[EARS * HALF_MOST * 2];
+  fn point(x0: u32, x1: u32, y0: u32, y1: u32, x: u32) -> u32 {
+    let up: u1 = y1 >= y0;
+    let off: u32 = (up == 1 ? y1 - y0 : y0 - y1) * (x - x0) / (x1 == x0 ? 1 : x1 - x0);
+    return up == 1 ? y0 + off : y0 - off;
+  }
+  fn floor_range(f: u32) -> u32 { return floor_times[f] == 1 ? 256 : (floor_times[f] == 2 ? 128 : (floor_times[f] == 3 ? 86 : 64)); }
+  proc read_floor_of(e: u32, f: u32) {
+    take(1);
+    if got == 0 || short == 1 { silent = silent | (1 << e[2:0]); return; }
+    let range: u32 = floor_range(f);
+    let y: u32 = e * 256;
+    let x: u32 = f * 256;
+    take(bits_for(range - 1)); floor_y[y] = got;
+    take(bits_for(range - 1)); floor_y[y + 1] = got;
+    var at: u32 = 2;
+    for i: u32 in 0..32 {
+      if i < floor_parts[f] {
+        let c: u32 = zext(floor_class[f * 32 + i], 32);
+        let size: u32 = class_bits[f * 16 + c];
+        entry = 0;
+        if size != 0 { read_entry(class_main[f * 16 + c]); }
+        var ways: u32 = entry;
+        for k: u32 in 0..8 {
+          if k < class_parts[f * 16 + c] {
+            let b: u32 = class_books[f * 128 + c * 8 + (ways & ((1 << size) - 1))];
+            ways = ways >> size;
+            entry = 0;
+            if b != 0 { read_entry(b - 1); }
+            floor_y[y + at] = entry;
+            at = at + 1;
+          }
+        }
+      }
+    }
+    if short == 1 { silent = silent | (1 << e[2:0]); return; }
+    floor_on[y] = 1;
+    floor_on[y + 1] = 1;
+    for i: u32 in 2..256 {
+      if i < floor_n[f] {
+        let l: u32 = zext(floor_low[x + i], 32);
+        let h: u32 = zext(floor_high[x + i], 32);
+        let guess: u32 = point(floor_x[x + l], floor_x[x + h], floor_y[y + l], floor_y[y + h], floor_x[x + i]);
+        let v: u32 = floor_y[y + i];
+        let above: u32 = range - guess;
+        let below: u32 = guess;
+        let space: u32 = (above < below ? above : below) * 2;
+        if v != 0 {
+          floor_on[y + l] = 1;
+          floor_on[y + h] = 1;
+          floor_on[y + i] = 1;
+          if v >= space { floor_y[y + i] = above > below ? v - below + guess : guess - v + above - 1; }
+          else { floor_y[y + i] = v[0] == 1 ? guess - ((v + 1) >> 1) : guess + (v >> 1); }
+        } else {
+          floor_on[y + i] = 0;
+          floor_y[y + i] = guess;
+        }
+      }
+    }
+  }
+  // Multiplies a stretch of what is left by the floor, a line in steps of loudness.
+  proc use_line(e: u32, x0: u32, x1: u32, y0: u32, y1: u32, n: u32) {
+    let wide_: u32 = x1 - x0;
+    if x1 <= x0 { return; }
+    let down: u1 = y1 < y0;
+    let high_: u32 = down == 1 ? y0 - y1 : y1 - y0;
+    let each: u32 = high_ / wide_;
+    let more: u32 = high_ - each * wide_;
+    var y: u32 = y0;
+    var err: u32 = 0;
+    for i: u32 in 0..HALF_MOST {
+      if x0 + i >= x1 || x0 + i >= n { return; }
+      if i != 0 {
+        err = err + more;
+        var step: u32 = each;
+        if err >= wide_ { err = err - wide_; step = step + 1; }
+        y = down == 1 ? y - step : y + step;
+      }
+      level[e * HALF_MOST + x0 + i] = f64_mul(level[e * HALF_MOST + x0 + i], loud[y & 255]);
+    }
+  }
+  proc use_floor(e: u32, f: u32, n: u32) {
+    var x0: u32 = 0;
+    var y0: u32 = floor_y[e * 256] * floor_times[f];
+    for i: u32 in 1..256 {
+      if i < floor_n[f] {
+        let k: u32 = zext(floor_order[f * 256 + i], 32);
+        if floor_on[e * 256 + k] == 1 {
+          let x1: u32 = floor_x[f * 256 + k];
+          let y1: u32 = floor_y[e * 256 + k] * floor_times[f];
+          use_line(e, x0, x1, y0, y1, n);
+          x0 = x1;
+          y0 = y1;
+        }
+      }
+    }
+    if x0 < n { use_line(e, x0, n, y0, y0, n); }
+  }
+  // Adds the numbers of an entry: to every `apart`-th place from `at` on of channel e, or, with `turns`, to the channels in turn.
+  proc add_entry(b: u32, e: u32, at: u32, apart: u32, turns_: u32) {
+    let parts: u32 = book_parts[b];
+    let values_at: u32 = book_values[b];
+    let low: u64 = book_low[b];
+    let times: u64 = book_step[b];
+    var ways: u32 = entry;
+    var before: u64 = 0;
+    var c: u32 = turns_ == 0 ? e : at % turns_;
+    var i: u32 = turns_ == 0 ? at : at / turns_;
+    for k: u32 in 0..65536 {
+      if k >= parts { return; }
+      let v: u32 = zext(values[book_kind[b] == 1 ? values_at + ways % book_count[b] : values_at + entry * parts + k], 32);
+      if book_kind[b] == 1 { ways = ways / book_count[b]; }
+      let much: u64 = f64_add(f64_add(f64_mul(as_real(v), times), low), before);
+      if book_adds[b] == 1 { before = much; }
+      if i < HALF_MOST { level[c * HALF_MOST + i] = f64_add(level[c * HALF_MOST + i], much); }
+      if turns_ == 0 { i = i + apart; } else { c = c + 1; if c == turns_ { c = 0; i = i + 1; } }
+    }
+  }
+  proc read_part(b: u32, kind: u32, e: u32, at: u32, size: u32) {
+    let parts: u32 = book_parts[b];
+    if book_kind[b] == 0 { return; }
+    for i: u32 in 0..65536 {
+      if i * parts >= size || short == 1 { return; }
+      read_entry(b);
+      if short == 0 { add_entry(b, e, kind == 0 ? at + i : at + i * parts, kind == 0 ? size / parts : 1, kind == 2 ? ears : 0); }
+    }
+  }
+  reg pass: u32;
+  reg part_i: u32;
+  // Reads a few parts of what is left, of the channels in `these`; `part_i` ends beyond the last.
+  proc read_rests(r: u32, these: u8, n: u32) {
+    let kind: u32 = rest_kind[r];
+    let all: u32 = kind == 2 ? n * ears : n;
+    let begin: u32 = rest_begin[r] < all ? rest_begin[r] : all;
+    let end: u32 = rest_end[r] < all ? rest_end[r] : all;
+    let size: u32 = rest_size[r];
+    let parts: u32 = end > begin ? (end - begin) / size : 0;
+    let words: u32 = book_parts[rest_main[r]];
+    for q: u32 in 0..16 {
+      if part_i >= parts || short == 1 {
+        if pass == 7 || short == 1 { pass = 8; return; }
+        pass = pass + 1;
+        part_i = 0;
+      } else {
+        if pass == 0 {
+          for e: u32 in 0..EARS {
+            if (these >> e[2:0])[0] == 1 && short == 0 {
+              read_entry(rest_main[r]);
+              var left: u32 = entry;
+              for i: u32 in 0..32 {
+                let k: u32 = words - 1 - i;
+                if i < words { if part_i + k < HALF_MOST * 2 { classes[e * HALF_MOST * 2 + part_i + k] = (left % rest_classes[r])[7:0]; } left = left / rest_classes[r]; }
+              }
+            }
+          }
+        }
+        for k: u32 in 0..16 {
+          if k < words && part_i + k < parts {
+            for e: u32 in 0..EARS {
+              if (these >> e[2:0])[0] == 1 && short == 0 {
+                let b: u32 = rest_books[r * 512 + zext(classes[e * HALF_MOST * 2 + part_i + k], 32) * 8 + pass];
+                if b != 0 { read_part(b - 1, kind, e, begin + (part_i + k) * size, size); }
+              }
+            }
+          }
+        }
+        part_i = part_i + (words == 0 ? 1 : words);
+      }
+    }
+  }
+  proc uncouple(one: u32, two: u32, n: u32) {
+    for i: u32 in 0..HALF_MOST {
+      if i >= n { return; }
+      let m: u64 = level[one * HALF_MOST + i];
+      let a: u64 = level[two * HALF_MOST + i];
+      if f64_lt(0, m) == 1 {
+        if f64_lt(0, a) == 1 { level[two * HALF_MOST + i] = f64_sub(m, a); } else { level[two * HALF_MOST + i] = m; level[one * HALF_MOST + i] = f64_add(m, a); }
+      } else {
+        if f64_lt(0, a) == 1 { level[two * HALF_MOST + i] = f64_add(m, a); } else { level[two * HALF_MOST + i] = m; level[one * HALF_MOST + i] = f64_sub(m, a); }
+      }
+    }
+  }
+
+  // The frequencies become samples, by way of Fourier's transform of a quarter of the block.
+  mem fx: u64[4096];
+  mem fy: u64[4096];
+  reg turn_task: u1;
+  reg turn_bits: u32;
+  reg turn_back: u1;
+  inst turns: fourier(SIZE = 4096, SIZE_BITS = 12, x = fx, y = fy, task = turn_task, bits = turn_bits, back = turn_back);
+  mem half_out: u64[HALF_MOST];
+  proc into_turns(e: u32, n: u32, at: u32) {                 // n: half of the block
+    for i: u32 in 0..HALF_MOST / 2 {
+      if i >= n / 2 { return; }
+      let a: u64 = level[e * HALF_MOST + 2 * i];
+      let b: u64 = level[e * HALF_MOST + n - 1 - 2 * i];
+      let c: u64 = turn_c[at + i];
+      let s: u64 = turn_s[at + i];
+      fx[i] = f64_add(f64_mul(a, c), f64_mul(b, s));
+      fy[i] = f64_sub(f64_mul(b, c), f64_mul(a, s));
+    }
+  }
+  proc from_turns(n: u32, at: u32) {
+    for i: u32 in 0..HALF_MOST / 2 {
+      if i >= n / 2 { return; }
+      let c: u64 = after_c[at + i];
+      let s: u64 = after_s[at + i];
+      half_out[2 * i] = f64_add(f64_mul(fx[i], c), f64_mul(fy[i], s));
+      half_out[n - 1 - 2 * i] = f64_neg(f64_sub(f64_mul(fy[i], c), f64_mul(fx[i], s)));
+    }
+  }
+  // The block's sample i, of 2 n: half_out holds a quarter of its turns.
+  fn sample(i: u32, n: u32) -> u64 {
+    let m: u32 = i + n / 2;
+    return m < n ? half_out[m] : (m < 2 * n ? f64_neg(half_out[2 * n - 1 - m]) : f64_neg(half_out[m - 2 * n]));
+  }
+  fn to_16(v: u64) -> u16 {
+    let s: u64 = f64_mul(v, 0x40DFFFC000000000);
+    return f64_lt(s, 0x40DFFFC000000000) == 0 ? 0x7FFF : (f64_lt(s, 0xC0E0000000000000) == 1 ? 0x8000 : (s[63] == 1 ? 0 - f64_int(f64_whole(s, 3)) : f64_int(f64_whole(s, 3)))[15:0]);
+  }
+  // Puts the block's first half over the second half of the one before, and keeps its second half.
+  proc lay_over(e: u32, n: u32) {
+    let short_n: u32 = 1 << (short_bits - 1);
+    let over_n: u32 = wide == 1 && wide_before == 1 ? n : short_n;             // as many as both have
+    let at: u32 = wide == 1 && wide_before == 1 ? BLOCK_MOST : 0;
+    let skip: u32 = (n - over_n) / 2;                        // before the slope begins
+    let gone: u32 = (kept_n - over_n) / 2;
+    let out_n: u32 = kept_n / 2 + n / 2;
+    if kept_n != 0 && e < 2 {
+      for i: u32 in 0..HALF_MOST {
+        if i < out_n {
+          var v: u64 = 0;
+          if i < gone { v = kept[e * HALF_MOST + i]; }
+          else if i < gone + over_n {
+            let k: u32 = i - gone;
+            v = f64_add(f64_mul(kept[e * HALF_MOST + i], slope[at + over_n - 1 - k]), f64_mul(sample(skip + k, n), slope[at + k]));
+          } else { v = sample(skip + i - gone, n); }
+          made[ears == 1 ? i : i * 2 + e] = to_16(v);
+        }
+      }
+    }
+    for i: u32 in 0..HALF_MOST { if i < n { kept[e * HALF_MOST + i] = sample(n + i, n); } }
+  }
+
+  // ----- the steps
+
+  reg under_way: u1;
+  reg part: u4;
+  const GATHER: u4 = 0;
+  const SETUP: u4 = 1;
+  const SOUND: u4 = 2;
+  const REST: u4 = 3;
+  const COUPLE: u4 = 4;
+  const TURN: u4 = 5;
+  const TURNED: u4 = 6;
+  reg packets: u32;              // of the file, so far
+  reg ear: u32;
+  reg group: u32;
+  proc finish() { under_way = 0; task = 0; }
+  proc gather_step() {
+    gather();
+    if over == 1 { if packets < 3 { ears = 0; } made_n = 0; finish(); return; }
+    if gathered == 0 { return; }
+    packets = packets + 1;
+    bit_at = 0;
+    short = 0;
+    for i: u32 in 0..8 { packet[packet_n + i] = 0; }
+    match packets {
+      1 => { read_start(); packet_n = 0; gathered = 0; }
+      2 => { packet_n = 0; gathered = 0; }
+      3 => { part = SETUP; reading = 0; index = 0; count = 0; }
+      _ => { part = SOUND; }
+    }
+  }
+  proc sound_step() {
+    take(1);
+    if got != 0 || packet_n == 0 { made_n = 0; finish(); return; }
+    take(bits_for(modes_n - 1));
+    let m: u32 = got & 63;
+    mode = m;
+    let long_one: u1 = mode_long[m];
+    wide = long_one;
+    wide_before = 0;
+    wide_after = 0;
+    if long_one == 1 { take(1); wide_before = got[0]; take(1); wide_after = got[0]; }
+    silent = 0;
+    let map: u32 = mode_map[m];
+    for e: u32 in 0..EARS { if e < ears { read_floor_of(e, map_floor[map * 16 + map_mux[map * 8 + e]]); } }
+    silent_first = silent;
+    for i: u32 in 0..256 {
+      if i < map_steps[map] {
+        let one: u3 = step_one[map * 256 + i][2:0];
+        let two: u3 = step_two[map * 256 + i][2:0];
+        if (silent >> one)[0] == 0 || (silent >> two)[0] == 0 { silent = silent & ~((8'd1 << one) | (8'd1 << two)); }
+      }
+    }
+    short = 0;
+    for i: u32 in 0..HALF_MOST * EARS { if i < HALF_MOST * ears { level[i] = 0; } }
+    group = 0;
+    pass = 0;
+    part_i = 0;
+    part = REST;
+  }
+  proc rest_step(n: u32) {
+    let map: u32 = mode_map[mode];
+    var these: u8 = 0;
+    for e: u32 in 0..EARS { if e < ears && map_mux[map * 8 + e] == group && (silent >> e[2:0])[0] == 0 { these = these | (8'd1 << e[2:0]); } }
+    let r: u32 = map_rest[map * 16 + group];
+    if these == 0 { pass = 8; } else { read_rests(r, rest_kind[r] == 2 ? 1 : these, n); }
+    if pass == 8 {
+      pass = 0;
+      part_i = 0;
+      if group + 1 >= map_parts[map] { part = COUPLE; index = map_steps[map]; } else { group = group + 1; }
+    }
+  }
+  tick {
+    if under_way == 0 {
+      if task == 1 { under_way = 1; part = GATHER; packets = 0; packet_n = 0; gathered = 0; parts_n = 0; data_at = from; over = 0; bad = 0; kept_n = 0; made_n = 0; }
+      else if task == 2 { under_way = 1; part = GATHER; packet_n = 0; gathered = 0; }
+    } else {
+      let n: u32 = 1 << ((wide == 1 ? long_bits : short_bits) - 1);
+      let at: u32 = wide == 1 ? BLOCK_MOST : 0;
+      match part {
+        GATHER => { gather_step(); }
+        SETUP => {
+          read_setup();
+          if reading == 5 && index == 1 { if short == 1 { ears = 0; } finish(); }
+        }
+        SOUND => { sound_step(); }
+        REST => { rest_step(n); }
+        COUPLE => {
+          if index != 0 { index = index - 1; uncouple(step_one[mode_map[mode] * 256 + index], step_two[mode_map[mode] * 256 + index], n); }
+          else { part = TURN; ear = 0; }
+        }
+        TURN => {
+          let map: u32 = mode_map[mode];
+          if (silent_first >> ear[2:0])[0] == 1 { for i: u32 in 0..HALF_MOST { if i < n { level[ear * HALF_MOST + i] = 0; } } }
+          else { use_floor(ear, map_floor[map * 16 + map_mux[map * 8 + ear]], n); }
+          into_turns(ear, n, at);
+          turn_bits = (wide == 1 ? long_bits : short_bits) - 2;
+          turn_back = 0;
+          turn_task = 1;
+          part = TURNED;
+        }
+        _ => {
+          if turn_task == 0 {
+            from_turns(n, at);
+            lay_over(ear, n);
+            if ear + 1 >= ears || ear == 1 { made_n = kept_n == 0 ? 0 : kept_n / 2 + n / 2; kept_n = n; finish(); } else { ear = ear + 1; part = TURN; }
+          }
+        }
+      }
+      if bad == 1 { ears = 0; made_n = 0; over = 1; bad = 0; finish(); }
+    }
+  }
+}

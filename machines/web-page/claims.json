@@ -1,0 +1,52 @@
+{
+  "machine": "web-page",
+  "original": false,
+  "claims": [
+    {
+      "id": "passes-canvas-tests",
+      "subject": "web_page",
+      "statement": "On the WebAssembly tier (src/wasm.ts), web_page passes all tests of 1,017 of the 1,143 pages of the web platform tests about drawing on a canvas (html/canvas/element) that test themselves. A page draws, reads back what was drawn, and says whether it is right. Most of the 126 other pages are about what web_page does not have: colours outside of sRGB and those given by color(), color-mix() and other newer functions, filters, layers, text taken apart into shapes, and small capitals. Not run: pages that a person or a picture beside them must judge. Not compared: how elements are laid out, sound, WebGL, which web_page does not have, and how fast a browser is.",
+      "evidence": "corpus",
+      "source": {
+        "name": "web-platform-tests, the tests that the makers of web browsers share (html/canvas/element)",
+        "url": "https://github.com/web-platform-tests/wpt/tree/61c600e7c9397b4b131ca7b569105c50eb7f16aa/html/canvas/element",
+        "revision": "61c600e7c9397b4b131ca7b569105c50eb7f16aa",
+        "licence": "BSD-3-Clause",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the HTML Standard and the standards of the web that it rests on",
+          "url": "https://github.com/web-platform-tests/wpt/blob/61c600e7c9397b4b131ca7b569105c50eb7f16aa/README.md"
+        }
+      },
+      "check": "web-page-canvas",
+      "expect": {
+        "unit": "page",
+        "total": 1143,
+        "passing": 1017
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "web_page",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), web_page runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that web_page uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs web_page). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "web-page-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

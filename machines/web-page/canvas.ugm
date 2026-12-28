@@ -1,0 +1,1451 @@
+// Drawing as a web page's canvas does it (HTML, the 2D rendering context): paths, their lines, colours, gradients, pictures, shadows
+// and the ways to mix what is drawn with what was there. What shows the page itself draws with it, too.
+//
+// A bitmap is a row of the machine's heap: two dots to a word, each red (7..0), green, blue and opacity (31..24), and the colours
+// are multiplied by the opacity. What a context draws with is a row of numbers, its state; a path is a row of points; a gradient
+// or pattern is a row of numbers, too. A program of the library makes them all, and keeps them as long as they are needed.
+
+extend web_page {
+  const ROW_HEAD: u32 = 2;        // where a row's numbers begin
+  // The numbers of a state, each a binary64. 0 to 5 are the matrix.
+  const S_ALPHA: u32 = 6;
+  const S_WIDTH: u32 = 7;
+  const S_CAP: u32 = 8;           // 0 butt, 1 round, 2 square
+  const S_JOIN: u32 = 9;          // 0 miter, 1 round, 2 bevel
+  const S_MITER: u32 = 10;
+  const S_MIX: u32 = 11;          // globalCompositeOperation, in the order of the constants M_ below
+  const S_SMOOTH: u32 = 12;
+  const S_BLUR: u32 = 13;
+  const S_RIGHT: u32 = 14;        // where the shadow falls
+  const S_DOWN: u32 = 15;
+  const S_SHADOW: u32 = 16;       // its colour
+  const S_FILL: u32 = 17;         // a colour (its colours not multiplied), or 2^32 more than the heap's row of a gradient or pattern
+  const S_STROKE: u32 = 18;
+  const S_CLIP: u32 = 19;         // the dots that can change: from the left, the top, to before the right, the bottom,
+  const S_MASK: u32 = 23;         // and how much each of all dots can: a row of bytes, or 0
+  const S_BITMAP: u32 = 24;       // the bitmap's row, how wide and how high it is
+  const S_DASHES: u32 = 27;       // a row of numbers, or 0; how many they are, and where the first dash begins
+  const S_FONT: u32 = 30;         // letters.ugm
+  const S_NUMBERS: u32 = 48;      // how many save() keeps
+  const S_GIVEN: u32 = 48;        // what is given for one call
+
+  const M_OVER: u32 = 0; const M_IN: u32 = 1; const M_OUT: u32 = 2; const M_ATOP: u32 = 3;
+  const M_UNDER: u32 = 4; const M_KEEP_IN: u32 = 5; const M_KEEP_OUT: u32 = 6; const M_UNDER_ATOP: u32 = 7;
+  const M_ADD: u32 = 8; const M_COPY: u32 = 9; const M_XOR: u32 = 10; const M_MULTIPLY: u32 = 11; const M_SCREEN: u32 = 12;
+  const M_OVERLAY: u32 = 13; const M_DARKEN: u32 = 14; const M_LIGHTEN: u32 = 15; const M_DODGE: u32 = 16; const M_BURN: u32 = 17;
+  const M_HARD: u32 = 18; const M_SOFT: u32 = 19; const M_DIFFERENCE: u32 = 20; const M_EXCLUSION: u32 = 21; const M_HUE: u32 = 22;
+  const M_SATURATION: u32 = 23; const M_COLOUR: u32 = 24; const M_LUMINOSITY: u32 = 25; const M_CLEAR: u32 = 26;
+
+  const F_ONE: u64 = 0x3FF0000000000000;
+  const F_HALF: u64 = 0x3FE0000000000000;
+  const F_TWO: u64 = 0x4000000000000000;
+  const F_256: u64 = 0x4070000000000000;
+  const F_FULL_TURN: u64 = 0x401921FB54442D18;
+
+  reg state: u32;                 // where the state's numbers begin
+  reg bitmap: u32;                // where the bitmap's dots begin
+  reg wide: u32;
+  reg high: u32;
+  reg spent: u32;                 // how much was drawn: dots and lines
+  fn st(i: u32) -> u64 { return heap[state + i]; }
+  fn st_n(i: u32) -> u32 { return whole(heap[state + i])[31:0]; }
+  // A number without its fraction.
+  fn whole(v: u64) -> u64 { return v[63] == 1 ? 0 - f64_int(v) : f64_int(v); }
+  fn floor_of(v: u64) -> u32 { return whole(f64_whole(v, 1))[31:0]; }
+  fn ceil_of(v: u64) -> u32 { return whole(f64_whole(v, 0))[31:0]; }
+  fn real_of(v: u32) -> u64 { return f64_from_i32(v); }
+  fn finite(v: u64) -> u1 { return v[62:52] != 2047; }
+  fn least(p: u32, q: u32) -> u32 { return slt(p, q) == 1 ? p : q; }
+  fn most(p: u32, q: u32) -> u32 { return sgt(p, q) == 1 ? p : q; }
+  fn map_x(x: u64, y: u64) -> u64 { return f64_add(f64_add(f64_mul(st(0), x), f64_mul(st(2), y)), st(4)); }
+  fn map_y(x: u64, y: u64) -> u64 { return f64_add(f64_add(f64_mul(st(1), x), f64_mul(st(3), y)), st(5)); }
+  proc use_state(row: u32) {
+    state = row + ROW_HEAD;
+    bitmap = st_n(S_BITMAP) + ROW_HEAD;
+    wide = st_n(S_BITMAP + 1);
+    high = st_n(S_BITMAP + 2);
+    clip_l = st_n(S_CLIP);
+    clip_t = st_n(S_CLIP + 1);
+    clip_r = st_n(S_CLIP + 2);
+    clip_b = st_n(S_CLIP + 3);
+    mask = st_n(S_MASK);
+    if mask != 0 { mask = mask + ROW_HEAD; }
+    mix = st_n(S_MIX);
+    opacity = to_byte(st(S_ALPHA));
+  }
+  fn to_byte(v: u64) -> u32 { return whole(f64_whole(f64_mul(v, 0x406FE00000000000), 3))[31:0]; }
+
+  // ----- paths -----------------------------------------------------------------------------------------------------------
+
+  // A path's row: how many points it has, then where its last outline began, and from its fifth number on three for each point: what it is, and
+  // where, in dots of the bitmap. Curves are cut into lines that are less than 1/16 of a dot away from them.
+  const P_MOVE: u64 = 0;
+  const P_LINE: u64 = 1;
+  const P_CLOSE: u64 = 2;
+  reg path: u32;
+  reg path_end: u32;
+  proc use_path(row: u32) { path = row + ROW_HEAD; path_end = row + zext(heap[row][47:24], 32); }
+  fn path_n() -> u32 { return heap[path][31:0]; }
+  fn path_at(i: u32) -> u32 { return path + 4 + 3 * i; }
+  // Whether a curve may no longer fit.
+  fn path_full() -> u1 { return path_at(path_n()) + 2048 > path_end; }
+  proc put_point(kind: u64, x: u64, y: u64) {
+    let p: u32 = path_at(path_n());
+    if p + 3 > path_end { return; }
+    heap[p] = kind;
+    heap[p + 1] = x;
+    heap[p + 2] = y;
+    heap[path] = heap[path] + 1;
+    if kind == P_MOVE { heap[path + 1] = x; heap[path + 2] = y; }
+  }
+  proc path_move(x: u64, y: u64) { put_point(P_MOVE, x, y); }
+  proc path_line(x: u64, y: u64) {
+    let n: u32 = path_n();
+    if n == 0 { put_point(P_MOVE, x, y); return; }
+    if heap[path_at(n - 1)] == P_CLOSE { put_point(P_MOVE, heap[path + 1], heap[path + 2]); }
+    put_point(P_LINE, x, y);
+  }
+  proc path_close() {
+    let n: u32 = path_n();
+    if n != 0 && heap[path_at(n - 1)] != P_CLOSE { put_point(P_CLOSE, heap[path + 1], heap[path + 2]); }
+  }
+  fn last_px() -> u64 { return heap[path_at(path_n() - 1) + 1]; }
+  fn last_py() -> u64 { return heap[path_at(path_n() - 1) + 2]; }
+  // How many lines a curve needs whose second difference is so large.
+  fn cuts(ax: u64, ay: u64, bx: u64, by: u64, cx: u64, cy: u64, much: u64) -> u64 {
+    let dx: u64 = f64_abs(f64_add(f64_sub(ax, f64_mul(F_TWO, bx)), cx));
+    let dy: u64 = f64_abs(f64_add(f64_sub(ay, f64_mul(F_TWO, by)), cy));
+    return f64_mul(f64_add(dx, dy), much);
+  }
+  fn cut_count(v: u64) -> u32 {
+    let n: u32 = f64_lt(v, 0x40F0000000000000) == 1 ? f64_int(f64_sqrt(v))[31:0] + 1 : 256;
+    return n > 256 ? 256 : n;
+  }
+  proc path_quadratic(cx: u64, cy: u64, x: u64, y: u64) {
+    if path_n() == 0 { path_move(cx, cy); }
+    if heap[path_at(path_n() - 1)] == P_CLOSE { path_move(heap[path + 1], heap[path + 2]); }
+    let ax: u64 = last_px();
+    let ay: u64 = last_py();
+    let n: u32 = cut_count(cuts(ax, ay, cx, cy, x, y, 0x4010000000000000));
+    let step: u64 = f64_div(F_ONE, real_of(n));
+    for i: u32 in 1..257 {
+      if i < n {
+        let t: u64 = f64_mul(real_of(i), step);
+        let r: u64 = f64_sub(F_ONE, t);
+        let p: u64 = f64_mul(r, r);
+        let q: u64 = f64_mul(F_TWO, f64_mul(r, t));
+        let s: u64 = f64_mul(t, t);
+        path_line(f64_add(f64_add(f64_mul(p, ax), f64_mul(q, cx)), f64_mul(s, x)), f64_add(f64_add(f64_mul(p, ay), f64_mul(q, cy)), f64_mul(s, y)));
+      }
+    }
+    path_line(x, y);
+  }
+  proc path_cubic(bx: u64, by: u64, cx: u64, cy: u64, x: u64, y: u64) {
+    if path_n() == 0 { path_move(bx, by); }
+    if heap[path_at(path_n() - 1)] == P_CLOSE { path_move(heap[path + 1], heap[path + 2]); }
+    let ax: u64 = last_px();
+    let ay: u64 = last_py();
+    let n: u32 = cut_count(f64_max(cuts(ax, ay, bx, by, cx, cy, 0x4028000000000000), cuts(bx, by, cx, cy, x, y, 0x4028000000000000)));
+    let step: u64 = f64_div(F_ONE, real_of(n));
+    for i: u32 in 1..257 {
+      if i < n {
+        let t: u64 = f64_mul(real_of(i), step);
+        let r: u64 = f64_sub(F_ONE, t);
+        let p: u64 = f64_mul(r, f64_mul(r, r));
+        let q: u64 = f64_mul(0x4008000000000000, f64_mul(t, f64_mul(r, r)));
+        let s: u64 = f64_mul(0x4008000000000000, f64_mul(r, f64_mul(t, t)));
+        let u: u64 = f64_mul(t, f64_mul(t, t));
+        path_line(f64_add(f64_add(f64_mul(p, ax), f64_mul(q, bx)), f64_add(f64_mul(s, cx), f64_mul(u, x))),
+          f64_add(f64_add(f64_mul(p, ay), f64_mul(q, by)), f64_add(f64_mul(s, cy), f64_mul(u, y))));
+      }
+    }
+    path_line(x, y);
+  }
+  // How far an ellipse goes round from one angle to another.
+  fn way_round(from: u64, to: u64, back: u1) -> u64 {
+    let d: u64 = back == 1 ? f64_sub(from, to) : f64_sub(to, from);
+    if f64_lt(d, F_FULL_TURN) == 0 { return F_FULL_TURN; }
+    if d[62:0] == 0 { return 0; }
+    let r: u64 = f64_fmod(d, F_FULL_TURN);
+    return r[63] == 1 || r[62:0] == 0 ? f64_add(r, F_FULL_TURN) : r;
+  }
+  proc path_ellipse(x: u64, y: u64, rx: u64, ry: u64, turn: u64, from: u64, to: u64, back: u1) {
+    let far: u64 = way_round(from, to, back);
+    let size: u64 = f64_mul(f64_max(rx, ry), f64_max(f64_max(f64_abs(st(0)), f64_abs(st(1))), f64_max(f64_abs(st(2)), f64_abs(st(3)))));
+    let much: u64 = f64_mul(far, f64_sqrt(f64_mul(size, 0x4008000000000000)));
+    let n: u32 = f64_lt(much, 0x407F400000000000) == 1 ? f64_int(much)[31:0] + 1 : 500;
+    let step: u64 = f64_div(back == 1 ? f64_neg(far) : far, real_of(n));
+    let step_c: u64 = f64_cos(step);
+    let step_s: u64 = f64_sin(step);
+    let turn_c: u64 = turn[62:0] == 0 ? F_ONE : f64_cos(turn);
+    let turn_s: u64 = turn[62:0] == 0 ? 0 : f64_sin(turn);
+    var c: u64 = f64_cos(from);
+    var s: u64 = f64_sin(from);
+    for i: u32 in 0..501 {
+      if i <= n {
+        if i == n {
+          c = f64_eq(far, F_FULL_TURN) == 1 ? f64_cos(from) : f64_cos(to);
+          s = f64_eq(far, F_FULL_TURN) == 1 ? f64_sin(from) : f64_sin(to);
+        }
+        let px: u64 = f64_mul(rx, c);
+        let py: u64 = f64_mul(ry, s);
+        let ux: u64 = f64_add(x, f64_sub(f64_mul(px, turn_c), f64_mul(py, turn_s)));
+        let uy: u64 = f64_add(y, f64_add(f64_mul(px, turn_s), f64_mul(py, turn_c)));
+        path_line(map_x(ux, uy), map_y(ux, uy));
+        let c1: u64 = f64_sub(f64_mul(c, step_c), f64_mul(s, step_s));
+        s = f64_add(f64_mul(s, step_c), f64_mul(c, step_s));
+        c = c1;
+      }
+    }
+  }
+  proc path_rect(x: u64, y: u64, w: u64, h: u64) {
+    let r: u64 = f64_add(x, w);
+    let b: u64 = f64_add(y, h);
+    path_move(map_x(x, y), map_y(x, y));
+    path_line(map_x(r, y), map_y(r, y));
+    path_line(map_x(r, b), map_y(r, b));
+    path_line(map_x(x, b), map_y(x, b));
+    path_close();
+  }
+
+  // ----- the lines around what is painted ----------------------------------------------------------------------------------
+
+  // Places are in 256ths of a dot.
+  const EDGES: u32 = 524288;
+  mem edge_a: u64[EDGES];         // where a line begins, across (63..32) and down,
+  mem edge_b: u64[EDGES];         // and where it ends
+  reg edge_n: u32;
+  reg edge_l: u32;                // around them all
+  reg edge_t: u32;
+  reg edge_r: u32;
+  reg edge_b_: u32;
+  proc no_edges() {
+    edge_n = 0;
+    edge_l = 0x7FFFFFFF;
+    edge_t = 0x7FFFFFFF;
+    edge_r = 0x80000000;
+    edge_b_ = 0x80000000;
+  }
+  fn fix(v: u64) -> u32 {
+    if finite(v) == 0 { return 0; }
+    if f64_lt(f64_abs(v), 0x4150000000000000) == 0 { return v[63] == 1 ? 0xC0000000 : 0x40000000; }
+    return whole(f64_whole(f64_mul(v, F_256), 3))[31:0];
+  }
+  // Whether one of the lines goes through a point that is looked for.
+  reg looking: u1;
+  reg met: u1;
+  reg look_x: u32;
+  reg look_y: u32;
+  proc meet(x0: u32, y0: u32, x1: u32, y1: u32) {
+    if sge(look_x, least(x0, x1)) == 1 && sle(look_x, most(x0, x1)) == 1 && sge(look_y, least(y0, y1)) == 1 && sle(look_y, most(y0, y1)) == 1 &&
+      sext(x1 - x0, 64) * sext(look_y - y0, 64) == sext(look_x - x0, 64) * sext(y1 - y0, 64) { met = 1; }
+  }
+  proc edge(x0: u32, y0: u32, x1: u32, y1: u32) {
+    if looking == 1 { meet(x0, y0, x1, y1); }
+    if edge_n < EDGES {
+      edge_l = least(edge_l, least(x0, x1));
+      edge_r = most(edge_r, most(x0, x1));
+      if y0 != y1 {
+        edge_a[edge_n] = cat(x0, y0);
+        edge_b[edge_n] = cat(x1, y1);
+        edge_n = edge_n + 1;
+        edge_t = least(edge_t, least(y0, y1));
+        edge_b_ = most(edge_b_, most(y0, y1));
+      }
+    }
+  }
+  proc edges_of_path() {
+    let n: u32 = path_n();
+    var ox: u32 = 0;
+    var oy: u32 = 0;
+    var x: u32 = 0;
+    var y: u32 = 0;
+    for i: u32 in 0..EDGES {
+      if i >= n { if n != 0 { edge(x, y, ox, oy); } return; }
+      let p: u32 = path_at(i);
+      let nx: u32 = fix(heap[p + 1]);
+      let ny: u32 = fix(heap[p + 2]);
+      if heap[p] == P_MOVE {
+        if i != 0 { edge(x, y, ox, oy); }
+        ox = nx;
+        oy = ny;
+      } else { edge(x, y, nx, ny); }
+      x = nx;
+      y = ny;
+    }
+  }
+
+  // What each dot of the rows that are worked on is covered by, as differences to the dot left of it: 131072 is all of it.
+  const CELLS: u32 = 4194304;
+  mem cells: u32[CELLS];
+  mem row_l: u32[8192];           // the first and last that are not 0
+  mem row_r: u32[8192];
+  reg clip_l: u32;
+  reg clip_t: u32;
+  reg clip_r: u32;
+  reg clip_b: u32;
+  reg win_l: u32;                 // the part of the bitmap that is worked on
+  reg win_t: u32;
+  reg win_r: u32;
+  reg win_b: u32;
+  reg across: u32;                // cells in a row
+  reg even_odd: u1;
+  proc add_cell(row: u32, c: u32, v: u32) {
+    let i: u32 = row * across + c;
+    cells[i] = cells[i] + v;
+    if c < row_l[row] { row_l[row] = c; }
+    if c > row_r[row] { row_r[row] = c; }
+  }
+  // Twice the area left of X under a line that goes from l to r while it goes h down.
+  fn area(xx: u32, l: u32, r: u32, h: u32) -> u64 {
+    if sle(xx, l) == 1 { return 0; }
+    if sge(xx, r) == 1 { return sext(h, 64) * sext(2 * xx - l - r, 64); }
+    let d: u64 = zext(xx - l, 64);
+    let q: u64 = zext(h[31] == 1 ? 0 - h : h, 64) * d * d / zext(r - l, 64);
+    return h[31] == 1 ? 0 - q : q;
+  }
+  // A line within one row of dots, from xa to xb (from the window's left side), going h down, or up if h is below 0.
+  proc edge_part(row: u32, xa: u32, xb: u32, h0: u32) {
+    var l: u32 = least(xa, xb);
+    var r: u32 = most(xa, xb);
+    var h: u32 = h0;
+    let end: u32 = (win_r - win_l) << 8;
+    if sge(l, end) == 1 || h == 0 { return; }
+    if sle(r, 0) == 1 { add_cell(row, 0, h << 9); return; }
+    if l[31] == 1 {               // a part of it is left of the window
+      let beyond: u32 = sdiv64(sext(h, 64) * zext(0 - l, 64), r - l);
+      add_cell(row, 0, beyond << 9);
+      h = h - beyond;
+      l = 0;
+    }
+    let first: u32 = l >> 8;
+    if r <= (first + 1) << 8 {
+      let v: u32 = h * (2 * ((first + 1) << 8) - l - r);
+      add_cell(row, first, v);
+      add_cell(row, first + 1, (h << 9) - v);
+      return;
+    }
+    var before: u32 = 0;
+    var was: u64 = 0;
+    for ii: u32 in 0..8192 {
+      let i: u32 = first + ii;
+      let now_: u64 = area((i + 1) << 8, l, r, h);
+      let v: u32 = (now_ - was)[31:0];
+      add_cell(row, i, v - before);
+      before = v;
+      was = now_;
+      if i + 1 >= win_r - win_l { return; }
+      if (i << 8) >= r { return; }
+    }
+  }
+  fn sdiv64(v: u64, d: u32) -> u32 { return v[63] == 1 ? 0 - ((0 - v) / zext(d, 64))[31:0] : (v / zext(d, 64))[31:0]; }
+  // A line, for the rows from t to before b.
+  proc edge_rows(i: u32, t: u32, b: u32) {
+    var x0: u32 = edge_a[i][63:32];
+    var y0: u32 = edge_a[i][31:0];
+    var x1: u32 = edge_b[i][63:32];
+    var y1: u32 = edge_b[i][31:0];
+    var up: u1 = 0;
+    if sgt(y0, y1) == 1 {
+      up = 1;
+      let x: u32 = x0; x0 = x1; x1 = x;
+      let y: u32 = y0; y0 = y1; y1 = y;
+    }
+    let top: u32 = most(y0, t << 8);
+    let end: u32 = least(y1, b << 8);
+    if sge(top, end) == 1 { return; }
+    let w: u32 = win_l << 8;
+    if x0 == x1 {
+      for row_k: u32 in 0..8192 {
+        let row: u32 = sar(top, 8) + row_k;
+        let ya: u32 = most(top, row << 8);
+        let yb: u32 = least(end, (row + 1) << 8);
+        if slt(ya, yb) == 1 { edge_part(row - t, x0 - w, x0 - w, up == 1 ? ya - yb : yb - ya); }
+        if yb == end { return; }
+      }
+      return;
+    }
+    let dx: u64 = sext(x1, 64) - sext(x0, 64);
+    let slope: u64 = sdiv_wide(dx << 20, y1 - y0);
+    let from: u64 = (sext(x0 - w, 64) << 20) + 524288;
+    var y: u32 = top;
+    var x: u32 = sar(from + slope * zext(top - y0, 64), 20)[31:0];
+    for k: u32 in 0..8192 {
+      let row: u32 = sar(y, 8);
+      let yb: u32 = least(end, (row + 1) << 8);
+      let xb: u32 = yb == y1 ? x1 - w : sar(from + slope * zext(yb - y0, 64), 20)[31:0];
+      edge_part(row - t, x, xb, up == 1 ? y - yb : yb - y);
+      if yb == end { return; }
+      y = yb;
+      x = xb;
+    }
+  }
+  fn sdiv_wide(v: u64, d: u32) -> u64 { return v[63] == 1 ? 0 - (0 - v) / zext(d, 64) : v / zext(d, 64); }
+
+  reg into_shade: u1;             // what is drawn goes to `shade`, for a shadow
+  reg wholly: u1;
+  // Paints what is within the lines. Some ways to mix change what is outside, too.
+  proc paint_edges() {
+    wholly = mix == M_IN || mix == M_OUT || mix == M_KEEP_IN || mix == M_UNDER_ATOP || mix == M_COPY;
+    let all: u1 = into_shade == 0 && wholly == 1;
+    win_l = clip_l;
+    win_t = clip_t;
+    win_r = clip_r;
+    win_b = clip_b;
+    if all == 0 {
+      if edge_n == 0 { return; }
+      win_l = most(win_l, sar(edge_l, 8));
+      win_t = most(win_t, sar(edge_t, 8));
+      win_r = least(win_r, sar(edge_r + 255, 8));
+      win_b = least(win_b, sar(edge_b_ + 255, 8));
+    }
+    if sge(win_l, win_r) == 1 || sge(win_t, win_b) == 1 { return; }
+    across = win_r - win_l + 2;
+    var rows: u32 = CELLS / across;
+    if rows > 8192 { rows = 8192; }
+    var t: u32 = win_t;
+    for band: u32 in 0..256 {
+      if sge(t, win_b) == 1 { return; }
+      let b: u32 = least(win_b, t + rows);
+      paint_band(t, b, all);
+      t = b;
+    }
+  }
+  proc paint_band(t: u32, b: u32, all: u1) {
+    for i: u32 in 0..8192 { if i < b - t { row_l[i] = 0xFFFFFFFF; row_r[i] = 0; } }
+    for i: u32 in 0..EDGES { if i < edge_n { edge_rows(i, t, b); } }
+    spent = spent + edge_n;
+    for i: u32 in 0..8192 { if i < b - t { sweep_row(i, t + i, all); } }
+  }
+  fn covered(sum: u32) -> u32 {
+    let v: u32 = sum[31] == 1 ? 0 - sum : sum;
+    if even_odd == 1 {
+      let m: u32 = v & 262143;
+      return (m > 131072 ? 262144 - m : m) + 256 >> 9;
+    }
+    return v >= 131072 ? 256 : v + 256 >> 9;
+  }
+  // The next dot of a row that a line crosses: those before it are covered as the one before them.
+  fn next_cell(base: u32, x: u32, last: u32) -> u32 {
+    for ii: u32 in 0..8192 { let i: u32 = x + ii; if i > last || cells[base + i] != 0 { return i; } }
+    return 8192;
+  }
+  proc sweep_row(row: u32, y: u32, all: u1) {
+    let width: u32 = win_r - win_l;
+    let base: u32 = row * across;
+    var x: u32 = row_l[row] < width ? row_l[row] : width;
+    let last: u32 = row_r[row] < width ? row_r[row] : width - 1;
+    if all == 1 && x != 0 { paint_run(y, win_l, win_l + x, 0); }
+    if row_l[row] == 0xFFFFFFFF { return; }
+    var sum: u32 = 0;
+    for i: u32 in 0..8192 {
+      if x <= last {
+        sum = sum + cells[base + x];
+        cells[base + x] = 0;
+        let from: u32 = x;
+        x = next_cell(base, x + 1, last);
+        let c: u32 = covered(sum);
+        if c != 0 || all == 1 { paint_run(y, win_l + from, win_l + x, c); }
+      }
+    }
+    if x < width {
+      let c: u32 = covered(sum);
+      if c != 0 || all == 1 { paint_run(y, win_l + x, win_r, c); }
+    }
+    cells[base + width] = 0;
+    cells[base + width + 1] = 0;
+  }
+
+  // ----- dots ----------------------------------------------------------------------------------------------------------------
+
+  reg mask: u32;                  // where the bytes that say how much each dot can change begin, or 0
+  reg mix: u32;
+  reg opacity: u32;               // globalAlpha: 0 to 255
+  // The four numbers of a dot, each in 16 bits.
+  const LANES: u64 = 0x00FF00FF00FF00FF;
+  fn spread(c: u32) -> u64 {
+    let v: u64 = (zext(c, 64) | zext(c, 64) << 16) & 0x0000FFFF0000FFFF;
+    return (v | v << 8) & LANES;
+  }
+  fn gather(v: u64) -> u32 {
+    let w: u64 = (v & LANES | (v & LANES) >> 8) & 0x0000FFFF0000FFFF;
+    return (w | w >> 16)[31:0];
+  }
+  // Each times k / 255, or k / 256.
+  fn part255(v: u64, k: u32) -> u64 {
+    let t: u64 = v * zext(k, 64) + 0x0080008000800080;
+    return (t + (t >> 8 & LANES)) >> 8 & LANES;
+  }
+  fn part256(v: u64, k: u32) -> u64 { return (v * zext(k, 64) + 0x0080008000800080) >> 8 & LANES; }
+  fn over(s: u32, d: u32) -> u32 { return gather(spread(s) + part255(spread(d), 255 - (s >> 24))); }
+  fn dot(at: u32, i: u32) -> u32 { return i[0] == 1 ? heap[at + (i >> 1)][63:32] : heap[at + (i >> 1)][31:0]; }
+  proc put_dot(at: u32, i: u32, c: u32) {
+    let p: u32 = at + (i >> 1);
+    heap[p] = i[0] == 1 ? cat(c, heap[p][31:0]) : cat(heap[p][63:32], c);
+  }
+  // A colour whose red, green and blue are not multiplied by its opacity yet.
+  fn multiplied(c: u32) -> u32 {
+    let k: u32 = c >> 24;
+    return k == 255 ? c : cat(k[7:0], gather(part255(spread(c), k))[23:0]);
+  }
+  fn divided(c: u32) -> u32 {
+    let k: u32 = c >> 24;
+    if k == 255 || k == 0 { return k == 0 ? 0 : c; }
+    return cat(k[7:0], divided_part(c[23:16], k), divided_part(c[15:8], k), divided_part(c[7:0], k));
+  }
+  fn divided_part(v: u8, k: u32) -> u8 {
+    let q: u32 = (zext(v, 32) * 255 + (k >> 1)) / k;
+    return q > 255 ? 255 : q[7:0];
+  }
+  fn byte_at(at: u32, i: u32) -> u32 { return zext((heap[at + (i >> 3)] >> cat(i[2:0], 3'd0))[7:0], 32); }
+  proc put_byte(at: u32, i: u32, v: u8) {
+    let p: u32 = at + (i >> 3);
+    let s: u6 = cat(i[2:0], 3'd0);
+    heap[p] = heap[p] & ~(64'd255 << s) | (zext(v, 64) << s);
+  }
+
+  // ----- what is painted with ------------------------------------------------------------------------------------------------
+
+  reg paint: u3;
+  const COLOUR: u3 = 0;
+  const LINEAR: u3 = 1;
+  const RADIAL: u3 = 2;
+  const CONIC: u3 = 3;
+  const PICTURE: u3 = 4;
+  reg colour: u32;                // multiplied, with globalAlpha
+  // From a dot of the bitmap to the paint's own places: a binary64 matrix, and the same in 2^32nds.
+  reg back_a: u64; reg back_b: u64; reg back_c: u64; reg back_d: u64; reg back_e: u64; reg back_f: u64;
+  reg fix_a: u64; reg fix_b: u64; reg fix_c: u64; reg fix_d: u64; reg fix_e: u64; reg fix_f: u64;
+  reg can_go_back: u1;
+  // Sets it to the inverse of a matrix.
+  proc go_back(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) {
+    let det: u64 = f64_sub(f64_mul(a, d), f64_mul(b, c));
+    can_go_back = finite(det) == 1 && det[62:0] != 0;
+    let k: u64 = f64_div(F_ONE, det);
+    back_a = f64_mul(d, k);
+    back_b = f64_neg(f64_mul(b, k));
+    back_c = f64_neg(f64_mul(c, k));
+    back_d = f64_mul(a, k);
+    back_e = f64_mul(f64_sub(f64_mul(c, f), f64_mul(d, e)), k);
+    back_f = f64_mul(f64_sub(f64_mul(b, e), f64_mul(a, f)), k);
+  }
+  fn fix32(v: u64) -> u64 { return whole(f64_whole(f64_mul(v, 0x41F0000000000000), 3)); }
+  proc fix_back() {
+    fix_a = fix32(back_a);
+    fix_b = fix32(back_b);
+    fix_c = fix32(back_c);
+    fix_d = fix32(back_d);
+    // (the place of a dot is its middle)
+    fix_e = fix32(f64_add(back_e, f64_mul(F_HALF, f64_add(back_a, back_c))));
+    fix_f = fix32(f64_add(back_f, f64_mul(F_HALF, f64_add(back_b, back_d))));
+  }
+
+  // A gradient's row: 1 for a linear one, 2 for a radial, 3 for a conic; the numbers that made it; and as its eighth
+  // a number that no other gradient has and that changes with it, how many stops it has, and each: where, and its colour.
+  // A pattern's: 4; its picture's row, how wide and how high it is; which ways it repeats; and its matrix.
+  mem ramp: u32[1024];            // the colours from one end to the other
+  reg ramp_of: u64;
+  reg grad_x: u64; reg grad_y: u64; reg grad_r: u64; reg grad_dx: u64; reg grad_dy: u64; reg grad_dr: u64;
+  reg grad_k: u64;
+  proc use_paint(v: u64) {
+    if f64_lt(v, 0x41F0000000000000) == 1 {
+      paint = COLOUR;
+      let c: u32 = f64_int(v)[31:0];
+      let k: u32 = opacity == 255 ? c >> 24 : gather(part255(zext(c >> 24, 64), opacity));
+      colour = multiplied(cat(k[7:0], c[23:0]));
+      return;
+    }
+    var p: u32 = f64_int(v)[31:0] + ROW_HEAD;
+    for i: u32 in 0..32 { if f64_int(heap[p])[2:0] == 7 { p = f64_int(heap[p + 1])[31:0] + ROW_HEAD; } }      // (a gradient's longer row)
+    paint = f64_int(heap[p])[2:0];
+    can_go_back = 1;
+    // Its own matrix comes before the state's.
+    let own_m: u32 = p + (paint == PICTURE ? 5 : 8);
+    let a: u64 = heap[own_m]; let b: u64 = heap[own_m + 1]; let c: u64 = heap[own_m + 2]; let d: u64 = heap[own_m + 3];
+    go_back(f64_add(f64_mul(st(0), a), f64_mul(st(2), b)), f64_add(f64_mul(st(1), a), f64_mul(st(3), b)),
+      f64_add(f64_mul(st(0), c), f64_mul(st(2), d)), f64_add(f64_mul(st(1), c), f64_mul(st(3), d)),
+      map_x(heap[own_m + 4], heap[own_m + 5]), map_y(heap[own_m + 4], heap[own_m + 5]));
+    if paint == PICTURE {
+      fix_back();
+      pic = f64_int(heap[p + 1])[31:0] + ROW_HEAD;
+      pic_w = f64_int(heap[p + 2])[31:0];
+      pic_h = f64_int(heap[p + 3])[31:0];
+      pic_repeats = f64_int(heap[p + 4])[1:0];
+      near_l = 0;
+      near_t = 0;
+      near_r = pic_w - 1;
+      near_b = pic_h - 1;
+      choose_smooth();
+      return;
+    }
+    if heap[p + 7] != ramp_of { ramp_of = heap[p + 7]; make_ramp(p + 14); }
+    if paint == LINEAR {
+      grad_x = heap[p + 1];
+      grad_y = heap[p + 2];
+      grad_dx = f64_sub(heap[p + 3], grad_x);
+      grad_dy = f64_sub(heap[p + 4], grad_y);
+      let k: u64 = f64_add(f64_mul(grad_dx, grad_dx), f64_mul(grad_dy, grad_dy));
+      if k == 0 { can_go_back = 0; return; }
+      // How far along it a dot is, in 2^32nds.
+      let ux: u64 = f64_div(grad_dx, k);
+      let uy: u64 = f64_div(grad_dy, k);
+      let tx: u64 = f64_add(f64_mul(back_a, ux), f64_mul(back_b, uy));
+      let ty: u64 = f64_add(f64_mul(back_c, ux), f64_mul(back_d, uy));
+      fix_a = fix32(tx);
+      fix_c = fix32(ty);
+      fix_e = fix32(f64_add(f64_add(f64_mul(f64_sub(back_e, grad_x), ux), f64_mul(f64_sub(back_f, grad_y), uy)), f64_mul(F_HALF, f64_add(tx, ty))));
+    } else if paint == RADIAL {
+      grad_x = heap[p + 1];
+      grad_y = heap[p + 2];
+      grad_r = heap[p + 3];
+      grad_dx = f64_sub(heap[p + 4], grad_x);
+      grad_dy = f64_sub(heap[p + 5], grad_y);
+      grad_dr = f64_sub(heap[p + 6], grad_r);
+      grad_k = f64_sub(f64_add(f64_mul(grad_dx, grad_dx), f64_mul(grad_dy, grad_dy)), f64_mul(grad_dr, grad_dr));
+      if grad_dx[62:0] == 0 && grad_dy[62:0] == 0 && grad_dr[62:0] == 0 { can_go_back = 0; }
+    } else {
+      grad_r = heap[p + 1];
+      grad_x = heap[p + 2];
+      grad_y = heap[p + 3];
+    }
+  }
+  proc make_ramp(p: u32) {
+    let n: u32 = f64_int(heap[p])[31:0];
+    var j: u32 = 0;               // the stops that are not beyond the place
+    for i: u32 in 0..1024 {
+      if n == 0 { ramp[i] = 0; }
+      else {
+        let t: u64 = f64_div(real_of(i), 0x408FF80000000000);
+        j = stops_before(p, j, n, t);
+        let c1: u32 = f64_int(heap[p + 2 * (j == 0 ? 1 : j)])[31:0];
+        let c2: u32 = f64_int(heap[p + 2 * (j == n ? n : j + 1)])[31:0];
+        if j == 0 || j == n { ramp[i] = multiplied(j == 0 ? c2 : c1); }
+        else {
+          let from: u64 = heap[p + 2 * j - 1];
+          let k: u32 = whole(f64_whole(f64_mul(f64_div(f64_sub(t, from), f64_sub(heap[p + 2 * j + 1], from)), F_256), 3))[31:0];
+          ramp[i] = multiplied(gather((spread(c1) * zext(256 - k, 64) + spread(c2) * zext(k, 64) + 0x0080008000800080) >> 8 & LANES));
+        }
+      }
+    }
+  }
+  fn stops_before(p: u32, j: u32, n: u32, t: u64) -> u32 {
+    for ii: u32 in 0..65536 { let i: u32 = j + ii; if i >= n || f64_lt(t, heap[p + 2 * i + 1]) == 1 { return i; } }
+    return n;
+  }
+  fn on_ramp(t: u64) -> u32 { return t[63] == 1 ? ramp[0] : (t >= 0x100000000 ? ramp[1023] : ramp[(t * 1023 + 0x80000000)[41:32]]); }
+  fn radial_at(x: u32, y: u32) -> u32 {
+    let px: u64 = f64_add(real_of(x), F_HALF);
+    let py: u64 = f64_add(real_of(y), F_HALF);
+    let ux: u64 = f64_sub(f64_add(f64_add(f64_mul(back_a, px), f64_mul(back_c, py)), back_e), grad_x);
+    let uy: u64 = f64_sub(f64_add(f64_add(f64_mul(back_b, px), f64_mul(back_d, py)), back_f), grad_y);
+    let b: u64 = f64_add(f64_add(f64_mul(ux, grad_dx), f64_mul(uy, grad_dy)), f64_mul(grad_r, grad_dr));
+    let c: u64 = f64_sub(f64_add(f64_mul(ux, ux), f64_mul(uy, uy)), f64_mul(grad_r, grad_r));
+    if f64_lt(f64_abs(grad_k), 0x3E112E0BE826D695) == 1 {
+      if b[62:0] == 0 { return 0; }
+      let t: u64 = f64_div(c, f64_mul(F_TWO, b));
+      return f64_lt(f64_add(grad_r, f64_mul(t, grad_dr)), 0) == 1 ? 0 : on_ramp(fix32(t));
+    }
+    let e: u64 = f64_sub(f64_mul(b, b), f64_mul(grad_k, c));
+    if e[63] == 1 && e[62:0] != 0 { return 0; }
+    let q: u64 = f64_sqrt(e);
+    let t1: u64 = f64_div(f64_add(b, grad_k[63] == 1 ? f64_neg(q) : q), grad_k);
+    if f64_lt(f64_add(grad_r, f64_mul(t1, grad_dr)), 0) == 0 { return on_ramp(fix32(t1)); }
+    let t2: u64 = f64_div(f64_sub(b, grad_k[63] == 1 ? f64_neg(q) : q), grad_k);
+    return f64_lt(f64_add(grad_r, f64_mul(t2, grad_dr)), 0) == 1 ? 0 : on_ramp(fix32(t2));
+  }
+  fn conic_at(x: u32, y: u32) -> u32 {
+    let px: u64 = f64_add(real_of(x), F_HALF);
+    let py: u64 = f64_add(real_of(y), F_HALF);
+    let ux: u64 = f64_sub(f64_add(f64_add(f64_mul(back_a, px), f64_mul(back_c, py)), back_e), grad_x);
+    let uy: u64 = f64_sub(f64_add(f64_add(f64_mul(back_b, px), f64_mul(back_d, py)), back_f), grad_y);
+    let t: u64 = f64_div(f64_sub(f64_atan2(uy, ux), grad_r), F_FULL_TURN);
+    return on_ramp(fix32(f64_sub(t, f64_whole(t, 1))));
+  }
+
+  reg pic: u32;                   // where a picture's dots begin,
+  reg pic_w: u32;                 // how many are in a row,
+  reg pic_h: u32;                 // and how many rows there are
+  reg pic_repeats: u2;            // across (0), down (1)
+  reg pic_smooth: u1;
+  reg near_l: u32;                // the dots of it that may be seen
+  reg near_t: u32;
+  reg near_r: u32;
+  reg near_b: u32;
+  reg near_ends: u1;              // beyond them, those at the edge stand
+  // Dots that fall on dots need no smoothing.
+  proc choose_smooth() {
+    near_ends = 0;
+    pic_smooth = st(S_SMOOTH)[62:0] != 0 && !(fix_a == 0x100000000 && fix_b == 0 && fix_c == 0 && fix_d == 0x100000000 && fix_e[31:0] == 0x80000000 && fix_f[31:0] == 0x80000000);
+  }
+  fn wrapped(v: u32, n: u32) -> u32 {
+    if v < n { return v; }
+    if v[31] == 1 { let r: u32 = (0 - v) % n; return r == 0 ? 0 : n - r; }
+    return v % n;
+  }
+  fn pic_dot(u: u32, v: u32) -> u32 {
+    var c: u32 = u;
+    var r: u32 = v;
+    if near_ends == 1 {
+      c = near_column(u);
+      r = near_row(v);
+    } else {
+      if c >= pic_w { if pic_repeats[0] == 0 { return 0; } c = wrapped(c, pic_w); }
+      if r >= pic_h { if pic_repeats[1] == 0 { return 0; } r = wrapped(r, pic_h); }
+    }
+    return dot(pic, r * pic_w + c);
+  }
+  fn picture_at(x: u32, y: u32) -> u32 {
+    let u: u64 = fix_e + sext(x, 64) * fix_a + sext(y, 64) * fix_c;
+    let v: u64 = fix_f + sext(x, 64) * fix_b + sext(y, 64) * fix_d;
+    if pic_smooth == 0 { return pic_dot(u[63:32], v[63:32]); }
+    let us: u64 = u - 0x80000000;
+    let vs: u64 = v - 0x80000000;
+    let c: u32 = us[63:32];
+    let r: u32 = vs[63:32];
+    let kx: u32 = zext(us[31:24], 32);
+    let ky: u32 = zext(vs[31:24], 32);
+    let left_side: u64 = between(spread(pic_dot(c, r)), spread(pic_dot(c, r + 1)), ky);
+    return gather(between(left_side, between(spread(pic_dot(c + 1, r)), spread(pic_dot(c + 1, r + 1)), ky), kx));
+  }
+  fn between(p: u64, q: u64, k: u32) -> u64 { return (p * zext(256 - k, 64) + q * zext(k, 64) + 0x0080008000800080) >> 8 & LANES; }
+  // What a dot is painted with, whatever that is.
+  fn paint_at(x: u32, y: u32) -> u32 {
+    var c: u32 = colour;
+    if paint == COLOUR { return c; }
+    if can_go_back == 0 { return 0; }
+    if paint == PICTURE { c = picture_at(x, y); }
+    else if paint == LINEAR { c = on_ramp(fix_e + sext(x, 64) * fix_a + sext(y, 64) * fix_c); }
+    else if paint == RADIAL { c = radial_at(x, y); }
+    else { c = conic_at(x, y); }
+    return opacity == 255 ? c : gather(part255(spread(c), opacity));
+  }
+
+  // ----- painting the dots of a row that are covered alike: c of 256 -----------------------------------------------------------
+
+  proc paint_run(y: u32, from: u32, to: u32, c: u32) {
+    spent = spent + (to - from >> (paint == PICTURE && pic_smooth == 1 ? 5'd1 : 5'd3)) + 1;
+    if into_shade == 1 { shade_run(y, from, to, c); return; }
+    let at: u32 = y * wide;
+    if mix != M_OVER {
+      if paint == COLOUR && c == 256 && mask == 0 && (mix == M_COPY || mix == M_KEEP_OUT && colour >= 0xFF000000) {
+        fill_run(at + from, at + to, mix == M_COPY ? colour : 0);
+        return;
+      }
+      for xx: u32 in 0..8192 {
+        let x: u32 = from + xx;
+        if x >= to { return; }
+        let d: u32 = dot(bitmap, at + x);
+        // Where all dots change, those that the lines cover partly get so much of the paint.
+        if wholly == 1 { put_dot(bitmap, at + x, partly(d, mixed(c == 256 ? paint_at(x, y) : gather(part256(spread(paint_at(x, y)), c)), d), mask == 0 ? 256 : masked(at + x))); }
+        else { put_dot(bitmap, at + x, partly(d, mixed(paint_at(x, y), d), mask == 0 ? c : c * masked(at + x) >> 8)); }
+      }
+      return;
+    }
+    if mask != 0 {
+      for xx: u32 in 0..8192 {
+        let x: u32 = from + xx;
+        if x >= to { return; }
+        let k: u32 = c * masked(at + x) >> 8;
+        if k != 0 { cover(at + x, paint_at(x, y), k); }
+      }
+      return;
+    }
+    if paint == COLOUR { colour_run(at + from, at + to, c == 256 ? colour : gather(part256(spread(colour), c))); return; }
+    if can_go_back == 0 { return; }
+    if paint == PICTURE && fix_b == 0 && near_ends == 1 && pic_smooth == 1 { smooth_run(at, from, to, y, c); return; }
+    if paint == PICTURE && pic_smooth == 0 && fix_b == 0 && fix_a == 0x100000000 && pic_repeats[0] == 1 {
+      // A pattern's row, as often as it goes.
+      var r: u32 = (fix_f + sext(y, 64) * fix_d)[63:32];
+      if r >= pic_h { if pic_repeats[1] == 0 { return; } r = wrapped(r, pic_h); }
+      var x: u32 = from;
+      var col: u32 = wrapped((fix_e + sext(y, 64) * fix_c)[63:32] + from, pic_w);
+      for z: u32 in 0..8192 {
+        if x >= to { return; }
+        let n: u32 = least(to - x, pic_w - col);
+        same_run(at + x, r * pic_w + col, n, c == 256 ? opacity : (opacity * c + 128 >> 8));
+        x = x + n;
+        col = 0;
+      }
+      return;
+    }
+    if paint == PICTURE && pic_smooth == 0 && fix_b == 0 && pic_repeats == 0 {
+      // A row of the picture's dots, one after the other.
+      let v: u32 = (fix_f + sext(y, 64) * fix_d)[63:32];
+      let r: u32 = near_ends == 1 ? least(most(v, near_t), near_b) : v;
+      if r >= pic_h { return; }
+      let u: u64 = fix_e + sext(y, 64) * fix_c;
+      if near_ends == 1 && (u + sext(from, 64) * fix_a)[63:32] - near_l <= near_r - near_l && (u + sext(to - 1, 64) * fix_a)[63:32] - near_l <= near_r - near_l {
+        let k: u32 = c == 256 ? opacity : (opacity * c + 128 >> 8);
+        if fix_a == 0x100000000 { same_run(at + from, r * pic_w + (u + sext(from, 64) * fix_a)[63:32], to - from, k); }
+        else { picture_run(at, from, to, k, r * pic_w, u); }
+        return;
+      }
+    }
+    for xx: u32 in 0..8192 {
+      let x: u32 = from + xx;
+      if x >= to { return; }
+      let s: u32 = paint_at(x, y);
+      if s != 0 { cover(at + x, s, c); }
+    }
+  }
+  // What `picture_at` gives, for a row of dots whose places in the picture are in a row too.
+  proc smooth_run(at: u32, from: u32, to: u32, y: u32, c: u32) {
+    let v: u64 = fix_f + sext(y, 64) * fix_d - 0x80000000;
+    let r: u32 = v[63:32];
+    let ky: u32 = zext(v[31:24], 32);
+    let row1: u32 = near_row(r) * pic_w;
+    let row2: u32 = near_row(r + 1) * pic_w;
+    var u: u64 = fix_e + sext(from, 64) * fix_a + sext(y, 64) * fix_c - 0x80000000;
+    var last_c: u32 = 0x7FFFFFFF;
+    var side1: u64 = 0;           // the dots to the left and to the right, each between two rows
+    var side2: u64 = 0;
+    for xx: u32 in 0..8192 {
+      let x: u32 = from + xx;
+      if x >= to { return; }
+      let cc: u32 = u[63:32];
+      if cc != last_c {
+        if cc == last_c + 1 { side1 = side2; } else { let c1: u32 = near_column(cc); side1 = between(spread(dot(pic, row1 + c1)), spread(dot(pic, row2 + c1)), ky); }
+        let c2: u32 = near_column(cc + 1);
+        side2 = between(spread(dot(pic, row1 + c2)), spread(dot(pic, row2 + c2)), ky);
+        last_c = cc;
+      }
+      if (side1 | side2) != 0 {
+        var s: u64 = side1 == side2 ? side1 : between(side1, side2, zext(u[31:24], 32));
+        if opacity != 255 { s = part255(s, opacity); }
+        if c != 256 { s = part256(s, c); }
+        if s[55:48] == 255 { put_dot(bitmap, at + x, gather(s)); }
+        else if s != 0 { put_dot(bitmap, at + x, gather(s + part255(spread(dot(bitmap, at + x)), 255 - zext(s[55:48], 32)))); }
+      }
+      u = u + fix_a;
+    }
+  }
+  fn near_column(c: u32) -> u32 { return sgt(near_l, c) == 1 ? near_l : (sgt(c, near_r) == 1 ? near_r : c); }
+  fn near_row(r: u32) -> u32 { return sgt(near_t, r) == 1 ? near_t : (sgt(r, near_b) == 1 ? near_b : r); }
+  fn masked(i: u32) -> u32 { let k: u32 = byte_at(mask, i); return k + (k >> 7); }
+  proc cover(i: u32, s: u32, c: u32) {
+    let v: u32 = c == 256 ? s : gather(part256(spread(s), c));
+    put_dot(bitmap, i, v >= 0xFF000000 ? v : over(v, dot(bitmap, i)));
+  }
+  proc fill_run(i0: u32, i1: u32, s: u32) {
+    var i: u32 = i0;
+    if i[0] == 1 && i < i1 { put_dot(bitmap, i, s); i = i + 1; }
+    let p: u32 = bitmap + (i >> 1);
+    let n: u32 = i1 - i >> 1;
+    for j: u32 in 0..4096 { if j < n { heap[p + j] = cat(s, s); } }
+    if (i1 - i)[0] == 1 { put_dot(bitmap, i1 - 1, s); }
+  }
+  proc picture_dot(i: u32, s: u32, k: u32) {
+    if s == 0 { return; }
+    let t: u32 = k == 255 ? s : gather(part255(spread(s), k));
+    put_dot(bitmap, i, t >= 0xFF000000 ? t : over(t, dot(bitmap, i)));
+  }
+  // n dots of the picture from number j0 on, as large as they are, to those of the bitmap from i0 on: two at a time.
+  proc same_run(i0: u32, j0: u32, n: u32, k: u32) {
+    let odd_: u32 = n != 0 ? zext(i0[0], 32) : 0;
+    if odd_ == 1 { picture_dot(i0, dot(pic, j0), k); }
+    let i: u32 = i0 + odd_;
+    let j: u32 = j0 + odd_;
+    let twos: u32 = n - odd_ >> 1;
+    let p: u32 = bitmap + (i >> 1);
+    let q: u32 = pic + (j >> 1);
+    for z: u32 in 0..4096 {
+      if z >= twos {
+        if (n - odd_)[0] == 1 { picture_dot(i0 + n - 1, dot(pic, j0 + n - 1), k); }
+        return;
+      }
+      let w: u64 = j[0] == 0 ? heap[q + z] : cat(heap[q + z + 1][31:0], heap[q + z][63:32]);
+      if k == 255 && (w & 0xFF000000FF000000) == 0xFF000000FF000000 { heap[p + z] = w; }
+      else if w != 0 { picture_dot(i + 2 * z, w[31:0], k); picture_dot(i + 2 * z + 1, w[63:32], k); }
+    }
+  }
+  proc picture_run(at: u32, from: u32, to: u32, k: u32, row: u32, u0: u64) {
+    var u: u64 = u0 + sext(from, 64) * fix_a;
+    for xx: u32 in 0..8192 {
+      let x: u32 = from + xx;
+      if x >= to { return; }
+      var s: u32 = dot(pic, row + u[63:32]);
+      u = u + fix_a;
+      if s != 0 {
+        if k != 255 { s = gather(part255(spread(s), k)); }
+        put_dot(bitmap, at + x, s >= 0xFF000000 ? s : over(s, dot(bitmap, at + x)));
+      }
+    }
+  }
+  // One colour, on the bitmap's dots from i0 to before i1.
+  proc colour_run(i0: u32, i1: u32, s: u32) {
+    if s < 0x01000000 { return; }
+    var i: u32 = i0;
+    if i[0] == 1 { put_dot(bitmap, i, over(s, dot(bitmap, i))); i = i + 1; }
+    let p: u32 = bitmap + (i >> 1);
+    let n: u32 = i1 > i ? i1 - i >> 1 : 0;
+    if s >= 0xFF000000 {
+      for j: u32 in 0..4096 { if j < n { heap[p + j] = cat(s, s); } }
+    } else {
+      let v: u64 = spread(s);
+      let k: u32 = 255 - (s >> 24);
+      for j: u32 in 0..4096 {
+        if j < n {
+          let w: u64 = heap[p + j];
+          heap[p + j] = cat(gather(v + part255(spread(w[63:32]), k)), gather(v + part255(spread(w[31:0]), k)));
+        }
+      }
+    }
+    i = i + 2 * n;
+    if i < i1 { put_dot(bitmap, i, over(s, dot(bitmap, i))); }
+  }
+  // From d to m, k of 256 of the way.
+  fn partly(d: u32, m: u32, k: u32) -> u32 { return k == 256 ? m : (k == 0 ? d : gather(between(spread(d), spread(m), k))); }
+
+  // ----- ways to mix (Compositing and Blending, W3C) --------------------------------------------------------------------------
+
+  fn both(s: u32, ks: u32, d: u32, kd: u32) -> u32 {
+    let v: u64 = part255(spread(s), ks) + part255(spread(d), kd);
+    // (where a sum is more than 255, it is 255)
+    let more: u64 = v >> 8 & 0x0001000100010001;
+    return gather(v | (more << 8) - more);
+  }
+  fn mixed(s: u32, d: u32) -> u32 {
+    let sa: u32 = s >> 24;
+    let da: u32 = d >> 24;
+    match mix {
+      M_OVER => { return over(s, d); }
+      M_IN => { return both(s, da, d, 0); }
+      M_OUT => { return both(s, 255 - da, d, 0); }
+      M_ATOP => { return both(s, da, d, 255 - sa); }
+      M_UNDER => { return over(d, s); }
+      M_KEEP_IN => { return both(s, 0, d, sa); }
+      M_KEEP_OUT => { return both(s, 0, d, 255 - sa); }
+      M_UNDER_ATOP => { return both(s, 255 - da, d, sa); }
+      M_ADD => { return both(s, 255, d, 255); }
+      M_COPY => { return s; }
+      M_CLEAR => { return 0; }
+      M_XOR => { return both(s, 255 - da, d, 255 - sa); }
+      _ => {
+        let rest: u32 = both(s, 255 - da, d, 255 - sa);
+        let a: u32 = sa * da;
+        if a == 0 { return rest; }
+        if mix >= M_HUE { return plus(rest, whole_blend(s, d, sa, da)); }
+        return plus(rest, cat(((a + 127) / 255)[7:0], blend(s[23:16], d[23:16], sa, da), blend(s[15:8], d[15:8], sa, da), blend(s[7:0], d[7:0], sa, da)));
+      }
+    }
+  }
+  fn plus(p: u32, q: u32) -> u32 {
+    let v: u64 = spread(p) + spread(q);
+    let more: u64 = v >> 8 & 0x0001000100010001;
+    return gather(v | (more << 8) - more);
+  }
+  // The part of one number that is where both are: sa * da * B(d / da, s / sa).
+  fn blend(s8: u8, d8: u8, sa: u32, da: u32) -> u8 {
+    let s: u32 = zext(s8, 32);
+    let d: u32 = zext(d8, 32);
+    let v: u32 = blend_of(mix == M_OVERLAY ? d : s, mix == M_OVERLAY ? s : d, mix == M_OVERLAY ? da : sa, mix == M_OVERLAY ? sa : da);
+    return ((v + 127) / 255)[7:0];
+  }
+  fn blend_of(s: u32, d: u32, sa: u32, da: u32) -> u32 {
+    match mix {
+      M_MULTIPLY => { return s * d; }
+      M_SCREEN => { return s * da + d * sa - s * d; }
+      M_OVERLAY | M_HARD => { return 2 * s <= sa ? 2 * s * d : sa * da - 2 * (da - d) * (sa - s); }
+      M_DARKEN => { return s * da < d * sa ? s * da : d * sa; }
+      M_LIGHTEN => { return s * da > d * sa ? s * da : d * sa; }
+      M_DIFFERENCE => { return s * da > d * sa ? s * da - d * sa : d * sa - s * da; }
+      M_EXCLUSION => { return s * da + d * sa - 2 * s * d; }
+      M_DODGE => {
+        if d == 0 { return 0; }
+        if s >= sa { return sa * da; }
+        let v: u32 = d * sa / (sa - s);
+        return v > da ? sa * da : v * sa;
+      }
+      M_BURN => {
+        if d >= da { return sa * da; }
+        if s == 0 { return 0; }
+        let v: u32 = (da - d) * sa / s;
+        return v > da ? 0 : (da - v) * sa;
+      }
+      _ => {                      // soft-light
+        let cs: u32 = f32_div(f32_from_int(0, zext(s, 64)), f32_from_int(0, zext(sa, 64)));
+        let cb: u32 = f32_div(f32_from_int(0, zext(d, 64)), f32_from_int(0, zext(da, 64)));
+        let two: u32 = f32_add(f32_add(cs, cs), 0xBF800000);    // 2 * cs - 1
+        var r: u32 = 0;
+        if two[31] == 1 { r = f32_add(cb, f32_mul(two, f32_mul(cb, f32_add(0x3F800000, f32_neg(cb))))); }
+        else {
+          let e: u32 = f32_lt(0x3E800000, cb) == 1 ? f32_sqrt(cb) : f32_mul(f32_add(f32_mul(f32_add(f32_mul(0x41800000, cb), 0xC1400000), cb), 0x40800000), cb);
+          r = f32_add(cb, f32_mul(two, f32_add(e, f32_neg(cb))));
+        }
+        return f64_int(f64_whole(f64_from_f32(f32_mul(r, f32_from_int(0, zext(sa * da, 64)))), 3))[31:0];
+      }
+    }
+  }
+  // The ways that need all three colours. Each is sa * da times itself, so that both have the same measure.
+  fn luminosity(r: u32, g: u32, b: u32) -> u32 { return sdiv64(sext(r, 64) * 30 + sext(g, 64) * 59 + sext(b, 64) * 11, 100); }
+  fn widest(r: u32, g: u32, b: u32) -> u32 { return most(r, most(g, b)) - least(r, least(g, b)); }
+  fn saturated(v: u32, low: u32, range: u32, sat: u32) -> u32 { return range == 0 ? 0 : (zext(v - low, 64) * zext(sat, 64) / zext(range, 64))[31:0]; }
+  fn clipped(v: u32, l: u32, low: u32, high_: u32, a: u32) -> u8 {
+    var c: u32 = v;
+    if low[31] == 1 { c = l + sdiv64(sext(c - l, 64) * zext(l, 64), l - low); }
+    if sgt(high_, a) == 1 { c = l + sdiv64(sext(c - l, 64) * zext(a - l, 64), high_ - l); }
+    return c[31] == 1 ? 0 : ((c + 127) / 255)[7:0];
+  }
+  fn whole_blend(s: u32, d: u32, sa: u32, da: u32) -> u32 {
+    let a: u32 = sa * da;
+    let sr: u32 = zext(s[7:0], 32) * da; let sg: u32 = zext(s[15:8], 32) * da; let sb: u32 = zext(s[23:16], 32) * da;
+    let dr: u32 = zext(d[7:0], 32) * sa; let dg: u32 = zext(d[15:8], 32) * sa; let db: u32 = zext(d[23:16], 32) * sa;
+    var r: u32 = sr; var g: u32 = sg; var b: u32 = sb;
+    var l: u32 = luminosity(dr, dg, db);
+    if mix == M_HUE || mix == M_SATURATION {
+      if mix == M_SATURATION { r = dr; g = dg; b = db; }
+      let sat: u32 = mix == M_HUE ? widest(dr, dg, db) : widest(sr, sg, sb);
+      let low: u32 = least(r, least(g, b));
+      let range: u32 = widest(r, g, b);
+      r = saturated(r, low, range, sat); g = saturated(g, low, range, sat); b = saturated(b, low, range, sat);
+    } else if mix == M_LUMINOSITY {
+      r = dr; g = dg; b = db;
+      l = luminosity(sr, sg, sb);
+    }
+    let shift: u32 = l - luminosity(r, g, b);
+    r = r + shift; g = g + shift; b = b + shift;
+    let low: u32 = least(r, least(g, b));
+    let high_: u32 = most(r, most(g, b));
+    let now_l: u32 = luminosity(r, g, b);
+    return cat(((a + 127) / 255)[7:0], clipped(b, now_l, low, high_, a), clipped(g, now_l, low, high_, a), clipped(r, now_l, low, high_, a));
+  }
+
+  // ----- shadows ---------------------------------------------------------------------------------------------------------------
+
+  const SHADES: u32 = 4194304;
+  mem shade: u8[SHADES];          // how much of each dot of the shadow's part of the bitmap is covered
+  mem shade_row: u32[8192];
+  reg sh_l: u32;                  // the part, before it is moved
+  reg sh_t: u32;
+  reg sh_w: u32;
+  reg sh_h: u32;
+  proc shade_run(y: u32, from: u32, to: u32, c: u32) {
+    let at: u32 = (y - sh_t) * sh_w - sh_l;
+    for i: u32 in 0..8192 {
+      let x: u32 = from + i;
+      if x == to { return; }
+      shade[at + x] = (c * (paint_at(x, y) >> 24) + 128 >> 8)[7:0];
+    }
+  }
+  fn has_shadow() -> u1 {
+    return st_n(S_SHADOW) >= 0x01000000 && (st(S_BLUR)[62:0] != 0 || st(S_RIGHT)[62:0] != 0 || st(S_DOWN)[62:0] != 0);
+  }
+  // Three times the mean of 2 * n + 1 neighbours is near to the blur that is asked for (a Gaussian one).
+  proc blur_line(at: u32, step: u32, count: u32, n: u32) {
+    if n == 0 { return; }
+    let m: u32 = 2 * n + 1;
+    let k: u32 = (65536 + n) / m;
+    var sum: u32 = 0;
+    for i: u32 in 0..8192 { if i < count { shade_row[i] = zext(shade[at + i * step], 32); if i <= n { sum = sum + shade_row[i]; } } }
+    for i: u32 in 0..8192 {
+      if i < count {
+        let v: u32 = sum * k + 32768 >> 16;
+        shade[at + i * step] = v > 255 ? 255 : v[7:0];
+        if i + n + 1 < count { sum = sum + shade_row[i + n + 1]; }
+        if i >= n { sum = sum - shade_row[i - n]; }
+      }
+    }
+  }
+  proc paint_shadow() {
+    let sigma: u64 = f64_mul(st(S_BLUR), F_HALF);
+    let shift_x: u32 = whole(f64_whole(st(S_RIGHT), 3))[31:0];
+    let down: u32 = whole(f64_whole(st(S_DOWN), 3))[31:0];
+    let b0: u32 = f64_int(f64_whole(f64_mul(sigma, 0x3FEF3B645A1CAC08), 3))[31:0];  // half the width of each mean
+    let b: u32 = b0 > 200 ? 200 : b0;
+    let margin: u32 = 3 * b + 1;
+    let l0: u32 = clip_l; let t0: u32 = clip_t; let r0: u32 = clip_r; let e0: u32 = clip_b;
+    // Only what is around the lines, and near enough to be seen.
+    sh_l = most(l0 - shift_x, sar(edge_l, 8) - margin) - margin;
+    sh_t = most(t0 - down, sar(edge_t, 8) - margin) - margin;
+    let r: u32 = least(r0 - shift_x, sar(edge_r + 255, 8) + margin) + margin;
+    let e: u32 = least(e0 - down, sar(edge_b_ + 255, 8) + margin) + margin;
+    if sge(sh_l, r) == 1 || sge(sh_t, e) == 1 { return; }
+    sh_w = r - sh_l;
+    sh_h = e - sh_t;
+    if sh_w > 8190 || sh_h > 8190 || sh_w * sh_h > SHADES { return; }
+    for i: u32 in 0..SHADES { if i < sh_w * sh_h { shade[i] = 0; } }
+    clip_l = sh_l; clip_t = sh_t; clip_r = r; clip_b = e;
+    into_shade = 1;
+    paint_edges();
+    into_shade = 0;
+    clip_l = l0; clip_t = t0; clip_r = r0; clip_b = e0;
+    if b != 0 {
+      for pass: u32 in 0..3 {
+        for i: u32 in 0..8192 { if i < sh_h { blur_line(i * sh_w, 1, sh_w, b); } }
+        for i: u32 in 0..8192 { if i < sh_w { blur_line(i, sh_w, sh_h, b); } }
+      }
+      spent = spent + sh_w * sh_h;
+    }
+    let c: u64 = spread(multiplied(st_n(S_SHADOW)));
+    let all: u1 = mix == M_IN || mix == M_OUT || mix == M_KEEP_IN || mix == M_UNDER_ATOP || mix == M_COPY;
+    for y: u32 in 0..8192 { if y >= clip_t && y < clip_b { shadow_row(y, shift_x, down, c, all); } }
+  }
+  proc shadow_row(y: u32, shift_x: u32, down: u32, c: u64, all: u1) {
+    let row: u32 = y - down - sh_t;
+    let at: u32 = y * wide;
+    for xx: u32 in 0..8192 {
+      let x: u32 = clip_l + xx;
+      if x >= clip_r { return; }
+      let col: u32 = x - shift_x - sh_l;
+      let k: u32 = row < sh_h && col < sh_w ? zext(shade[row * sh_w + col], 32) : 0;
+      if k != 0 || all == 1 {
+        let d: u32 = dot(bitmap, at + x);
+        put_dot(bitmap, at + x, partly(d, mixed(gather(part255(c, k)), d), mask == 0 ? 256 : masked(at + x)));
+      }
+    }
+  }
+  proc paint_all() {
+    if has_shadow() == 1 { paint_shadow(); if mix == M_COPY { return; } }
+    paint_edges();
+  }
+
+  // ----- lines ------------------------------------------------------------------------------------------------------------------
+
+  // A line is painted as rectangles, and what is needed where two meet and at the ends, all of which turn the same way. This is worked
+  // out as if the state's matrix were not there, which each point then goes through.
+  const POINTS: u32 = 131072;
+  mem pt_x: u64[POINTS];          // first those of an outline, then those of a dash
+  mem pt_y: u64[POINTS];
+  reg half: u64;                  // half the line's width
+  reg cap: u32;
+  reg join: u32;
+  reg miter: u64;
+  reg round_n: u32;               // corners of what stands for a circle
+  reg round_c: u64;
+  reg round_s: u64;
+  proc shape4(ax: u64, ay: u64, bx: u64, by: u64, cx: u64, cy: u64, dx: u64, dy: u64) {
+    let x0: u32 = fix(map_x(ax, ay)); let y0: u32 = fix(map_y(ax, ay));
+    let x1: u32 = fix(map_x(bx, by)); let y1: u32 = fix(map_y(bx, by));
+    let x2: u32 = fix(map_x(cx, cy)); let y2: u32 = fix(map_y(cx, cy));
+    let x3: u32 = fix(map_x(dx, dy)); let y3: u32 = fix(map_y(dx, dy));
+    edge(x0, y0, x1, y1);
+    edge(x1, y1, x2, y2);
+    edge(x2, y2, x3, y3);
+    edge(x3, y3, x0, y0);
+  }
+  proc circle(x: u64, y: u64) {
+    var c: u64 = half;
+    var s: u64 = 0;
+    let fx: u32 = fix(map_x(f64_add(x, half), y));
+    let fy: u32 = fix(map_y(f64_add(x, half), y));
+    var px: u32 = fx;
+    var py: u32 = fy;
+    for i: u32 in 1..257 {
+      if i <= round_n {
+        // (the way that the rectangles turn)
+        let c1: u64 = f64_add(f64_mul(c, round_c), f64_mul(s, round_s));
+        s = f64_sub(f64_mul(s, round_c), f64_mul(c, round_s));
+        c = c1;
+        let qx: u32 = i == round_n ? fx : fix(map_x(f64_add(x, c), f64_add(y, s)));
+        let qy: u32 = i == round_n ? fy : fix(map_y(f64_add(x, c), f64_add(y, s)));
+        edge(px, py, qx, qy);
+        px = qx;
+        py = qy;
+      }
+    }
+  }
+  // Which way a line goes from one of the points to the next, half its width long.
+  fn way(i: u32, j: u32) -> u128 {
+    let dx: u64 = f64_sub(pt_x[j], pt_x[i]);
+    let dy: u64 = f64_sub(pt_y[j], pt_y[i]);
+    let k: u64 = f64_div(half, f64_sqrt(f64_add(f64_mul(dx, dx), f64_mul(dy, dy))));
+    return cat(f64_mul(dx, k), f64_mul(dy, k));
+  }
+  proc draw_join(x: u64, y: u64, p: u128, q: u128) {
+    let ax: u64 = p[127:64]; let ay: u64 = p[63:0];
+    let bx: u64 = q[127:64]; let by: u64 = q[63:0];
+    let turn: u64 = f64_sub(f64_mul(ax, by), f64_mul(ay, bx));
+    let along: u64 = f64_add(f64_mul(ax, bx), f64_mul(ay, by));
+    let hh: u64 = f64_mul(half, half);
+    if f64_lt(f64_abs(turn), f64_mul(hh, 0x3E45798EE2308C3A)) == 1 && along[63] == 0 { return; }
+    if join == 1 { circle(x, y); return; }
+    // The corners of the two rectangles on the outer side.
+    let outer: u1 = turn[63];
+    let px: u64 = f64_add(x, outer == 1 ? f64_neg(ay) : ay);
+    let py: u64 = f64_add(y, outer == 1 ? ax : f64_neg(ax));
+    let qx: u64 = f64_add(x, outer == 1 ? f64_neg(by) : by);
+    let qy: u64 = f64_add(y, outer == 1 ? bx : f64_neg(bx));
+    var mx: u64 = qx;
+    var my: u64 = qy;
+    // The miter's length is 1 / cos(half the turn) of half the width: cos^2 = (1 + along / hh) / 2.
+    let cc: u64 = f64_mul(F_HALF, f64_add(F_ONE, f64_div(along, hh)));
+    if join != 2 && f64_lt(0x3E112E0BE826D695, cc) == 1 && f64_lt(F_ONE, f64_mul(f64_mul(miter, miter), cc)) == 1 || join == 1 {
+      let sx: u64 = f64_sub(f64_add(px, qx), f64_mul(F_TWO, x));
+      let sy: u64 = f64_sub(f64_add(py, qy), f64_mul(F_TWO, y));
+      let k: u64 = f64_div(F_HALF, cc);
+      mx = f64_add(x, f64_mul(sx, k));
+      my = f64_add(y, f64_mul(sy, k));
+    }
+    if outer == 1 { shape4(x, y, px, py, mx, my, qx, qy); } else { shape4(x, y, qx, qy, mx, my, px, py); }
+  }
+  // Where two rectangles meet that turn less than 8 degrees, as those of a curve do, they share their corners: how far those are from
+  // the point where they meet. Otherwise 0.
+  fn bend(p: u128, q: u128) -> u128 {
+    let along: u64 = f64_add(f64_mul(p[127:64], q[127:64]), f64_mul(p[63:0], q[63:0]));
+    let hh: u64 = f64_mul(half, half);
+    if f64_lt(along, f64_mul(hh, 0x3FEFB0A6B2C1B1E1)) == 1 { return 0; }
+    let k: u64 = f64_div(hh, f64_add(hh, along));
+    return cat(f64_mul(f64_add(p[127:64], q[127:64]), k), f64_mul(f64_add(p[63:0], q[63:0]), k));
+  }
+  fn mirrored(w: u128, h: u128) -> u128 {
+    let k: u64 = f64_div(f64_mul(F_TWO, f64_add(f64_mul(w[127:64], h[127:64]), f64_mul(w[63:0], h[63:0]))), f64_mul(half, half));
+    return cat(f64_sub(f64_mul(w[127:64], k), h[127:64]), f64_sub(f64_mul(w[63:0], k), h[63:0]));
+  }
+  fn far_apart(i: u32, j: u32) -> u64 { let dx: u64 = f64_sub(pt_x[j], pt_x[i]); let dy: u64 = f64_sub(pt_y[j], pt_y[i]); return f64_add(f64_mul(dx, dx), f64_mul(dy, dy)); }
+  // Whether the line from i to j is not much longer than the one from there to k.
+  fn of_curve(i: u32, j: u32, k: u32) -> u1 { return f64_lt(far_apart(i, j), f64_mul(F_TWO, far_apart(j, k))); }
+  proc draw_way(from: u32, n: u32, closed: u1) {
+    if n < 2 { return; }
+    var w: u128 = way(from, from + 1);
+    let end: u32 = closed == 1 ? n : n - 1;
+    var before: u128 = closed == 1 ? way(from + n - 1, from) : 0;
+    for i: u32 in 0..POINTS {
+      if i < end {
+        let a: u32 = from + i;
+        let b: u32 = i + 1 == n ? from : a + 1;
+        let next: u128 = closed == 0 && i + 1 == end ? 0 : way(b, i + 2 >= n ? from + i + 2 - n : b + 1);
+        let bent_a: u128 = closed == 1 || i != 0 ? bend(before, w) : 0;
+        let bent_b: u128 = next == 0 ? 0 : bend(w, next);
+        // Where a curve ends, the line's end stands as the curve does there, not as its last part.
+        let ha: u128 = bent_a != 0 ? bent_a : (closed == 0 && i == 0 && bent_b != 0 && of_curve(a, b, i + 2 >= n ? b : b + 1) == 1 ? mirrored(w, bent_b) : w);
+        let hb: u128 = bent_b != 0 ? bent_b : (closed == 0 && i + 1 == end && bent_a != 0 && of_curve(b, a, a - 1) == 1 ? mirrored(w, bent_a) : w);
+        let hx: u64 = w[127:64];
+        let hy: u64 = w[63:0];
+        var ax: u64 = pt_x[a]; var ay: u64 = pt_y[a];
+        var bx: u64 = pt_x[b]; var by: u64 = pt_y[b];
+        if closed == 1 || i != 0 { if bent_a == 0 { draw_join(ax, ay, before, w); } }
+        else if cap == 1 { circle(ax, ay); }
+        else if cap == 2 { ax = f64_sub(ax, hx); ay = f64_sub(ay, hy); }
+        if closed == 0 && i + 1 == end {
+          if cap == 1 { circle(bx, by); }
+          else if cap == 2 { bx = f64_add(bx, hx); by = f64_add(by, hy); }
+        }
+        shape4(f64_sub(ax, ha[63:0]), f64_add(ay, ha[127:64]), f64_sub(bx, hb[63:0]), f64_add(by, hb[127:64]),
+          f64_add(bx, hb[63:0]), f64_sub(by, hb[127:64]), f64_add(ax, ha[63:0]), f64_sub(ay, ha[127:64]));
+        before = w;
+        w = next;
+      }
+    }
+  }
+  reg dash: u32;                  // where the dashes' lengths begin, or 0
+  reg dash_n: u32;
+  reg dash_i: u32;
+  reg dash_left: u64;
+  reg dash_m: u32;                // how many points the dash has so far
+  // An outline's points stand from 0 to before n.
+  proc draw_line(n0: u32, closed0: u1) {
+    var n: u32 = n0;
+    if closed0 == 1 && n > 1 && f64_eq(pt_x[n - 1], pt_x[0]) == 1 && f64_eq(pt_y[n - 1], pt_y[0]) == 1 { n = n - 1; }
+    if n < 2 { return; }
+    let closed: u1 = closed0;
+    if dash == 0 { draw_way(0, n, closed); return; }
+    dash_i = 0;
+    var off: u64 = st(S_DASHES + 2);
+    var sum: u64 = 0;
+    for i: u32 in 0..256 { if i < dash_n { sum = f64_add(sum, heap[dash + i]); } }
+    if f64_lt(0, sum) == 0 { draw_way(0, n, closed); return; }
+    off = f64_fmod(off, sum);
+    if off[63] == 1 { off = f64_add(off, sum); }
+    for i: u32 in 0..256 {
+      if i == dash_i && dash_i < dash_n - 1 && f64_lt(off, heap[dash + i]) == 0 { off = f64_sub(off, heap[dash + i]); dash_i = i + 1; }
+    }
+    dash_left = f64_sub(heap[dash + dash_i], off);
+    let base: u32 = n;
+    pt_x[base] = pt_x[0];
+    pt_y[base] = pt_y[0];
+    dash_m = 1;
+    for i: u32 in 0..POINTS { if i < (closed == 1 ? n : n - 1) { dash_line(i, i + 1 == n ? 0 : i + 1, base); } }
+    if dash_i[0] == 0 { draw_way(base, dash_m, 0); }
+  }
+  // Goes on with the dashes from one point to another.
+  proc dash_line(i: u32, j: u32, base: u32) {
+    let dx: u64 = f64_sub(pt_x[j], pt_x[i]);
+    let dy: u64 = f64_sub(pt_y[j], pt_y[i]);
+    let long: u64 = f64_sqrt(f64_add(f64_mul(dx, dx), f64_mul(dy, dy)));
+    var at: u64 = 0;
+    for k: u32 in 0..65536 {
+      let rest: u64 = f64_sub(long, at);
+      if f64_lt(dash_left, rest) == 0 {
+        dash_left = f64_sub(dash_left, rest);
+        if base + dash_m < POINTS && f64_lt(0, rest) == 1 { pt_x[base + dash_m] = pt_x[j]; pt_y[base + dash_m] = pt_y[j]; dash_m = dash_m + 1; }
+        return;
+      }
+      at = f64_add(at, dash_left);
+      let t: u64 = f64_div(at, long);
+      // (a dash that ends where the line turns has that point already)
+      let e: u32 = f64_lt(0, dash_left) == 1 || dash_m == 0 ? base + dash_m : base + dash_m - 1;
+      pt_x[e] = f64_add(pt_x[i], f64_mul(dx, t));
+      pt_y[e] = f64_add(pt_y[i], f64_mul(dy, t));
+      if dash_i[0] == 0 { draw_way(base, e + 1 - base, 0); }
+      pt_x[base] = pt_x[e];
+      pt_y[base] = pt_y[e];
+      dash_m = 1;
+      dash_i = dash_i + 1 == dash_n ? 0 : dash_i + 1;
+      dash_left = heap[dash + dash_i];
+    }
+  }
+  proc edges_of_line() {
+    half = f64_mul(st(S_WIDTH), F_HALF);
+    cap = st_n(S_CAP);
+    join = st_n(S_JOIN);
+    miter = st(S_MITER);
+    dash_n = st_n(S_DASHES + 1);
+    dash = dash_n == 0 ? 0 : st_n(S_DASHES) + ROW_HEAD;
+    let size: u64 = f64_mul(half, f64_max(f64_max(f64_abs(st(0)), f64_abs(st(1))), f64_max(f64_abs(st(2)), f64_abs(st(3)))));
+    let much: u64 = f64_mul(F_FULL_TURN, f64_sqrt(f64_mul(size, 0x4008000000000000)));
+    round_n = f64_lt(much, 0x406F400000000000) == 1 ? f64_int(much)[31:0] + 4 : 254;
+    let step: u64 = f64_div(F_FULL_TURN, real_of(round_n));
+    round_c = f64_cos(step);
+    round_s = f64_sin(step);
+    go_back(st(0), st(1), st(2), st(3), st(4), st(5));
+    if can_go_back == 0 { return; }
+    let count: u32 = path_n();
+    var n: u32 = 0;
+    for i: u32 in 0..EDGES {
+      if i >= count { draw_line(n, 0); return; }
+      let p: u32 = path_at(i);
+      let kind: u64 = heap[p];
+      if kind == P_MOVE { draw_line(n, 0); n = 0; }
+      if kind == P_CLOSE { draw_line(n, 1); n = 0; }
+      else {
+        let dx: u64 = heap[p + 1];
+        let dy: u64 = heap[p + 2];
+        let x: u64 = f64_add(f64_add(f64_mul(back_a, dx), f64_mul(back_c, dy)), back_e);
+        let y: u64 = f64_add(f64_add(f64_mul(back_b, dx), f64_mul(back_d, dy)), back_f);
+        // Points in the same place are one.
+        if n == 0 || (n < POINTS - 1 && (f64_eq(x, pt_x[n - 1]) == 0 || f64_eq(y, pt_y[n - 1]) == 0)) {
+          pt_x[n] = x;
+          pt_y[n] = y;
+          n = n + 1;
+        }
+      }
+    }
+  }
+
+  // ----- what the library asks for ------------------------------------------------------------------------------------------------
+
+  proc fill_now(rule: u1) {
+    even_odd = rule;
+    use_paint(st(S_FILL));
+    paint_all();
+  }
+  proc stroke_now() {
+    even_odd = 0;
+    no_edges();
+    edges_of_line();
+    use_paint(st(S_STROKE));
+    paint_all();
+  }
+  // Four corners that go through the matrix.
+  proc edges_of_rect(x: u64, y: u64, w: u64, h: u64) {
+    no_edges();
+    let r: u64 = f64_add(x, w);
+    let b: u64 = f64_add(y, h);
+    shape4(x, y, r, y, r, b, x, b);
+  }
+  // A picture's part (sx, sy, sw, sh) comes to stand at (dx, dy, dw, dh). The numbers are those given.
+  proc draw_picture(row: u32, w: u32, h: u32) {
+    let sx: u64 = st(S_GIVEN); let sy: u64 = st(S_GIVEN + 1); let sw: u64 = st(S_GIVEN + 2); let sh: u64 = st(S_GIVEN + 3);
+    let dx: u64 = st(S_GIVEN + 4); let dy: u64 = st(S_GIVEN + 5); let dw: u64 = st(S_GIVEN + 6); let dh: u64 = st(S_GIVEN + 7);
+    if sw[62:0] == 0 || sh[62:0] == 0 { return; }
+    let kx: u64 = f64_div(dw, sw);
+    let ky: u64 = f64_div(dh, sh);
+    let e: u64 = f64_sub(dx, f64_mul(sx, kx));
+    let f: u64 = f64_sub(dy, f64_mul(sy, ky));
+    go_back(f64_mul(st(0), kx), f64_mul(st(1), kx), f64_mul(st(2), ky), f64_mul(st(3), ky), map_x(e, f), map_y(e, f));
+    if can_go_back == 0 { return; }
+    fix_back();
+    paint = PICTURE;
+    pic = row + ROW_HEAD;
+    pic_w = w;
+    pic_h = h;
+    pic_repeats = 0;
+    choose_smooth();
+    near_ends = 1;
+    near_l = most(0, floor_of(sx));
+    near_t = most(0, floor_of(sy));
+    near_r = least(w, ceil_of(f64_add(sx, sw))) - 1;
+    near_b = least(h, ceil_of(f64_add(sy, sh))) - 1;
+    if sgt(near_l, near_r) == 1 || sgt(near_t, near_b) == 1 { return; }
+    even_odd = 0;
+    edges_of_rect(dx, dy, dw, dh);
+    paint_all();
+  }
+  // Keeps only what is within the lines. When they are a rectangle whose sides are between dots, the state's four numbers do.
+  reg boxed: u1;                  // they were
+  fn on_dots(v: u32) -> u1 { return v[7:0] == 0; }
+  proc clip_box() {
+    boxed = 1;
+    if edge_n == 0 { set_clip(0, 0, 0, 0); return; }
+    boxed = 0;
+    if edge_n != 2 { return; }
+    let a: u64 = edge_a[0]; let b: u64 = edge_b[0];
+    let c: u64 = edge_a[1]; let d: u64 = edge_b[1];
+    if a[63:32] != b[63:32] || c[63:32] != d[63:32] || a[31:0] != d[31:0] || b[31:0] != c[31:0] { return; }
+    if on_dots(a[63:32]) == 0 || on_dots(c[63:32]) == 0 || on_dots(a[31:0]) == 0 || on_dots(b[31:0]) == 0 { return; }
+    set_clip(most(clip_l, sar(edge_l, 8)), most(clip_t, sar(edge_t, 8)), least(clip_r, sar(edge_r, 8)), least(clip_b, sar(edge_b_, 8)));
+    boxed = 1;
+  }
+  proc set_clip(l: u32, t: u32, r: u32, b: u32) {
+    let none: u1 = sge(l, r) == 1 || sge(t, b) == 1;
+    heap[state + S_CLIP] = none == 1 ? 0 : real_of(l);
+    heap[state + S_CLIP + 1] = none == 1 ? 0 : real_of(t);
+    heap[state + S_CLIP + 2] = none == 1 ? 0 : real_of(r);
+    heap[state + S_CLIP + 3] = none == 1 ? 0 : real_of(b);
+  }
+  // Otherwise a new row of bytes has what is within both. It is empty at first.
+  proc clip_mask(row: u32) {
+    sh_l = 0;
+    sh_t = 0;
+    sh_w = wide;
+    sh_h = high;
+    if wide * high > SHADES { return; }
+    for i: u32 in 0..SHADES { if i < wide * high { shade[i] = 0; } }
+    paint = COLOUR;
+    colour = 0xFF000000;
+    into_shade = 1;
+    paint_edges();
+    into_shade = 0;
+    for i: u32 in 0..SHADES {
+      if i >= wide * high { heap[state + S_MASK] = real_of(row); return; }
+      let v: u32 = zext(shade[i], 32);
+      let w: u32 = mask == 0 ? v : (v * byte_at(mask, i) + 127) / 255;
+      if w != 0 { put_byte(row + ROW_HEAD, i, w[7:0]); }
+    }
+  }
+  // Whether a point of the bitmap is within the lines, or on one of them.
+  fn within(x: u32, y: u32, rule: u1) -> u1 {
+    var turns: u32 = 0;
+    for i: u32 in 0..EDGES {
+      if i >= edge_n { return rule == 1 ? turns[0] : turns != 0; }
+      let y0: u32 = edge_a[i][31:0];
+      let y1: u32 = edge_b[i][31:0];
+      if sle(y0, y) != sle(y1, y) {
+        let x0: u32 = edge_a[i][63:32];
+        let x1: u32 = edge_b[i][63:32];
+        let at: u64 = sext(x1 - x0, 64) * sext(y - y0, 64);
+        let to: u64 = sext(x - x0, 64) * sext(y1 - y0, 64);
+        // The line crosses the row of the point left of it.
+        if (slt(y0, y1) == 1 ? slt(at, to) : slt(to, at)) == 1 { turns = turns + (slt(y0, y1) == 1 ? 1 : 0xFFFFFFFF); }
+      }
+    }
+    return 0;
+  }
+  // Dots of a bitmap as an ImageData has them, whose colours are not multiplied by their opacity, and the other way.
+  proc read_dots(row: u32, x: u32, y: u32, w: u32, h: u32) {
+    for j: u32 in 0..8192 { if j < h { read_row(row + ROW_HEAD, j, x, y + j, w); } }
+    spent = spent + w * h;
+  }
+  proc read_row(to: u32, j: u32, x: u32, y: u32, w: u32) {
+    if y >= high { return; }
+    for i: u32 in 0..8192 { if i < w && x + i < wide { put_dot(to, j * w + i, divided(dot(bitmap, y * wide + x + i))); } }
+  }
+  // w dots are in a row of what is given, and those from (l, t) to before (r, b) go where they stand from (x, y) on.
+  proc write_dots(row: u32, w: u32, x: u32, y: u32, l: u32, t: u32, r: u32, b: u32) {
+    for j: u32 in 0..8192 { if t + j < b && y + t + j < high { write_row(row + ROW_HEAD, (t + j) * w, x, y + t + j, l, r); } }
+    spent = spent + (r - l) * (b - t);
+  }
+  proc write_row(from: u32, at: u32, x: u32, y: u32, l: u32, r: u32) {
+    for i: u32 in 0..8192 { if l + i < r && x + l + i < wide { put_dot(bitmap, y * wide + x + l + i, multiplied(dot(from, at + l + i))); } }
+  }
+}

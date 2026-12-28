@@ -37,7 +37,8 @@
 //             followed by the whole of that upstream file, or, with "steps" beside it, by what those make of it; {"option_rom":
 //             N}, the file completed as a PC option ROM of N bytes (optionRom), a change to the work that the part's
 //             notice states; {"tar": a path}, the file of that path in a tar archive; {"lzh": a name}, the file of that
-//             name in an LHA archive; {"code": {"module", "export"}}, what a function of UGM's own code returns for the
+//             name in an LHA archive; {"part": {"folder", "files"}}, a zip archive of only those files of a folder of a zip
+//             archive, by their names from that folder, a name that ends in "/" standing for all files below it; {"code": {"module", "export"}}, what a function of UGM's own code returns for the
 //             file's bytes, named as a made medium's is, a change that the part's notice states; none for the upstream
 //             file itself), `bytes` and `sha256` (the file, exactly)
 //   made      the media that UGM's own code makes, by an id: `name`, `about` (what it is, in plain words), `module` (a
@@ -145,7 +146,7 @@ export type SetupFile = { name: string; about: string; from: string; bytes: numb
 export type MadeFile = { name: string; about: string; module: string; export: string; bytes: Uint8Array | (() => Promise<Uint8Array>) }; // a function: what loads them, on the page (app.ts, setupsOf)
 export type Upstream = { url: string; bytes: number; sha256: string };
 export type Step = { zip: string } | { gzip: true } | { iso: string } | { fat: string } | { range: [number, number] } | { c_array: string } | { append: string; steps?: Step[] } | { option_rom: number }
-  | { tar: string } | { lzh: string } | { code: { module: string; export: string } };
+  | { tar: string } | { lzh: string } | { part: { folder: string; files: string[] } } | { code: { module: string; export: string } };
 export type Pinned = { path: string; from: string; steps: Step[]; bytes: number; sha256: string };
 export type Part = { name: string; licence: string; notice: string; licenceFiles: Pinned[]; source: Pinned[]; holds: string[] | null; bootSector: boolean };
 // dir: the medium's directory on the site, from the page's own (its files are at `${dir}/${path}`); module: the module
@@ -197,6 +198,7 @@ export const LICENCES: Record<string, { name: string; phrases: string[]; source:
   'Amstrad-ROMs': { name: 'Amstrad\'s permission for the ROMs of its computers', phrases: ['Amstrad are happy for emulator writers to include images of our copyrighted', 'as long as the (c)opyright messages are not altered'], source: false },
   'Public-Domain': { name: 'its authors’ statement that it is in the public domain', phrases: ['Public Domain'], source: false },
   'Sharp-X-Series': { name: 'the terms of the Sharp Products Users Forum: free of charge, for Sharp X computers and their emulators only', phrases: ['リーズ上及びそのエミュレータ上でのみ使用できます', '営利を目的 とするいかなる行為も禁止します', '本文書の添付を必ず行って下さい'], source: false, encoding: 'shift_jis' },
+  'Unicode-3.0': { name: 'the Unicode License, version 3', phrases: ['UNICODE LICENSE V3', 'this copyright and permission notice appear with all copies of the Data Files or Software'], source: false },
   'W3C-20150513': { name: 'the W3C Software and Document Notice and License of 13 May 2015', phrases: ['Permission to copy, modify, and distribute this work, with or without modification,', 'The full text of this NOTICE in a location viewable to users'], source: false },
   'WTFPL': { name: 'the Do What The Fuck You Want To Public License, version 2', phrases: ['DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE', 'Version 2, December 2004', 'Everyone is permitted to copy and distribute verbatim or modified'], source: false },
   'Zlib': { name: 'the zlib License', phrases: ['Permission is granted to anyone to use this software for any purpose', 'Altered source versions must be plainly marked as such'], source: false },
@@ -328,7 +330,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*(\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/.test(path)) fail(`${what}: path is not names of letters, digits, _, - and . with / between them`);
       if (!(text(y.from, `${what}: from`) in upstream)) fail(`${what}: no upstream "${y.from}"`);
       const stepsOf = (list: unknown, what: string): Step[] => (Array.isArray(list ?? []) ? (list ?? []) as unknown[] : fail(`${what}: steps is not a list`)).map((st, i): Step => {
-        const KINDS = ['zip', 'gzip', 'iso', 'fat', 'range', 'c_array', 'append', 'option_rom', 'tar', 'lzh', 'code'];
+        const KINDS = ['zip', 'gzip', 'iso', 'fat', 'range', 'c_array', 'append', 'option_rom', 'tar', 'lzh', 'part', 'code'];
         const z = obj(st, `${what}: step ${i}`, [...KINDS, 'steps']);
         if (KINDS.filter((k) => z[k] !== undefined).length !== 1) fail(`${what}: step ${i} has not exactly one of ${KINDS.slice(0, -1).join(', ')} and ${KINDS.at(-1)}`);
         if (z.steps !== undefined && z.append === undefined) fail(`${what}: step ${i}: only append has steps`);
@@ -355,6 +357,11 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
         }
         if (z.tar !== undefined) return { tar: text(z.tar, `${what}: step ${i}: tar`) };
         if (z.lzh !== undefined) return { lzh: text(z.lzh, `${what}: step ${i}: lzh`) };
+        if (z.part !== undefined) {
+          const c = obj(z.part, `${what}: step ${i}: part`, ['folder', 'files']);
+          if (!Array.isArray(c.files) || c.files.length === 0) fail(`${what}: step ${i}: part: files is not a list of names`);
+          return { part: { folder: text(c.folder, `${what}: step ${i}: part: folder`), files: (c.files as unknown[]).map((f) => text(f, `${what}: step ${i}: part: a file`)) } };
+        }
         if (z.code !== undefined) {
           const c = obj(z.code, `${what}: step ${i}: code`, ['module', 'export']);
           return { code: { module: ownModule(c.module, `${what}: step ${i}: code: module`), export: text(c.export, `${what}: step ${i}: code: export`) } };

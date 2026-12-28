@@ -504,6 +504,7 @@ test('every machine\'s diagram is a pure function of its Design, builds, and nam
       const label = c.title.split(' ')[0];
       assert.ok(text.includes(label), `${m.name}: the diagram names ${c.title}`);
     }
+    for (const v of once.views) assert.ok(v.graph.edges.length <= 400, `${m.name}: a drawing has ${v.graph.edges.length} connections, more than an eye can follow`);
     const undrawn = once.top.memories.filter((mem) => !text.includes(`data-path="${mem.path}"`));
     if (undrawn.length > 0) assert.ok(once.top.memories.length > 64 && text.includes(`${undrawn.length} smaller memories`), `${m.name}: the diagram draws or counts ${undrawn[0].path}`);
     // Every instance of the Design is somewhere in the parts tree.

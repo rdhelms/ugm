@@ -1,0 +1,1561 @@
+// What the instructions do.
+
+extend javascript {
+  reg pc: u32;
+  reg fp: u32;                    // the values of the function that runs begin here
+  reg func: u32;                    // its number
+  reg extra: u2;
+  const ONCE: u2 = 1;             // the next instruction is `once`
+  const FAULTED: u2 = 2;          // error once_a, about once_b: the library makes it
+  const THROWN: u2 = 3;           // once_a was thrown
+  reg once: u64;
+  reg once_a: u64;
+  reg once_b: u64;
+  reg once_c: u64;
+  reg above: u32;                 // how many values stand after those of the function, for a call that is made ready
+  fn beyond() -> u32 { return fp + zext(fn_regs[func], 32) + above; }
+
+  // The functions of the library that carry out what an instruction does with what is not simple. The library gives them to
+  // %helpers in this order.
+  const HELPERS: u32 = 64;
+  mem helpers: u32[HELPERS];
+  const H_FAULT: u32 = 0;         // (F_*, about): the error
+  const H_UNCAUGHT: u32 = 1;      // (what was thrown)
+  const H_WOKEN: u32 = 2;         // ()
+  const H_BINARY: u32 = 3;        // (O_*, a, b)
+  const H_COMPARE: u32 = 4;       // (O_*, a, b)
+  const H_UNARY: u32 = 5;         // (U_*, or 7: as a number or BigInt, 8: + 1, 9: - 1; a)
+  const H_TEXT: u32 = 6;          // (a): a string
+  const H_KEY: u32 = 7;           // (a): a string or symbol
+  const H_GET: u32 = 8;           // (object, key, `this`)
+  const H_PUT: u32 = 9;           // (object, key, value, `this`, strict)
+  const H_CALL: u32 = 10;         // (function, `this`, array)
+  const H_NEW: u32 = 11;          // (function, array, new.target)
+  const H_DELETE: u32 = 12;       // (object, key, strict)
+  const H_IN: u32 = 13;           // (key, object)
+  const H_INSTANCEOF: u32 = 14;   // (a, b)
+  const H_FIELDS: u32 = 15;       // (object, class)
+  const H_HERITAGE: u32 = 16;     // (what a class extends): its prototype
+  const H_BIG: u32 = 17;          // (digits)
+  const H_ASYNC: u32 = 18;        // (what I_BEGIN made): the promise
+  const H_REGEXP: u32 = 19;       // (text, marks)
+  const H_PIECES: u32 = 20;       // (array, global)
+  const H_IN_WITH: u32 = 21;      // (object, name): the object or undefined
+  const H_DELETE_NAME: u32 = 22;  // (name, the object of a `with` that has it or undefined, whether it is a variable of a function)
+  const H_DELETE_SUPER: u32 = 23;
+  const H_PUSH_ALL: u32 = 24;     // (array, iterable)
+  const H_COPY_ALL: u32 = 25;     // (object, from)
+  const H_OBJECT: u32 = 26;       // (a): an object
+  const H_REST: u32 = 27;         // (from, array of keys): an object
+  const H_NAMES: u32 = 28;        // (object): what for-in goes through
+  const H_STILL: u32 = 29;        // (object, name): whether it still has it
+  const H_EACH: u32 = 30;         // (iterable): [iterator, next]
+  const H_EACH_LATER: u32 = 31;   // the same for `for await`
+  const H_NEXT: u32 = 32;         // (iterator, next): the value, or %finished()
+  const H_NEXT_LATER: u32 = 33;   // (iterator, next): a promise
+  const H_CLOSE: u32 = 34;        // (iterator, whether errors are ignored)
+  const H_IMPORT: u32 = 38;     // (what, how, the own object of the module that asks): a promise
+  const H_CLOSE_LATER: u32 = 35;
+  const H_IS_DONE: u32 = 36;      // (result of next)
+  const H_PASS_ON: u32 = 37;      // (iterator, how, value), for yield*
+
+  // Errors that the machine finds: numbers for the library.
+  const F_MEMORY: u32 = 0;
+  const F_LONG: u32 = 1;
+  const F_SYNTAX: u32 = 2;
+  const F_STACK: u32 = 3;
+  const F_GET: u32 = 4;           // a property of undefined or null
+  const F_PUT: u32 = 5;
+  const F_NOT_READY: u32 = 6;     // a variable whose declaration has not run
+  const F_NO_NAME: u32 = 7;
+  const F_CONSTANT: u32 = 8;
+  const F_CALL: u32 = 9;          // no function
+  const F_NEW: u32 = 10;
+  const F_CLASS: u32 = 11;        // a class without `new`
+  const F_READ_ONLY: u32 = 12;
+  const F_NO_SETTER: u32 = 13;
+  const F_FIXED: u32 = 14;        // no new properties
+  const F_DELETE: u32 = 15;
+  const F_SYMBOL: u32 = 16;       // a symbol as a number
+  const F_PRIVATE: u32 = 17;      // no such private name
+  const F_PRIVATE_TWICE: u32 = 18;
+  const F_SUPER_TWICE: u32 = 19;
+  const F_NO_THIS: u32 = 20;      // super() was not called
+  const F_RETURN: u32 = 21;       // what a derived constructor returns
+  const F_TWICE: u32 = 22;        // a declared variable
+  const F_LENGTH: u32 = 23;       // of an array
+  const F_RUNS: u32 = 24;         // a generator that runs already
+  const F_NUMBER: u32 = 25;       // a number that the machine cannot take here
+  const F_BUFFER: u32 = 26;
+  const F_NONE: u32 = 27;         // undefined or null is taken apart
+  proc fault(kind: u32, about: u64) {
+    if extra == FAULTED || extra == THROWN { return; }
+    once_a = int_of(kind);
+    once_b = about;
+    extra = FAULTED;
+  }
+  proc no_room() { fault(F_MEMORY, UNDEFINED); }
+  proc throw(v: u64) { once_a = v; extra = THROWN; }
+
+  // A value that a variable of an importing module holds: the exporting module's row and the place in it, or the value itself.
+  fn linked_value(v: u64) -> u64 { return v[63:48] == REF && v[47:32] != 0 ? heap[v[31:0] + zext(v[47:32], 32)] : v; }
+  proc set(a: u32, v: u64) { stack[a] = v; }
+
+  // ----- calls. Values 1 and 2 of a call say what it goes back to: the instruction, function and values before it, and what happens
+  // with the value that it returns: how (3..0), a place (15..4), and a number (47..16).
+
+  const TO_VALUE: u4 = 0;
+  const TO_NONE: u4 = 1;
+  const TO_NEW: u4 = 2;           // an object, or else `this` counts; the number is new.target
+  const TO_TRUE: u4 = 3;          // jumps to the number if it is true
+  const TO_FALSE: u4 = 4;
+  const TO_THROW: u4 = 5;
+  const TO_RESUME: u4 = 6;        // it is a generator, which gives the value to who resumed it
+  const TO_EACH: u4 = 7;          // [iterator, next] to the place
+  const TO_NEXT: u4 = 8;          // jumps to the number if it is GONE
+  const TO_KEY: u4 = 9;
+  fn back_to(how: u4, a: u32, n: u32) -> u64 { return cat(16'd0, n, a[11:0], how); }
+
+  // Function p begins, with n arguments in the values from base + 4 on and `this` in base + 3.
+  proc enter(base: u32, p: u32, n: u32, how: u64) {
+    let f: u32 = heap[p + 4][31:0];
+    let regs: u32 = zext(fn_regs[f], 32);
+    let marks: u16 = fn_marks[f];
+    if base + regs + (marks & LIBRARY_ONE != 0 ? 1024 : 16384) >= STACK { fault(F_STACK, UNDEFINED); return; }
+    let params: u32 = zext(fn_params[f], 32);
+    if marks & (REST_LAST | HAS_ARGUMENTS) != 0 {
+      collect_arguments(base, n, params, marks);
+      if extra != 0 { return; }
+    }
+    clear_values(base + 4 + (n < params ? n : params), base + regs);
+    if marks & (REST_LAST | HAS_ARGUMENTS) != 0 {
+      var at: u32 = base + 4 + params;
+      if marks & REST_LAST != 0 { stack[at] = obj(args_rest); at = at + 1; }
+      if marks & HAS_ARGUMENTS != 0 { stack[at] = obj(args_all); }
+    }
+    stack[base + 1] = cat(4'd0, func[15:0], pc[23:0], fp[19:0]);
+    stack[base + 2] = how;
+    above = 0;
+    func = f;
+    pc = fn_code[f];
+    fp = base;
+  }
+  proc clear_values(from: u32, to: u32) {
+    for i: u32 in 0..STACK { if from + i >= to { return; } stack[from + i] = UNDEFINED; }
+  }
+  reg args_rest: u32;
+  reg args_all: u32;
+  proc collect_arguments(base: u32, n: u32, params: u32, marks: u16) {
+    room(2 * n + 128);
+    if short == 1 { no_room(); return; }
+    if marks & REST_LAST != 0 {
+      make_array(base + 4 + params, n < params ? 0 : n - params);
+      args_rest = made;
+    }
+    if marks & HAS_ARGUMENTS != 0 {
+      make_array(base + 4, n);
+      args_all = made;
+      heap[args_all] = cat(ARGUMENTS, heap[args_all][55:0]);
+      clear_mark(args_all, SPECIAL);
+      set_length(args_all, 0);
+      set_proto(args_all, protos[P_OBJECT]);
+      add_property(args_all, A_length, int_of(n), WRITE | CHANGE);
+      add_property(args_all, kept[K_ITERATOR][31:0], kept[K_VALUES], WRITE | CHANGE);
+      if marks & STRICT == 0 { add_property(args_all, A_callee, stack[base], WRITE | CHANGE); }
+    }
+  }
+  // An array of n values of `stack`: `made`. There is room for n + 56 words.
+  proc make_array(from: u32, n: u32) {
+    make_object(ARRAY, SPECIAL, 4, protos[P_ARRAY]);
+    let a: u32 = made;
+    if n != 0 {
+      make(VALUES, 0, n + 1, 0);
+      for_array(made, from, n);
+      heap[a + 1] = cat(made, heap[a + 1][31:0]);
+    }
+    set_length(a, n);
+    made = a;
+  }
+  proc for_array(e: u32, from: u32, n: u32) {
+    if n[0] == 0 { heap[e + 1 + n] = HOLE; }
+    for i: u32 in 0..STACK { if i >= n { return; } heap[e + 1 + i] = stack[from + i]; }
+  }
+
+  // Calls what is in value `base`, with n arguments after it.
+  proc call_value(base: u32, n: u32, how: u64) {
+    let v: u64 = stack[base];
+    if v[63:48] == OBJ {
+      let p: u32 = v[31:0];
+      if kind_of(p) == FUNCTION {
+        if fn_marks[heap[p + 4][31:0]] & OF_CLASS != 0 { fault(F_CLASS, v); return; }
+        enter(base, p, n, how);
+        return;
+      }
+      if is_callable(p) == 1 { call_strange(base, n, how); return; }
+    }
+    fault(F_CALL, v);
+  }
+  fn is_callable(p: u32) -> u1 { return kind_of(p) == FUNCTION || kind_of(p) == BOUND || (kind_of(p) == PROXY && heap[p + 5] != UNDEFINED); }
+  fn is_maker(v: u64) -> u1 { // whether `new` can call it
+    if v[63:48] != OBJ { return 0; }
+    let p: u32 = v[31:0];
+    if kind_of(p) == FUNCTION { return fn_marks[heap[p + 4][31:0]] & MAKES != 0; }
+    return (kind_of(p) == BOUND || kind_of(p) == PROXY) && heap[p + 6] == TRUE;
+  }
+  proc call_strange(base: u32, n: u32, how: u64) {
+    ready(base, n);
+    room(n + 64);
+    if short == 1 { no_room(); return; }
+    make_array(base + 4, n);
+    let a: u32 = made;
+    let f: u64 = stack[base];
+    let t: u64 = stack[base + 3];
+    let at: u32 = base + 4 + n;
+    stack[at + 4] = f;
+    stack[at + 5] = t;
+    stack[at + 6] = obj(a);
+    help_at(at, H_CALL, 3, how);
+  }
+  // The values of a call that stands after those of the function are kept, too.
+  proc ready(base: u32, n: u32) {
+    above = 0;
+    let end: u32 = base + 4 + n;
+    if end > beyond() { above = end - beyond(); stack[base + 1] = 0; stack[base + 2] = 0; }
+  }
+  // Calls the library's function h, whose arguments stand after the values of the function: `arg`.
+  proc arg(i: u32, v: u64) { stack[beyond() + 4 + i] = v; }
+  proc help(h: u32, n: u32, how: u64) { help_at(beyond(), h, n, how); }
+  proc help_at(base: u32, h: u32, n: u32, how: u64) {
+    if helpers[h] == 0 { doing = FAILED; return; }
+    stack[base] = obj(helpers[h]);
+    stack[base + 3] = UNDEFINED;
+    enter(base, helpers[h], n, how);
+  }
+
+  // `new` for value `base` with n arguments; nt: new.target.
+  proc construct(base: u32, n: u32, nt: u32, to: u32) {
+    let v: u64 = stack[base];
+    if is_maker(v) == 0 { fault(F_NEW, v); return; }
+    let p: u32 = v[31:0];
+    if kind_of(p) != FUNCTION { construct_strange(base, n, nt, to); return; }
+    let f: u32 = heap[p + 4][31:0];
+    ready(base, n);
+    if fn_marks[f] & DERIVED != 0 { stack[base + 3] = HOLE; }
+    else if fn_marks[f] & (LIBRARY_ONE | OF_CLASS) == LIBRARY_ONE { stack[base + 3] = UNDEFINED; }
+    else {
+      stack[base + 3] = UNDEFINED;
+      find(nt, A_prototype);
+      let q: u64 = holder != 0 && found & CALLS == 0 ? value_at(holder, place) : UNDEFINED;
+      room(OBJECT_ROOM);
+      if short == 1 { no_room(); return; }
+      make_object(OBJECT, 0, 4, q[63:48] == OBJ ? q[31:0] : protos[P_OBJECT]);
+      stack[base + 3] = obj(made);
+    }
+    let o: u64 = stack[base + 3];
+    enter(base, p, n, back_to(TO_NEW, to, nt));
+    if extra == 0 && fn_marks[f] & (DERIVED | OF_CLASS) == OF_CLASS { give_fields(o, p); }
+  }
+  proc construct_strange(base: u32, n: u32, nt: u32, to: u32) {
+    ready(base, n);
+    room(n + 64);
+    if short == 1 { no_room(); return; }
+    make_array(base + 4, n);
+    let a: u32 = made;
+    let f: u64 = stack[base];
+    let at: u32 = base + 4 + n;
+    stack[at + 4] = f;
+    stack[at + 5] = obj(a);
+    stack[at + 6] = obj(nt);
+    help_at(at, H_NEW, 3, back_to(TO_VALUE, to, 0));
+  }
+  proc give_fields(o: u64, p: u32) {
+    if has_mark(p, GIVES) == 1 {
+      arg(0, o);
+      arg(1, obj(p));
+      help(H_FIELDS, 2, back_to(TO_NONE, 0, 0));
+    } else if heap[p + 6][63:48] == OBJ {
+      let base: u32 = beyond();
+      stack[base] = heap[p + 6];
+      stack[base + 3] = o;
+      enter(base, heap[p + 6][31:0], 0, back_to(TO_NONE, 0, 0));
+    }
+  }
+  proc call_getter(f: u64, this: u64, to: u32) {
+    if f[63:48] != OBJ { set(fp + to, UNDEFINED); return; }
+    let base: u32 = beyond();
+    stack[base] = f;
+    stack[base + 3] = this;
+    ready(base, 0);
+    call_value(base, 0, back_to(TO_VALUE, to, 0));
+  }
+  proc call_setter(f: u64, this: u64, v: u64) {
+    let base: u32 = beyond();
+    stack[base] = f;
+    stack[base + 3] = this;
+    stack[base + 4] = v;
+    ready(base, 1);
+    call_value(base, 1, back_to(TO_NONE, 0, 0));
+  }
+
+  // The function that runs ends, with value v.
+  proc come_back() {
+    let c: u64 = stack[fp + 1];
+    fp = zext(c[19:0], 32);
+    pc = zext(c[43:20], 32);
+    func = zext(c[59:44], 32);
+  }
+  proc end_call(v: u64) {
+    let how: u64 = stack[fp + 2];
+    let to: u32 = zext(how[15:4], 32);
+    let n: u32 = how[47:16];
+    let this: u64 = stack[fp + 3];
+    if how[3:0] == TO_RESUME { end_generator(v); return; }
+    come_back();
+    match how[3:0] {
+      TO_VALUE => { set(fp + to, v); }
+      TO_NEW => { set(fp + to, v[63:48] == OBJ ? v : this); }
+      TO_TRUE => { if truth_of(v) == 1 { pc = n; } }
+      TO_FALSE => { if truth_of(v) == 0 { pc = n; } }
+      TO_THROW => { throw(v); }
+      TO_EACH => {
+        let e: u32 = elements_of(v[31:0]);
+        set(fp + to, heap[e + 1]);
+        set(fp + to + 1, heap[e + 2]);
+      }
+      TO_NEXT => { if v == GONE { pc = n; } else { set(fp + to, v); } }
+      _ => { }
+    }
+  }
+
+  fn truth_of(v: u64) -> u1 {
+    match v[63:48] {
+      INT => { return v[31:0] != 0; }
+      ONE => { return v == TRUE; }
+      STR => { return len_of(v[31:0]) != 0; }
+      SYM | OBJ => { return 1; }
+      BIG => { return big_zero(v[31:0]) == 0; }
+      _ => { return v[62:0] != 0 && f64_nan(v) == 0; }
+    }
+  }
+
+  // ----- errors
+
+  proc special() {
+    if extra == FAULTED {
+      extra = 0;
+      above = 0;
+      arg(0, once_a);
+      arg(1, once_b);
+      help(H_FAULT, 2, back_to(TO_THROW, 0, 0));
+      return;
+    }
+    unwind(once_a);
+  }
+  // Looks for what catches v in the function that runs; without it the function ends.
+  proc unwind(v: u64) {
+    above = 0;
+    find_catch(v == GONE);
+    if caught != 0 {
+      extra = 0;
+      let k: u32 = caught - 1;
+      stack[fp + zext(catch_at[k][11:0], 32)] = v;
+      pc = catch_goes[k];
+      return;
+    }
+    if func == 0 {
+      extra = 0;
+      stack[4] = obj(helpers[H_UNCAUGHT]);
+      stack[7] = UNDEFINED;
+      stack[8] = v;
+      pc = 3;
+      return;
+    }
+    if stack[fp + 2][3:0] == TO_RESUME {
+      let g: u32 = stack[fp][31:0];
+      if v == GONE { extra = 0; end_generator(heap[g + 6]); return; }
+      heap[g + 4] = int_of(ENDED);
+    }
+    come_back();
+  }
+  reg caught: u32;
+  proc find_catch(last: u1) {
+    caught = 0;
+    let n: u32 = zext(fn_catch_n[func], 32);
+    let from: u32 = fn_catch_at[func];
+    for i: u32 in 0..CATCHES {
+      if i >= n { return; }
+      let k: u32 = from + i;
+      if pc - 1 >= catch_from[k] && pc - 1 < catch_to[k] && (last == 0 || catch_at[k][12] == 1) { caught = k + 1; return; }
+    }
+  }
+
+  // ----- generators, and functions that wait
+  //
+  // What I_BEGIN makes: a GENERATOR with its function's values (REF), its state, where it goes on, the value that `return` ended it
+  // with, and the function.
+
+  const STARTS: u32 = 0;
+  const RESTS: u32 = 1;
+  const RUNS: u32 = 2;
+  const ENDED: u32 = 3;
+  reg resumed: u32;               // why the last one that was resumed came back: 0 yield, 1 await, 2 yield of a result, 3 its end; 4 yield in yield*
+  proc begin_generator() {
+    let f: u64 = stack[fp];
+    let regs: u32 = zext(fn_regs[func], 32);
+    let marks: u16 = fn_marks[func];
+    find(f[31:0], A_prototype); // (it can make room)
+    let q: u64 = holder != 0 && found & CALLS == 0 ? value_at(holder, place) : UNDEFINED;
+    room(OBJECT_ROOM + regs + 16);
+    if short == 1 { no_room(); return; }
+    make_object(GENERATOR, 0, 10, q[63:48] == OBJ ? q[31:0] : protos[marks & WAITS != 0 ? P_ASYNC_GENERATOR : P_GENERATOR]);
+    let g: u32 = made;
+    make(VALUES, 0, regs + 1, 0);
+    let r: u32 = made;
+    if regs[0] == 0 { heap[r + 1 + regs] = UNDEFINED; }
+    save_values(r, regs);
+    heap[r + 2] = 0;
+    heap[r + 3] = 0;
+    heap[g + 3] = ref(r);
+    heap[g + 4] = int_of(STARTS);
+    heap[g + 5] = int_of(pc);
+    heap[g + 6] = UNDEFINED;
+    heap[g + 7] = f;
+    heap[g + 8] = UNDEFINED;
+    heap[g + 9] = UNDEFINED;
+    if marks & YIELDS != 0 { end_call(obj(g)); return; }
+    let how: u64 = stack[fp + 2];
+    let was: u32 = fp;
+    come_back();
+    ready(was, 1);
+    stack[was + 4] = obj(g);
+    help_at(was, H_ASYNC, 1, how);
+  }
+  proc save_values(r: u32, n: u32) { for i: u32 in 0..STACK { if i >= n { return; } heap[r + 1 + i] = stack[fp + i]; } }
+  proc load_values(base: u32, r: u32, n: u32) { for i: u32 in 0..STACK { if i >= n { return; } stack[base + i] = heap[r + 1 + i]; } }
+  // %resume: generator g goes on: 0 with value v, 1 where v is thrown, 2 where it returns v.
+  proc resume(to: u32, g: u32, how: u32, v: u64) {
+    let state: u32 = heap[g + 4][31:0];
+    resumed = 3;
+    if state == RUNS { fault(F_RUNS, UNDEFINED); return; }
+    let later: u1 = fn_marks[heap[heap[g + 7][31:0] + 4][31:0]] & WAITS != 0;
+    if state == ENDED || (state == STARTS && how != 0) {
+      heap[g + 4] = int_of(ENDED);
+      if how == 1 { throw(v); return; }
+      let r: u64 = how == 2 ? v : UNDEFINED;
+      if later == 1 { set(fp + to, r); } else { make_result(r, 1); set(fp + to, obj(made)); }
+      return;
+    }
+    let f: u32 = heap[heap[g + 7][31:0] + 4][31:0];
+    let base: u32 = beyond();
+    let regs: u32 = zext(fn_regs[f], 32);
+    if base + regs + 16384 >= STACK { fault(F_STACK, UNDEFINED); return; }
+    load_values(base, heap[g + 3][31:0], regs);
+    stack[base] = obj(g);
+    stack[base + 1] = cat(4'd0, func[15:0], pc[23:0], fp[19:0]);
+    stack[base + 2] = back_to(TO_RESUME, to, 0);
+    func = f;
+    fp = base;
+    pc = heap[g + 5][31:0];
+    heap[g + 4] = int_of(RUNS);
+    if state == STARTS { return; }
+    // It stands after its I_YIELD, whose place gets the value.
+    let w: u64 = code[pc - 1];
+    let at: u32 = fp + zext(w[19:8], 32);
+    if w[33:32] == 2 || w[33:32] == 3 { stack[at] = v; stack[at + 1] = int_of(how); return; } // (yield* looks itself)
+    if how == 0 { stack[at] = v; }
+    else if how == 1 { throw(v); }
+    else { heap[g + 6] = v; throw(GONE); }
+  }
+  proc yield_value(v0: u64, kind: u32) {
+    let g: u32 = stack[fp][31:0];
+    var v: u64 = v0;
+    if kind == 0 && fn_marks[func] & WAITS == 0 {
+      make_result(v0, 0);
+      if short == 1 { no_room(); return; }
+      v = obj(made);
+    }
+    save_values(heap[g + 3][31:0], zext(fn_regs[func], 32));
+    heap[heap[g + 3][31:0] + 2] = 0;
+    heap[heap[g + 3][31:0] + 3] = 0;
+    heap[g + 4] = int_of(RESTS);
+    heap[g + 5] = int_of(pc);
+    resumed = kind;
+    let to: u32 = zext(stack[fp + 2][15:4], 32);
+    come_back();
+    set(fp + to, v);
+  }
+  proc end_generator(v0: u64) {
+    let g: u32 = stack[fp][31:0];
+    var v: u64 = v0;
+    if fn_marks[func] & WAITS == 0 {
+      stack[fp + 3] = v0;
+      make_result(v0, 1);
+      if short == 1 { no_room(); return; }
+      v = obj(made);
+    }
+    heap[g + 4] = int_of(ENDED);
+    heap[g + 3] = UNDEFINED;
+    resumed = 3;
+    let to: u32 = zext(stack[fp + 2][15:4], 32);
+    come_back();
+    set(fp + to, v);
+  }
+  // {value, done}: `made`. The value is reachable.
+  proc make_result(v: u64, ends: u1) {
+    room(16);
+    if short == 1 { return; }
+    make(OBJECT, 0, 4, low_of(protos[P_RESULT]));
+    let o: u32 = made;
+    heap[o + 2] = cat(protos[P_OBJECT], 32'd0);
+    heap[o + 3] = UNDEFINED;
+    make(VALUES, 0, 4, 0);
+    heap[made + 1] = v;
+    heap[made + 2] = bool(ends);
+    heap[made + 3] = UNDEFINED;
+    heap[o + 1] = zext(made, 64);
+    made = o;
+  }
+
+  // ----- keys
+
+  // A value as the key of a property: key_way 0: key_p is an atom or symbol, 1: key_i is an element's number, 2: it is an object,
+  // whose text the library finds.
+  reg key_way: u2;
+  reg key_p: u32;
+  reg key_i: u32;
+  fn key_value(p: u32) -> u64 { return kind_of(p) == SYMBOL ? cat(SYM, 16'd0, p) : str(p); }
+  proc to_key(v0: u64) {
+    let v: u64 = v0[63:48] < INT ? value_of(v0) : v0;
+    match v[63:48] {
+      INT => {
+        if v[31] == 0 { key_way = 1; key_i = v[31:0]; return; }
+        number_text(v);
+        atomize(made);
+        key_way = 0;
+        key_p = atom;
+      }
+      STR => { key_of_string(v[31:0]); }
+      SYM => { key_way = 0; key_p = v[31:0]; }
+      ONE => { key_way = 0; key_p = one_name(v); }
+      OBJ | BIG => { key_way = 2; }
+      _ => { number_text(v); key_of_string(made); }
+    }
+  }
+  proc key_of_string(p: u32) {
+    atomize(p);
+    if has_mark(atom, INDEX) == 1 { key_way = 1; key_i = index_text(atom); } else { key_way = 0; key_p = atom; }
+  }
+  fn one_name(v: u64) -> u32 {
+    match v[2:0] {
+      0 => { return A_undefined; }
+      1 => { return NAMED + 6 * zext(W_null, 32); }
+      2 => { return NAMED + 6 * zext(W_false, 32); }
+      _ => { return NAMED + 6 * zext(W_true, 32); }
+    }
+  }
+
+  // ----- reading properties
+
+  proc get_named(to: u32, v: u64, key: u32) {
+    if v[63:48] == OBJ { find(v[31:0], key); deliver(to, key_value(key), v); return; }
+    if v[63:48] == STR && key == A_length { set(fp + to, int_of(len_of(v[31:0]))); return; }
+    if is_nullish(v) == 1 { fault(F_GET, key_value(key)); return; }
+    find(proto_of_value(v), key);
+    deliver(to, key_value(key), v);
+  }
+  // What was found goes to value `to`; v is `this` for a getter.
+  proc deliver(to: u32, key: u64, v: u64) {
+    if holder != 0 {
+      let w: u64 = value_at(holder, place);
+      if found & CALLS == 0 { set(fp + to, w); } else { call_getter(heap[w[31:0] + 1], v, to); }
+      return;
+    }
+    if strange == 0 { set(fp + to, UNDEFINED); return; }
+    match strange {
+      LENGTH => { set(fp + to, count_of(length_of(strange_at))); }
+      UNITS => {
+        let s: u32 = heap[strange_at + 3][31:0];
+        if key[63:48] == STR { set(fp + to, int_of(len_of(s))); } else { get_unit(to, s, key[31:0]); }
+      }
+      NUMBERS => { if key[63:48] != STR && key[31:0] < typed_n(strange_at) { typed_get(fp + to, strange_at, key[31:0]); } else { set(fp + to, UNDEFINED); } }
+      _ => {
+        let o: u64 = obj(strange_at);
+        arg(0, o);
+        arg(1, key);
+        arg(2, v);
+        help(H_GET, 3, back_to(TO_VALUE, to, 0));
+      }
+    }
+  }
+  proc get_unit(to: u32, p: u32, i: u32) {
+    flatten(p);
+    if i >= len_of(flat) { set(fp + to, UNDEFINED); return; }
+    one_unit(unit(flat, i));
+    set(fp + to, str(made));
+  }
+  proc get_indexed(to: u32, v: u64, k: u64) {
+    if v[63:48] == OBJ && k[63:48] == INT && k[31] == 0 {
+      let p: u32 = v[31:0];
+      let e: u32 = elements_of(p);
+      let i: u32 = k[31:0];
+      if e != 0 && heap[p][51] == 0 && i + 1 < size_of(e) && heap[e + 1 + i] != HOLE { set(fp + to, heap[e + 1 + i]); return; }
+      if kind_of(p) == TYPED && i < typed_n(p) { typed_get(fp + to, p, i); return; }
+      get_element(to, v, i);
+      return;
+    }
+    if is_nullish(v) == 1 { fault(F_GET, k); return; }
+    to_key(k);
+    match key_way {
+      0 => { get_named(to, v, key_p); }
+      1 => { get_element(to, v, key_i); }
+      _ => {
+        arg(0, v);
+        arg(1, k);
+        arg(2, v);
+        help(H_GET, 3, back_to(TO_VALUE, to, 0));
+      }
+    }
+  }
+  proc get_element(to: u32, v: u64, i: u32) {
+    if v[63:48] == STR && i < len_of(v[31:0]) { get_unit(to, v[31:0], i); return; }
+    if v[63:48] == OBJ { find_element(v[31:0], i); } else { find_element(proto_of_value(v), i); }
+    deliver(to, count_of(i), v);
+  }
+
+  // ----- writing properties
+
+  fn is_strict() -> u1 { return fn_marks[func] & STRICT != 0; }
+  proc refuse(kind: u32, about: u64) { if is_strict() == 1 { fault(kind, about); } }
+  proc put_named(v: u64, key: u32, x: u64) {
+    if v[63:48] != OBJ { put_general(v, key_value(key), x); return; }
+    let p: u32 = v[31:0];
+    find(p, key);
+    if holder == p && found & (WRITE | CALLS) == WRITE { put_at(p, place, x); return; }
+    put_found(p, key, x);
+  }
+  proc put_found(p: u32, key: u32, x: u64) {
+    if strange != 0 {
+      if strange == LENGTH && strange_at == p && x[63:48] == INT && x[31] == 0 && found & WRITE != 0 {
+        if has_mark(p, SPARSE) == 1 && x[31:0] < length_of(p) { put_general(obj(p), key_value(key), x); } else { shorten(p, x[31:0]); }
+        return;
+      }
+      if strange != NUMBERS { put_general(obj(p), key_value(key), x); }
+      return;
+    }
+    if holder != 0 {
+      if found & CALLS != 0 {
+        let f: u64 = heap[value_at(holder, place)[31:0] + 2];
+        if f[63:48] == OBJ { call_setter(f, obj(p), x); } else { refuse(F_NO_SETTER, key_value(key)); }
+        return;
+      }
+      if found & WRITE == 0 { refuse(F_READ_ONLY, key_value(key)); return; }
+    }
+    if has_mark(p, FIXED) == 1 { refuse(F_FIXED, key_value(key)); return; }
+    room(change_room(p));
+    if short == 1 { no_room(); return; }
+    add_property(p, key, x, PLAIN);
+  }
+  proc put_general(v: u64, k: u64, x: u64) {
+    if is_nullish(v) == 1 { fault(F_PUT, k); return; }
+    arg(0, v);
+    arg(1, k);
+    arg(2, x);
+    arg(3, v);
+    arg(4, bool(is_strict()));
+    help(H_PUT, 5, back_to(TO_NONE, 0, 0));
+  }
+  proc put_indexed(v: u64, k: u64, x: u64) {
+    if v[63:48] != OBJ { put_general(v, k, x); return; }
+    let p: u32 = v[31:0];
+    if k[63:48] == INT && k[31] == 0 {
+      let e: u32 = elements_of(p);
+      let i: u32 = k[31:0];
+      if e != 0 && heap[p][51] == 0 && i + 1 < size_of(e) && heap[e + 1 + i] != HOLE { heap[e + 1 + i] = x; return; }
+      put_element(p, i, x);
+      return;
+    }
+    to_key(k);
+    match key_way {
+      0 => { put_named(v, key_p, x); }
+      1 => { put_element(p, key_i, x); }
+      _ => { put_general(v, k, x); }
+    }
+  }
+  proc put_element(p: u32, i: u32, x: u64) {
+    if kind_of(p) == TYPED {
+      if x[63:48] != BIG ? x[63:48] > INT || heap[p + 4][31:0] >= I64 : heap[p + 4][31:0] < I64 { put_general(obj(p), count_of(i), x); return; }
+      if i < typed_n(p) { typed_put(p, i, x); }
+      return;
+    }
+    find_element(p, i);
+    if strange != 0 { put_general(obj(p), count_of(i), x); return; }
+    if holder != 0 {
+      if found & CALLS != 0 {
+        let f: u64 = heap[value_at(holder, place)[31:0] + 2];
+        if f[63:48] == OBJ { call_setter(f, obj(p), x); } else { refuse(F_NO_SETTER, count_of(i)); }
+        return;
+      }
+      if found & WRITE == 0 { refuse(F_READ_ONLY, count_of(i)); return; }
+      if holder == p { heap[place] = x; return; }
+    }
+    if has_mark(p, FIXED) == 1 || (has_mark(p, STILL) == 1 && i >= length_of(p)) { refuse(F_FIXED, count_of(i)); return; }
+    let more: u32 = element_room(p, i);
+    if more != 0 { room(more); if short == 1 { no_room(); return; } }
+    add_element(p, i, x, PLAIN);
+  }
+  // Property k of p itself gets a value and marks, whatever it had: a CALLS value is a function that is its getter (kind 1) or setter (2).
+  proc define(p: u32, k: u64, x: u64, marks: u8, kind: u32) {
+    to_key(k);
+    if key_way == 1 { define_element(p, key_i, x, marks, kind); return; }
+    if key_way == 2 { fault(F_NUMBER, k); return; }
+    let key: u32 = key_p;
+    find_own(p, key); // (it can make room)
+    room(change_room(p) + 8);
+    if short == 1 { no_room(); return; }
+    var y: u64 = x;
+    if strange == LENGTH || strange == NUMBERS { return; }
+    if kind != 0 { pair_with(holder != 0 && found & CALLS != 0 ? value_at(holder, place)[31:0] : 0, x, kind); y = ref(made); }
+    if holder != 0 { remark(p, key, marks); put_at(p, place, y); } else { add_property(p, key, y, marks); }
+  }
+  proc define_element(p: u32, i: u32, x: u64, marks: u8, kind: u32) {
+    if kind_of(p) == TYPED { if i < typed_n(p) { typed_put(p, i, x); } return; }
+    find_own_element(p, i);
+    room(8 + sparse_room(p) + (has_mark(p, SPARSE) == 1 ? 32 + table_room(heap[elements_of(p) + 1][31:0]) : element_room(p, i)) + 64);
+    if short == 1 { no_room(); return; }
+    var y: u64 = x;
+    if kind != 0 { pair_with(holder != 0 && found & CALLS != 0 ? heap[place][31:0] : 0, x, kind); y = ref(made); }
+    if holder != 0 { remark_element(p, i, marks); heap[place] = y; } else { add_element(p, i, y, marks); }
+  }
+  proc pair_with(old: u32, f: u64, kind: u32) { // a new PAIR: the old one's, but for one of the two. kind 3: f is [getter, setter], a PAIR already
+    if kind == 3 { made = f[31:0]; return; }
+    make(PAIR, 0, 4, 0);
+    heap[made + 1] = kind == 1 ? f : (old == 0 ? UNDEFINED : heap[old + 1]);
+    heap[made + 2] = kind == 2 ? f : (old == 0 ? UNDEFINED : heap[old + 2]);
+    heap[made + 3] = UNDEFINED;
+  }
+
+  // ----- arithmetic
+
+  reg answer_n: u64;
+  proc do_op(to: u32, op: u8, x: u64, y: u64) {
+    let a: u32 = fp + to;
+    if x[63:48] == INT && y[63:48] == INT {
+      let i: u32 = x[31:0];
+      let j: u32 = y[31:0];
+      match op {
+        O_ADD => { let s: u32 = i + j; if ((i ^ s) & (j ^ s))[31] == 0 { set(a, int_of(s)); } else { set(a, f64_add(f64_from_i32(i), f64_from_i32(j))); } }
+        O_SUB => { let s: u32 = i - j; if ((i ^ j) & (i ^ s))[31] == 0 { set(a, int_of(s)); } else { set(a, f64_add(f64_from_i32(i), f64_neg(f64_from_i32(j)))); } }
+        O_MUL => {
+          let m: u64 = sext(i, 64) * sext(j, 64);
+          if m == sext(m[31:0], 64) && (m != 0 || (i | j)[31] == 0) { set(a, int_of(m[31:0])); } else { set(a, f64_mul(f64_from_i32(i), f64_from_i32(j))); }
+        }
+        O_DIV => {
+          if j != 0 && (i | j)[31] == 0 && i % j == 0 { set(a, int_of(i / j)); } else { set(a, f64_div(f64_from_i32(i), f64_from_i32(j))); }
+        }
+        O_REM => { if j != 0 && (i | j)[31] == 0 { set(a, int_of(i % j)); } else { set(a, value_of(f64_fmod(f64_from_i32(i), f64_from_i32(j)))); } }
+        O_AND => { set(a, int_of(i & j)); }
+        O_OR => { set(a, int_of(i | j)); }
+        O_XOR => { set(a, int_of(i ^ j)); }
+        O_SHL => { set(a, int_of(i << j[4:0])); }
+        O_SHR => { set(a, int_of(sar(i, j[4:0]))); }
+        O_USHR => { set(a, count_of(i >> j[4:0])); }
+        O_LT => { set(a, bool(slt(i, j))); }
+        O_GT => { set(a, bool(sgt(i, j))); }
+        O_LE => { set(a, bool(sle(i, j))); }
+        O_GE => { set(a, bool(sge(i, j))); }
+        O_EQ | O_SAME => { set(a, bool(i == j)); }
+        O_NE | O_OTHER => { set(a, bool(i != j)); }
+        O_POW => { set(a, value_of(power(f64_from_i32(i), f64_from_i32(j)))); }
+        _ => { strange_op(to, op, x, y); }
+      }
+      return;
+    }
+    if x[63:48] <= INT && y[63:48] <= INT { do_numbers(a, to, op, number_of(x), number_of(y), x, y); return; }
+    other_op(to, op, x, y);
+  }
+  fn power(x: u64, y: u64) -> u64 {
+    if f64_nan(y) == 1 || (y[62:0] == INF64[62:0] && f64_abs(x) == 0x3FF0000000000000) { return NAN64; }
+    return f64_pow(x, y);
+  }
+  proc do_numbers(a: u32, to: u32, op: u8, p: u64, q: u64, x: u64, y: u64) {
+    match op {
+      O_ADD => { set(a, f64_add(p, q)); }
+      O_SUB => { set(a, f64_add(p, f64_neg(q))); }
+      O_MUL => { set(a, f64_mul(p, q)); }
+      O_DIV => { set(a, f64_div(p, q)); }
+      O_REM => { set(a, f64_fmod(p, q)); }
+      O_AND => { set(a, int_of(int32(x) & int32(y))); }
+      O_OR => { set(a, int_of(int32(x) | int32(y))); }
+      O_XOR => { set(a, int_of(int32(x) ^ int32(y))); }
+      O_SHL => { set(a, int_of(int32(x) << int32(y)[4:0])); }
+      O_SHR => { set(a, int_of(sar(int32(x), int32(y)[4:0]))); }
+      O_USHR => { set(a, count_of(int32(x) >> int32(y)[4:0])); }
+      O_LT => { set(a, bool(f64_lt(p, q))); }
+      O_GT => { set(a, bool(f64_lt(q, p))); }
+      O_LE => { set(a, bool(f64_lt(p, q) | f64_eq(p, q))); }
+      O_GE => { set(a, bool(f64_lt(q, p) | f64_eq(p, q))); }
+      O_EQ | O_SAME => { set(a, bool(f64_eq(p, q))); }
+      O_NE | O_OTHER => { set(a, bool(!f64_eq(p, q))); }
+      O_POW => { set(a, power(p, q)); }
+      _ => { strange_op(to, op, x, y); }
+    }
+  }
+  proc strange_op(to: u32, op: u8, x: u64, y: u64) { // `in` and `instanceof`
+    if op == O_IN { if y[63:48] == OBJ { look_in(to, x, y[31:0]); if strange != ASKS { return; } } }
+    else if y[63:48] == OBJ && x[63:48] == OBJ && kind_of(y[31:0]) == FUNCTION { look_up(to, x[31:0], y[31:0]); if strange != ASKS { return; } }
+    arg(0, x);
+    arg(1, y);
+    help(op == O_IN ? H_IN : H_INSTANCEOF, 2, back_to(TO_VALUE, to, 0));
+  }
+  proc look_in(to: u32, k: u64, p: u32) { // unless the library must: strange is then ASKS
+    to_key(k);
+    if key_way == 2 { strange = ASKS; return; }
+    if key_way == 1 { find_element(p, key_i); } else { find(p, key_p); }
+    if strange == ASKS { return; }
+    set(fp + to, bool(strange == NUMBERS ? key_way == 1 && key_i < typed_n(strange_at) : holder != 0 || strange != 0));
+  }
+  const K_HAS: u32 = 5;           // Symbol.hasInstance, in `kept`,
+  const K_IS: u32 = 6;            // and Function.prototype's method of that name
+  proc look_up(to: u32, p: u32, f: u32) {
+    if kept[K_IS] != 0 {
+      find(f, kept[K_HAS][31:0]);
+      if holder == 0 || value_at(holder, place) != kept[K_IS] { strange = ASKS; return; }
+    }
+    find(f, A_prototype);
+    if holder == 0 || strange != 0 || found & CALLS != 0 || value_at(holder, place)[63:48] != OBJ { strange = ASKS; return; }
+    let q: u32 = value_at(holder, place)[31:0];
+    var o: u32 = p;
+    for i: u32 in 0..100000 {
+      if kind_of(o) == PROXY { strange = ASKS; return; }
+      o = proto_of(o);
+      if o == q { set(fp + to, TRUE); return; }
+      if o == 0 { set(fp + to, FALSE); return; }
+    }
+  }
+  // One of the two is no number.
+  proc other_op(to: u32, op: u8, x: u64, y: u64) {
+    if op >= O_IN { strange_op(to, op, x, y); return; }
+    if op >= O_LT {
+      compare(op, x, y);
+      if verdict == 2 { arg(0, int_of(zext(op, 32))); arg(1, x); arg(2, y); help(H_COMPARE, 3, back_to(TO_VALUE, to, 0)); }
+      else { set(fp + to, bool(verdict[0])); }
+      return;
+    }
+    if x[63:48] >= SYM || y[63:48] >= SYM {
+      arg(0, int_of(zext(op, 32)));
+      arg(1, x);
+      arg(2, y);
+      help(H_BINARY, 3, back_to(TO_VALUE, to, 0));
+      return;
+    }
+    if op == O_ADD && (x[63:48] == STR || y[63:48] == STR) {
+      let base: u32 = beyond();
+      if x[63:48] == STR && y[63:48] == STR { join(x[31:0], y[31:0]); }
+      else if x[63:48] == STR { text_of(y); stack[base + 4] = str(made); join(x[31:0], made); }
+      else { text_of(x); join(made, y[31:0]); }
+      set(fp + to, str(joined));
+      return;
+    }
+    numeral(x);
+    let p: u64 = numb;
+    numeral(y);
+    let q: u64 = numb;
+    do_numbers(fp + to, to, op, number_of(p), number_of(q), p, q);
+  }
+  // The text of a value that is no object or symbol: `made`.
+  proc text_of(v: u64) {
+    if v[63:48] == STR { made = v[31:0]; return; }
+    if v[63:48] == ONE { made = one_name(v); return; }
+    number_text(v);
+  }
+  reg numb: u64;
+  proc numeral(v: u64) { // the number of such a value
+    match v[63:48] {
+      ONE => { numb = v == TRUE ? int_of(1) : (v == UNDEFINED ? NAN64 : int_of(0)); }
+      STR => { number_of_string(v[31:0]); numb = value_of(read_value); }
+      _ => { numb = v; }
+    }
+  }
+  reg verdict: u2;                // 0 false, 1 true, 2 the library must say
+  proc compare(op: u8, x: u64, y: u64) {
+    if op >= O_EQ { compare_same(op >= O_SAME, x, y); if verdict != 2 && op[0] == 1 { verdict = verdict ^ 1; } return; }
+    if x[63:48] >= SYM || y[63:48] >= SYM { verdict = 2; return; }
+    if x[63:48] == STR && y[63:48] == STR {
+      flatten(x[31:0]);
+      let a: u32 = flat;
+      flatten(y[31:0]);
+      order_strings(a, flat);
+      verdict = op == O_LT ? zext(first == 1, 2) : (op == O_GT ? zext(first == 2, 2) : (op == O_LE ? zext(first != 2, 2) : zext(first != 1, 2)));
+      return;
+    }
+    numeral(x);
+    let p: u64 = number_of(numb);
+    numeral(y);
+    let q: u64 = number_of(numb);
+    let less: u1 = op == O_LT || op == O_LE ? f64_lt(p, q) : f64_lt(q, p);
+    verdict = zext(less | ((op == O_LE || op == O_GE) & f64_eq(p, q)), 2);
+  }
+  proc compare_same(strictly: u1, x: u64, y: u64) {
+    let s: u16 = x[63:48];
+    let t: u16 = y[63:48];
+    if s <= INT && t <= INT { verdict = zext(f64_eq(number_of(x), number_of(y)), 2); return; }
+    if s == STR && t == STR {
+      flatten(x[31:0]);
+      let a: u32 = flat;
+      flatten(y[31:0]);
+      compare_strings(a, flat);
+      verdict = zext(same, 2);
+      return;
+    }
+    if x == y { verdict = 1; return; }
+    if s == BIG && t == BIG { verdict = 2; return; }
+    if strictly == 1 || (s == t && s != ONE) { verdict = 0; return; }
+    if is_nullish(x) == 1 || is_nullish(y) == 1 { verdict = zext(is_nullish(x) & is_nullish(y), 2); return; }
+    if s >= SYM || t >= SYM { verdict = 2; return; }
+    numeral(x);
+    let p: u64 = number_of(numb);
+    numeral(y);
+    verdict = zext(f64_eq(p, number_of(numb)), 2);
+  }
+  proc jump_compare(op: u8, truth: u1, x: u64, y: u64, to: u32) {
+    if x[63:48] == INT && y[63:48] == INT {
+      let i: u32 = x[31:0];
+      let j: u32 = y[31:0];
+      var r: u1 = 0;
+      match op {
+        O_LT => { r = slt(i, j); }
+        O_GT => { r = sgt(i, j); }
+        O_LE => { r = sle(i, j); }
+        O_GE => { r = sge(i, j); }
+        O_EQ | O_SAME => { r = i == j; }
+        _ => { r = i != j; }
+      }
+      if r == truth { pc = to; }
+      return;
+    }
+    compare(op, x, y);
+    if verdict == 2 {
+      arg(0, int_of(zext(op, 32)));
+      arg(1, x);
+      arg(2, y);
+      help(H_COMPARE, 3, back_to(truth == 1 ? TO_TRUE : TO_FALSE, 0, to));
+    } else if verdict[0] == truth { pc = to; }
+  }
+  proc unary(to: u32, op: u32, v: u64) { // of what is no number
+    if v[63:48] >= SYM {
+      arg(0, int_of(op));
+      arg(1, v);
+      help(H_UNARY, 2, back_to(TO_VALUE, to, 0));
+      return;
+    }
+    numeral(v);
+    let n: u64 = numb;
+    match op {
+      3 => { minus(to, n); }
+      1 => { set(fp + to, int_of(~int32(n))); }
+      8 => { do_op(to, O_ADD, n, int_of(1)); }
+      9 => { do_op(to, O_SUB, n, int_of(1)); }
+      _ => { set(fp + to, n); }
+    }
+  }
+  proc minus(to: u32, v: u64) {
+    if v[63:48] == INT && v[31:0] != 0 && v[31:0] != 0x80000000 { set(fp + to, int_of(0 - v[31:0])); }
+    else { set(fp + to, f64_neg(number_of(v))); }
+  }
+  fn type_name(v: u64) -> u32 {
+    match v[63:48] {
+      STR => { return A_string; }
+      SYM => { return A_symbol; }
+      BIG => { return A_bigint; }
+      OBJ => { return is_callable(v[31:0]) == 1 ? A_function : A_object; }
+      ONE => { return v == UNDEFINED ? A_undefined : (v == NULL ? A_object : A_boolean); }
+      _ => { return A_number; }
+    }
+  }
+
+  // ----- iterations
+
+  const K_ITERATOR: u32 = 0;      // Symbol.iterator, in `kept`
+  const K_VALUES: u32 = 1;        // Array.prototype.values, as it was at first
+  const K_STEPS: u32 = 2;         // the prototype of array iterators
+  const K_NEXT: u32 = 3;          // its `next`
+  // Whether arrays are gone through as they were made to be.
+  reg untouched: u1;
+  proc look_plain(p: u32) {
+    untouched = kept[K_NEXT] == 0; // (the library has not come so far)
+    if untouched == 1 { return; }
+    find(p, kept[K_ITERATOR][31:0]);
+    if holder == 0 || value_at(holder, place) != kept[K_VALUES] { return; }
+    find(kept[K_STEPS][31:0], A_next);
+    if holder != 0 && value_at(holder, place) == kept[K_NEXT] { untouched = 1; }
+  }
+  proc begin_each(to: u32, v: u64, kind: u32) {
+    let a: u32 = fp + to;
+    if v[63:48] == OBJ && (kind_of(v[31:0]) == ARRAY || kind_of(v[31:0]) == TYPED) && kind != 1 {
+      if kind == 2 { untouched = 1; } else { look_plain(v[31:0]); }
+      if untouched == 1 {
+        set(a, v);
+        set(a + 1, int_of(0));
+        set(a + 2, int_of(0));
+        return;
+      }
+    }
+    arg(0, v);
+    help(kind == 1 ? H_EACH_LATER : H_EACH, 1, back_to(TO_EACH, to, 0));
+  }
+  proc take_next(at: u32, to: u32, end: u32) {
+    let v: u64 = stack[fp + at];
+    let k: u64 = stack[fp + at + 1];
+    if k[63:48] == INT {
+      let p: u32 = v[31:0];
+      let i: u32 = k[31:0];
+      let n: u32 = kind_of(p) == TYPED ? typed_n(p) : length_of(p);
+      if i >= n { set(fp + at + 1, int_of(0x7FFFFFFF)); pc = end; return; }
+      set(fp + at + 1, int_of(i + 1));
+      get_indexed(to, v, k);
+      return;
+    }
+    arg(0, v);
+    arg(1, k);
+    help(H_NEXT, 2, back_to(TO_NEXT, to, end));
+  }
+
+  // ----- functions and classes
+
+  // The function f with the row `env` around it: `made`. There is room for 64 words.
+  proc make_function(f: u32, env: u32) {
+    let m: u16 = fn_marks[f];
+    let k: u5 = m & YIELDS != 0 ? (m & WAITS != 0 ? P_ASYNC_GENERATORS : P_GENERATORS) : (m & WAITS != 0 ? P_ASYNC : P_FUNCTION);
+    make_object(FUNCTION, LAZY | SPECIAL, 8, protos[k]);
+    heap[made + 3] = env == 0 ? UNDEFINED : ref(env);
+    heap[made + 4] = int_of(f);
+  }
+  fn env_of(v: u64) -> u32 { return v[63:48] == REF ? v[31:0] : 0; }
+  proc make_class(at: u32, has: u1, from: u64) {
+    let a: u32 = fp + at;
+    let c: u32 = stack[a][31:0];
+    let proto: u64 = has == 1 ? stack[a + 1] : obj(protos[P_OBJECT]);
+    wake_function(c);
+    if has == 1 && from != NULL { set_proto(c, from[31:0]); }
+    room(OBJECT_ROOM + 1024);
+    if short == 1 { no_room(); return; }
+    make_object(OBJECT, 0, 4, proto[63:48] == OBJ ? proto[31:0] : 0);
+    let p: u32 = made;
+    stack[a + 1] = obj(p);
+    add_property(p, A_constructor, obj(c), WRITE | CHANGE);
+    add_property(c, A_prototype, obj(p), 0);
+    heap[c + 5] = obj(p);
+  }
+  proc name_it(f: u32, key: u64, kind: u32) { // kind: P_*
+    if f == 0 || kind_of(f) != FUNCTION { return; }
+    if has_mark(f, LAZY) == 1 { wake_function(f); }
+    find_own(f, A_name);
+    if holder == 0 || value_at(f, place) != str(NAMED) && kind == 0 { return; }
+    buf_n = 0;
+    if kind == 1 { put_string(A_get_); }
+    if kind == 2 { put_string(A_set_); }
+    if key[63:48] == SYM {
+      let d: u64 = heap[key[31:0] + 1];
+      if d[63:48] == STR {
+        flatten(d[31:0]);
+        let private: u1 = heap[key[31:0] + 2] == int_of(1);
+        if private == 0 { put(91); }
+        put_string(flat);
+        if private == 0 { put(93); }
+      }
+    } else if key[63:48] == STR { flatten(key[31:0]); put_string(flat); }
+    else { put_number(key); }
+    string_of(0, buf_n);
+    let s: u32 = made;
+    find_own(f, A_name);
+    if holder != 0 { put_at(f, place, str(s)); }
+  }
+  proc find_private(v: u64, k: u64) { // the property of the private name k
+    holder = 0;
+    strange = 0;
+    if v[63:48] == OBJ { find_kept(v[31:0], k[31:0]); }
+    if holder != 0 && found & HIDES != 0 { holder = 0; }
+  }
+  const HIDES: u8 = 16;           // a private method that a class keeps for its objects
+  proc define_private(v: u64, k: u64, x: u64, d: u32) {
+    let p: u32 = v[31:0];
+    find_kept(p, k[31:0]);
+    let kind: u32 = d & 3;
+    if holder != 0 && (kind == 0 || kind == 3 || found & CALLS == 0) { fault(F_PRIVATE_TWICE, k); return; }
+    room(change_room(p) + 8);
+    if short == 1 { no_room(); return; }
+    let hide: u8 = d & 16 != 0 ? HIDES : 0;
+    if hide != 0 { set_mark(p, GIVES); }
+    if kind == 1 || kind == 2 {
+      pair_with(holder != 0 ? heap[place][31:0] : 0, x, kind);
+      if holder != 0 { heap[place] = ref(made); } else { add_property(p, k[31:0], ref(made), CALLS | hide); }
+    } else { add_property(p, k[31:0], x, (kind == 3 ? 0 : WRITE) | hide); }
+  }
+
+  // ----- variables of programs
+
+  proc get_global(to: u32, g: u32, quiet: u1) {
+    let v: u64 = globals[g];
+    if v != HOLE && v[63:48] != REF { set(fp + to, v); return; }
+    let name: u32 = zext(global_name[g][23:0], 32);
+    if v == HOLE {
+      if global_name[g][48] == 1 { fault(F_NOT_READY, str(name)); return; }
+      // It can have come since: declared by a program, or in what the global object inherits from.
+      find_global(name, 1);
+      if global_at != 0 {
+        if globals[global_at] == HOLE { fault(F_NOT_READY, str(name)); } else { set(fp + to, globals[global_at]); }
+        return;
+      }
+      find(global_object, name);
+      if holder == 0 && strange == 0 {
+        if quiet == 1 { set(fp + to, UNDEFINED); } else { fault(F_NO_NAME, str(name)); }
+        return;
+      }
+      deliver(to, str(name), obj(global_object));
+      return;
+    }
+    call_getter(heap[v[31:0] + 1], obj(global_object), to);
+  }
+  reg global_object: u32;
+  proc put_global(g: u32, x: u64) {
+    let v: u64 = globals[g];
+    let m: u64 = global_name[g];
+    if v != HOLE && v[63:48] != REF && m[24] == 1 && m[49] == 0 { globals[g] = x; return; }
+    let name: u32 = zext(m[23:0], 32);
+    if m[48] == 1 {
+      if v == HOLE { fault(F_NOT_READY, str(name)); } else { fault(F_CONSTANT, str(name)); }
+      return;
+    }
+    if v == HOLE {
+      find_global(name, 1);
+      if global_at != 0 { put_global_own(global_at, x); return; }
+      find(global_object, name);
+      if holder == 0 && strange == 0 && is_strict() == 1 { fault(F_NO_NAME, str(name)); return; }
+    }
+    put_named(obj(global_object), name, x);
+  }
+  proc put_global_own(g: u32, x: u64) {
+    if globals[g] == HOLE { fault(F_NOT_READY, str(zext(global_name[g][23:0], 32))); return; }
+    if global_name[g][49] == 1 { fault(F_CONSTANT, str(zext(global_name[g][23:0], 32))); return; }
+    globals[g] = x;
+  }
+  proc declare_global(kind: u8, g: u32) {
+    let m: u64 = global_name[g];
+    let name: u32 = zext(m[23:0], 32);
+    if kind >= V_LET && kind <= V_CLASS {
+      if m[50] == 1 { fault(F_TWICE, str(name)); return; }
+      find_global(name, 0);
+      if global_at != 0 && globals[global_at] != HOLE && global_name[global_at][26] == 0 { fault(F_TWICE, str(name)); return; }
+      global_name[g] = m | (kind == V_CONST ? 0x0006000000000000 : 0x0004000000000000);
+      return;
+    }
+    find_global(name, 1);
+    if global_at != 0 && global_name[global_at][50] == 1 { fault(F_TWICE, str(name)); return; }
+    if globals[g] == HOLE { globals[g] = UNDEFINED; global_name[g] = cat(m[63:32], WRITE | SHOWN, m[23:0]); count_change(); }
+  }
+
+  // ----- an instruction
+
+  proc run() {
+    if extra >= FAULTED { special(); } else { word_of(extra == ONCE ? once : code[pc]); }
+  }
+  proc word_of(w: u64) {
+    extra = 0;
+    let op: u8 = w[7:0];
+    let ta: u32 = zext(w[19:8], 32);
+    let a: u32 = fp + ta;
+    let tb: u32 = zext(w[31:20], 32);
+    let tc: u32 = zext(w[43:32], 32);
+    let d: u32 = zext(w[63:44], 32);
+    let n: u32 = w[63:32];
+    let y: u64 = stack[fp + tb];
+    let z: u64 = stack[fp + tc];
+    pc = pc + 1;
+    match op {
+      I_END => { doing = REST; pc = 0; }
+      I_MOVE => { set(a, y); }
+      I_INT => { set(a, int_of(n)); }
+      I_ONE => { set(a, UNDEFINED + zext(n, 64)); }
+      I_LONG => { set(a, code[pc]); pc = pc + 1; }
+      I_STRING => { set(a, str(n)); }
+      I_GET_G => { get_global(ta, n, 0); }
+      I_TYPE_G => { get_global(ta, n, 1); }
+      I_PUT_G => { put_global(n, stack[a]); }
+      I_START_G => { globals[n] = stack[a]; }
+      I_GET_V => { set(a, heap[row_out(y[31:0], d) + tc]); }
+      I_PUT_V => { heap[row_out(y[31:0], d) + tc] = stack[a]; }
+      I_CHECK => { if stack[a] == HOLE { fault(n == A_this ? F_NO_THIS : F_NOT_READY, str(n)); } }
+      I_IMPORTED => {
+        let v: u64 = linked_value(stack[a]);
+        if v == HOLE { fault(F_NOT_READY, str(n)); } else { set(a, v); }
+      }
+      I_ROW => {
+        room(tc + 4);
+        if short == 1 { no_room(); }
+        else {
+          make_filled(VALUES, tc + 2, UNDEFINED);
+          if tb != 0 { heap[made + 1] = y; }
+          set(a, ref(made));
+        }
+      }
+      I_ROW_AGAIN => {
+        let k: u32 = size_of(stack[a][31:0]);
+        room(k);
+        if short == 1 { no_room(); }
+        else {
+          make(VALUES, 0, k, 0);
+          copy_words(made + 1, stack[a][31:0] + 1, k - 1);
+          set(a, ref(made));
+        }
+      }
+      I_FIXED => { fault(F_CONSTANT, str(n)); }
+      I_GET => { get_named(ta, y, n); }
+      I_PUT => { put_named(stack[a], n, y); }
+      I_GET_I => { get_indexed(ta, y, z); }
+      I_PUT_I => { put_indexed(stack[a], y, z); }
+      I_GET_M => { get_named(ta, stack[a + 3], n); }
+      I_GET_MI => { get_indexed(ta, stack[a + 3], y); }
+      I_DELETE => { delete(ta, y, z, d[0]); }
+      I_KEY => {
+        if tc != 0 && is_nullish(z) == 1 { fault(F_GET, y); }
+        else if y[63:48] == INT || y[63:48] == STR || y[63:48] == SYM { set(a, y); }
+        else if y[63:48] == OBJ { arg(0, y); help(H_KEY, 1, back_to(TO_VALUE, ta, 0)); }
+        else if y[63:48] == BIG { arg(0, y); help(H_TEXT, 1, back_to(TO_VALUE, ta, 0)); }
+        else { text_of(y); set(a, str(made)); }
+      }
+      I_DEFINE => { define_named(stack[a][31:0], n, y); }
+      I_DEFINE_I => { define(stack[a][31:0], y, z, (d[1:0] == 1 || d[1:0] == 2 ? CALLS : WRITE) | CHANGE | (d[4] == 1 ? 0 : SHOWN), d[1:0] == 3 ? 0 : zext(d[1:0], 32)); }
+      I_GET_P => {
+        find_private(y, z);
+        if holder == 0 { fault(F_PRIVATE, z); }
+        else if found & CALLS != 0 && heap[heap[place][31:0] + 1] == UNDEFINED { fault(F_PRIVATE, z); }
+        else { deliver(ta, z, y); }
+      }
+      I_PUT_P => {
+        find_private(stack[a], y);
+        if holder == 0 { fault(F_PRIVATE, y); }
+        else if found & CALLS != 0 {
+          let s: u64 = heap[heap[place][31:0] + 2];
+          if s == UNDEFINED { fault(F_NO_SETTER, y); } else { call_setter(s, stack[a], z); }
+        } else if found & WRITE == 0 { fault(F_READ_ONLY, y); }
+        else { heap[place] = z; }
+      }
+      I_DEFINE_P => { define_private(stack[a], y, z, d); }
+      I_HAS_P => {
+        if y[63:48] != OBJ { fault(F_NUMBER, y); }
+        else { find_private(y, z); set(a, bool(holder != 0)); }
+      }
+      I_SYMBOL => {
+        room(4);
+        if short == 1 { no_room(); }
+        else {
+          make(SYMBOL, 0, 4, 0);
+          heap[made + 1] = str(n);
+          heap[made + 2] = int_of(1);
+          heap[made + 3] = UNDEFINED;
+          set(a, cat(SYM, 16'd0, made));
+        }
+      }
+      I_GET_S => { get_super(ta, y, z, stack[fp + d]); }
+      I_PUT_S => { put_super(stack[a], y, z, stack[fp + d]); }
+      I_OBJECT => {
+        room(OBJECT_ROOM);
+        if short == 1 { no_room(); } else { make_object(OBJECT, 0, 4, protos[P_OBJECT]); set(a, obj(made)); }
+      }
+      I_ARRAY => {
+        room(OBJECT_ROOM + n + 8);
+        if short == 1 { no_room(); }
+        else {
+          make_object(ARRAY, SPECIAL, 4, protos[P_ARRAY]);
+          let o: u32 = made;
+          if n != 0 { make_filled(VALUES, n + 1, HOLE); heap[o + 1] = cat(made, heap[o + 1][31:0]); }
+          set(a, obj(o));
+        }
+      }
+      I_PUSH => { push_element(stack[a][31:0], y); }
+      I_FUNCTION => {
+        room(64);
+        if short == 1 { no_room(); } else { make_function(n, tb == 0 ? 0 : env_of(y)); set(a, obj(made)); }
+      }
+      I_HOME => { if stack[a][63:48] == OBJ && kind_of(stack[a][31:0]) == FUNCTION { heap[stack[a][31:0] + 5] = y; } }
+      I_CLASS => { make_class(ta, tc[0], y); }
+      I_FIELDS => { heap[stack[a][31:0] + 6] = y; }
+      I_JUMP => { pc = d; }
+      I_IF => { if truth_of(stack[a]) == 1 { pc = d; } }
+      I_UNLESS => { if truth_of(stack[a]) == 0 { pc = d; } }
+      I_IF_NONE => { if is_nullish(stack[a]) == 1 { pc = d; } }
+      I_IF_SOME => { if is_nullish(stack[a]) == 0 { pc = d; } }
+      I_IF_UNDEFINED => { if stack[a] == UNDEFINED { pc = d; } }
+      I_IF_DEFINED => { if stack[a] != UNDEFINED { pc = d; } }
+      I_COMPARE => { jump_compare(tc[7:0], tc[8], stack[a], y, d); }
+      I_COMPARE_N => { jump_compare(tc[7:0], tc[8], stack[a], int_of(sext(w[31:20], 32)), d); }
+      I_DO => { do_op(ta, d[7:0], y, z); }
+      I_DO_N => { do_op(ta, w[39:32], y, int_of(sext(w[63:40], 32))); }
+      I_NOT => { set(a, bool(!truth_of(y))); }
+      I_MINUS => { if y[63:48] <= INT { minus(ta, y); } else { unary(ta, 3, y); } }
+      I_NUMBER => { if y[63:48] <= INT { set(a, y); } else { unary(ta, 2, y); } }
+      I_NUMERIC => { if y[63:48] <= INT { set(a, y); } else { unary(ta, 7, y); } }
+      I_FLIP => { if y[63:48] <= INT { set(a, int_of(~int32(y))); } else { unary(ta, 1, y); } }
+      I_TYPEOF => { set(a, str(type_name(y))); }
+      I_STEP => { if y[63:48] <= INT { do_op(ta, d == 0 ? O_ADD : O_SUB, y, int_of(1)); } else { unary(ta, d == 0 ? 8 : 9, y); } }
+      I_CALL => { call_value(fp + tb, tc, back_to(TO_VALUE, ta, 0)); }
+      I_NEW => { construct(fp + tb, tc, y[31:0], ta); }
+      I_CALL_ALL => { spread_call(fp + tb, stack[fp + tb + 4], 0, 0, ta); }
+      I_NEW_ALL => { spread_call(fp + tb, stack[fp + tb + 4], 1, y[31:0], ta); }
+      I_SUPER | I_SUPER_ALL => {
+        // The class that comes before the running one is the prototype of its constructor, now.
+        let nt: u32 = stack[fp + tb + 3][31:0];
+        let c: u32 = proto_of(y[31:0]);
+        stack[fp + tb] = c == 0 ? NULL : obj(c);
+        if op == I_SUPER { construct(fp + tb, tc, nt, ta); } else { spread_call(fp + tb, stack[fp + tb + 4], 1, nt, ta); }
+      }
+      I_RETURN => { end_call(stack[a]); }
+      I_RETURN_THIS => {
+        if stack[a][63:48] == OBJ { end_call(stack[a]); }
+        else if stack[a] != UNDEFINED { fault(F_RETURN, stack[a]); }
+        else if y == HOLE { fault(F_NO_THIS, UNDEFINED); }
+        else { end_call(y); }
+      }
+      I_MACHINE => { native(d, ta, fp + tb, tc); }
+      I_HELP => { if helpers[d] == 0 { doing = FAILED; return; } stack[fp + tb] = obj(helpers[d]); stack[fp + tb + 3] = UNDEFINED; enter(fp + tb, helpers[d], tc, back_to(TO_VALUE, ta, 0)); }
+      I_THROW => { throw(stack[a]); }
+      I_BEGIN => { begin_generator(); }
+      I_YIELD => { yield_value(y, tc); }
+      I_EACH => { begin_each(ta, y, tc); }
+      I_NEXT => { take_next(ta, tb, d); }
+      I_CLOSE => {
+        if stack[a + 1][63:48] != INT { arg(0, stack[a]); arg(1, int_of(tc)); stack[a + 1] = int_of(0x7FFFFFFF); help(H_CLOSE, 2, back_to(TO_NONE, 0, 0)); }
+      }
+      I_TARGET => { set(a, stack[fp + 2][3:0] == TO_NEW ? obj(stack[fp + 2][47:16]) : UNDEFINED); }
+      I_HOME_OF => { set(a, heap[stack[fp][31:0] + 5]); }
+      I_SELF => { set(a, stack[fp]); }
+      I_OUTER => { set(a, heap[stack[fp][31:0] + 3]); }
+      I_BOX_THIS => {
+        if stack[fp + 3][63:48] != OBJ {
+          if is_nullish(stack[fp + 3]) == 1 { stack[fp + 3] = obj(global_object); }
+          else { arg(0, stack[fp + 3]); help(H_OBJECT, 1, back_to(TO_VALUE, 3, 0)); }
+        }
+      }
+      I_THIS_G => { set(a, obj(global_object)); }
+      I_DECLARE => { declare_global(w[15:8], n); }
+      I_TEXT => {
+        if y[63:48] == STR { set(a, y); }
+        else if y[63:48] >= SYM { arg(0, y); help(H_TEXT, 1, back_to(TO_VALUE, ta, 0)); }
+        else { text_of(y); set(a, str(made)); }
+      }
+      I_JOIN => { join(y[31:0], z[31:0]); set(a, str(joined)); }
+      I_PIECES => { set(a, globals[n] == HOLE ? UNDEFINED : globals[n]); }
+      I_BIG => { arg(0, str(n)); help(H_BIG, 1, back_to(TO_VALUE, ta, 0)); }
+      I_NAME_IT => { if stack[a][63:48] == OBJ { name_it(stack[a][31:0], y, d & 3); } }
+      I_THIS_ONCE => { if stack[a] != HOLE { fault(F_SUPER_TWICE, UNDEFINED); } }
+      I_NOT_NONE => { if is_nullish(stack[a]) == 1 { fault(F_NONE, stack[a]); } }
+      I_PROTO => {
+        if y != NULL && y[63:48] != OBJ { return; }
+        room(512);
+        if short == 1 { no_room(); return; }
+        set_proto(stack[a][31:0], y == NULL ? 0 : y[31:0]);
+      }
+      I_GIVE_FIELDS => { give_fields(stack[a], y[31:0]); }
+      _ => { doing = FAILED; }
+    }
+  }
+  fn row_out(p: u32, d: u32) -> u32 {
+    var r: u32 = p;
+    for i: u32 in 0..4096 { if i >= d { return r; } r = heap[r + 1][31:0]; }
+    return r;
+  }
+  proc define_named(p: u32, key: u32, x: u64) {
+    find_own(p, key);
+    if holder != 0 && found == PLAIN { heap[place] = x; return; }
+    room(change_room(p));
+    if short == 1 { no_room(); return; }
+    if holder != 0 { remark(p, key, PLAIN); put_at(p, place, x); } else { add_property(p, key, x, PLAIN); }
+  }
+  proc push_element(p: u32, x: u64) { // of an array that nobody else has yet: it can also get holes
+    let i: u32 = length_of(p);
+    let more: u32 = element_room(p, i);
+    if more != 0 { room(more); if short == 1 { no_room(); return; } }
+    if x == HOLE { set_length(p, i + 1); } else { add_element(p, i, x, PLAIN); }
+  }
+  proc delete(to: u32, v: u64, k: u64, strictly: u1) {
+    if is_nullish(v) == 1 { fault(F_GET, k); return; }
+    to_key(k);
+    if v[63:48] != OBJ || key_way == 2 || kind_of(v[31:0]) == PROXY {
+      arg(0, v);
+      arg(1, k);
+      arg(2, bool(strictly));
+      help(H_DELETE, 3, back_to(TO_VALUE, to, 0));
+      return;
+    }
+    let p: u32 = v[31:0];
+    let q: u32 = key_way == 1 ? 0 : key_p;
+    if key_way == 1 { find_own_element(p, key_i); } else { find_own(p, key_p); }
+    if holder == 0 && strange == 0 || (strange == NUMBERS && found == 0) { set(fp + to, TRUE); return; }
+    if holder == 0 || found & CHANGE == 0 || strange == NUMBERS {
+      if strictly == 1 { fault(F_DELETE, k); }
+      set(fp + to, FALSE);
+      return;
+    }
+    if q == 0 { remove_element(p, key_i); }
+    else { room(512); if short == 1 { no_room(); return; } remove_property(p, q); }
+    set(fp + to, TRUE);
+  }
+  proc get_super(to: u32, home: u64, k: u64, this: u64) {
+    to_key(k);
+    let p: u32 = proto_of(home[31:0]);
+    if key_way == 2 || p == 0 || kind_of(p) == PROXY {
+      if p == 0 { fault(F_GET, k); return; }
+      arg(0, obj(p));
+      arg(1, k);
+      arg(2, this);
+      help(H_GET, 3, back_to(TO_VALUE, to, 0));
+      return;
+    }
+    if key_way == 1 { find_element(p, key_i); } else { find(p, key_p); }
+    deliver(to, k, this);
+  }
+  proc put_super(home: u64, k: u64, x: u64, this: u64) {
+    let p: u32 = proto_of(home[31:0]);
+    arg(0, p == 0 ? NULL : obj(p));
+    arg(1, k);
+    arg(2, x);
+    arg(3, this);
+    arg(4, bool(is_strict()));
+    help(H_PUT, 5, back_to(TO_NONE, 0, 0));
+  }
+  // A call with the arguments in an array.
+  proc spread_call(base: u32, list: u64, makes: u1, nt: u32, to: u32) {
+    let l: u32 = list[31:0];
+    let n: u32 = length_of(l);
+    let e: u32 = elements_of(l);
+    if base + n + 16384 >= STACK { fault(F_STACK, UNDEFINED); return; }
+    ready(base, 1);
+    for i: u32 in 0..STACK {
+      if i < n {
+        let v: u64 = e == 0 || i + 1 >= size_of(e) ? HOLE : heap[e + 1 + i];
+        stack[base + 4 + i] = v == HOLE ? UNDEFINED : v;
+      } else {
+        ready(base, n);
+        if makes == 1 { construct(base, n, nt, to); } else { call_value(base, n, back_to(TO_VALUE, to, 0)); }
+        return;
+      }
+    }
+  }
+
+  // ----- the start, and the embedder
+
+  // The machine's own function is number 0, whose code is at 0: 1 calls value 4, 3 calls it with an argument; then nothing runs.
+  // The machine may have run before.
+  proc clean() {
+    for i: u32 in 0..ATOMS { atoms[i] = 0; }
+    for i: u32 in 0..4096 { global_first[i] = 0; }
+    for i: u32 in 0..FOUND { found_key[i] = 0; }
+    for i: u32 in 0..8192 { v_first[i] = 0; }
+    for i: u32 in 0..64 { kept[i] = 0; }
+    for i: u32 in 0..HELPERS { helpers[i] = 0; }
+    for i: u32 in 0..PROTOS { protos[i] = 0; }
+    shape_info[0] = 0; shape_prop[0] = 0; shape_first[0] = 0;
+    answer = 0; once_a = 0; once_b = 0; once_c = 0;
+    extra = 0; above = 0; caught = 0; resumed = 0; compiling = 0; stage = 0; bad = 0; buf_n = 0; changes = 0;
+    node_n = 0; calls = 0; scope_n = 0; var_n = 0; ref_n = 0; label_n = 0; jump_n = 0; catch_n = 0; way_n = 0; exit_n = 0; pushed = 0;
+  }
+  proc boot() {
+    clean();
+    start_sweep();
+    heap[0] = head(FREE, 0, 2, 0);
+    heap[2] = head(FREE, 0, UPPER - 2, 0);
+    heap[UPPER] = head(FREE, 0, HEAP - UPPER, 0);
+    room(CHARS - 2 + 1024 + 6 * NAMES_N);
+    make(VALUES, STAYS, CHARS - 2, 0);
+    for i: u32 in 0..256 {
+      make(STR8, STAYS, 4, 0);
+      heap[made + 1] = 1;
+      heap[made + 2] = zext(i, 64);
+      heap[made + 3] = 0;
+    }
+    boot_names();
+    for i: u32 in 0..256 { atomize(CHARS + 4 * i); }
+    for i: u32 in 0..NAMES_N {
+      atomize(NAMED + 6 * i);
+      heap[NAMED + 6 * i + 1] = heap[NAMED + 6 * i + 1] | (i > 0 && i <= zext(W_LAST, 32) ? zext(i, 64) << 24 : 0);
+    }
+    shape_n = 1;
+    global_n = 1;
+    code_n = 8;
+    fn_n = 1;
+    fn_regs[0] = 12;
+    fn_marks[0] = STRICT;
+    code[0] = zext(I_END, 64);
+    code[1] = cat(32'd0, 12'd4, 12'd4, I_CALL);
+    code[2] = zext(I_END, 64);
+    code[3] = cat(20'd0, 12'd1, 12'd4, 12'd4, I_CALL);
+    code[4] = zext(I_END, 64);
+    func = 0;
+    fp = 0;
+    pc = 1;
+    for i: u32 in 0..12 { stack[i] = UNDEFINED; }
+    for i: u32 in 0..OWN_LIBRARY_BYTES { source[i] = zext(OWN_LIBRARY[i], 16); }
+    boot_objects();
+    src_at = 0;
+    src_end = OWN_LIBRARY_BYTES;
+    source_n = OWN_LIBRARY_BYTES + 1;
+    start_compile(4, 2, 1);
+  }
+  const W_LAST: u8 = 50;
+  proc boot_names() {
+    var from: u32 = 0;
+    for i: u32 in 0..NAMES_N {
+      make(STR8, STAYS, 6, 0);
+      let p: u32 = made;
+      heap[p + 1] = 0;
+      for j: u32 in 2..6 { heap[p + j] = 0; }
+      boot_name(p, from);
+      from = from + len_of(p) + 1;
+    }
+  }
+  proc boot_name(p: u32, from: u32) {
+    for j: u32 in 0..33 {
+      let c: u8 = NAMES[from + j];
+      if c == 0 { heap[p + 1] = zext(j, 64); return; }
+      put_unit(p, j, zext(c, 16));
+    }
+  }
+  // The prototypes that everything else needs. The library fills them.
+  proc boot_objects() {
+    room(4096);
+    make_object(OBJECT, 0, 4, 0);
+    protos[P_OBJECT] = made;
+    make_object(OBJECT, 0, 4, protos[P_OBJECT]);
+    protos[P_FUNCTION] = made;
+    make_object(ARRAY, SPECIAL, 4, protos[P_OBJECT]);
+    protos[P_ARRAY] = made;
+    for i: u5 in 3..14 {
+      let boxes: u1 = i == P_STRING || i == P_NUMBER || i == P_BOOLEAN;
+      make_object(boxes == 1 ? BOXED : OBJECT, i == P_STRING ? SPECIAL : 0, boxes == 1 ? 8 : 4, protos[i >= P_ASYNC ? P_FUNCTION : P_OBJECT]);
+      if boxes == 1 { heap[made + 3] = i == P_STRING ? str(NAMED) : (i == P_NUMBER ? int_of(0) : FALSE); }
+      protos[i] = made;
+    }
+    make_object(OBJECT, 0, 4, protos[P_OBJECT]);
+    protos[P_RESULT] = made;
+    add_property(made, A_value, UNDEFINED, PLAIN);
+    add_property(protos[P_RESULT], A_done, UNDEFINED, PLAIN);
+    make_object(GLOBAL, SPECIAL, 4, protos[P_OBJECT]);
+    global_object = made;
+    kept[K_GLOBAL] = obj(made);
+    fn_marks[0] = STRICT;
+  }
+  const K_GLOBAL: u32 = 4;
+  proc call_woken() {
+    if helpers[H_WOKEN] == 0 { return; }
+    stack[4] = obj(helpers[H_WOKEN]);
+    stack[7] = UNDEFINED;
+    pc = 1;
+    doing = RUN;
+  }
+  reg ask_to: u32;
+  proc answered() {
+    if doing == THROW { throw(answer); } else { stack[ask_to] = answer; }
+    answer = UNDEFINED;
+    doing = RUN;
+  }
+}

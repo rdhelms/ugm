@@ -1,0 +1,630 @@
+// Objects and their properties.
+//
+// A property has a key, which is an atom or a symbol, or for an element the number of an array's index; a value; and what may
+// be done with it: WRITE, SHOWN (it is enumerable), CHANGE (configurable), or CALLS: its value is the getter and the setter, a PAIR.
+//
+// A shape is a number. It adds one property to another shape, or it is the first of a prototype, without properties.
+// The values of an object of it are in a row, the first one added in word 1. An object of shape 0 has a table: word 1 of its values
+// is the TABLE, and the value of the table's entry i is in word i + 2. A table is: how many entries it has, and how many of
+// them are gone (63..32); 2^b places (31..0: b; 63..32: how many entries it has room for); the entries, each a key (31..0), its marks (39..32)
+// and the next entry of the same place (63..40, counted from 1); and the places, each the first entry of it. An entry that is
+// gone has the key 0. INDICES is such a table whose keys are numbers of elements, counted from 1.
+//
+// Elements are a row of values, element i in word i + 1, HOLE where there is none, or with the mark SPARSE a table as above.
+
+extend javascript {
+  const WRITE: u8 = 1;
+  const SHOWN: u8 = 2;
+  const CHANGE: u8 = 4;
+  const CALLS: u8 = 8;
+  const PLAIN: u8 = 7;
+
+  const SHAPES: u32 = 65536;
+  mem shape_info: u64[SHAPES];    // the prototype (63..40), how many properties (39..24), the shape that it adds to (23..0)
+  mem shape_prop: u64[SHAPES];    // the key (63..32), the marks (31..24), the next shape with the same place in shape_first (23..0)
+  mem shape_first: u32[SHAPES];
+  reg shape_n: u32;
+  const MOST_SHAPED: u32 = 64;    // properties of an object that has a shape
+
+  reg shape: u32;
+  // The shape that adds a property to shape s, or with key 0 the first one of prototype s: `shape`, 0 if there can be no more.
+  proc shape_with(s: u32, key: u32, marks: u8) {
+    let k: u32 = mixed(s ^ (zext(marks, 32) << 24), zext(key, 64)) & (SHAPES - 1);
+    find_shape(shape_first[k], s, key, marks);
+    if shape != 0 || shape_n == SHAPES { return; }
+    shape = shape_n;
+    shape_n = shape_n + 1;
+    if key == 0 { shape_info[shape] = cat(s[23:0], 40'd0); }
+    else { shape_info[shape] = cat(shape_info[s][63:40], shape_info[s][39:24] + 1, s[23:0]); }
+    shape_prop[shape] = cat(key, marks, shape_first[k][23:0]);
+    shape_first[k] = shape;
+  }
+  proc find_shape(from: u32, s: u32, key: u32, marks: u8) {
+    shape = from;
+    for i: u32 in 0..SHAPES {
+      if shape == 0 { return; }
+      let p: u64 = shape_prop[shape];
+      let o: u64 = shape_info[shape];
+      if p[63:32] == key && p[31:24] == marks && (key == 0 ? o[63:40] == s[23:0] && o[39:24] == 0 : o[23:0] == s[23:0] && o[39:24] != 0) { return; }
+      shape = zext(p[23:0], 32);
+    }
+  }
+
+  fn proto_of(p: u32) -> u32 { return heap[p + 2][63:32]; }
+  fn length_of(p: u32) -> u32 { return heap[p + 2][31:0]; }
+  proc set_length(p: u32, n: u32) { heap[p + 2] = cat(heap[p + 2][63:32], n); }
+  fn values_of(p: u32) -> u32 { return heap[p + 1][31:0]; }
+  fn elements_of(p: u32) -> u32 { return heap[p + 1][63:32]; }
+  fn is_object(v: u64) -> u1 { return v[63:48] == OBJ; }
+
+  // A new object with `size` words, for which there is room, as for 4 words more.
+  proc make_object(kind: u8, marks: u7, size: u32, proto: u32) {
+    if proto != 0 && has_mark(proto, AHEAD) == 0 { set_mark(proto, AHEAD); }
+    shape_with(proto, 0, 0);
+    if shape == 0 { make_table(TABLE, 4); }
+    let table: u32 = made;
+    make(kind, marks, size, shape);
+    heap[made + 1] = 0;
+    heap[made + 2] = cat(proto, 32'd0);
+    if size > 3 { heap[made + 3] = UNDEFINED; }
+    if size > 4 { for i: u32 in 4..12 { if i < size { heap[made + i] = UNDEFINED; } } }
+    if shape == 0 {
+      let o: u32 = made;
+      make_filled(VALUES, 6, UNDEFINED);
+      heap[made + 1] = ref(table);
+      heap[o + 1] = zext(made, 64);
+      made = o;
+    }
+  }
+  const OBJECT_ROOM: u32 = 48;    // what a new object may need at most
+
+  // ----- tables
+
+  proc make_table(kind: u8, most: u32) { // for `most` entries, a power of 2; there is room for 3 + 2 * most words
+    make(kind, 0, 3 + 2 * most, 0);
+    heap[made + 1] = 0;
+    heap[made + 2] = cat(most, most);
+    let t: u32 = made;
+    for i: u32 in 0..HEAP { if i >= most { return; } heap[t + 3 + most + i] = 0; }
+  }
+  fn table_most(t: u32) -> u32 { return heap[t + 2][63:32]; }
+  fn table_n(t: u32) -> u32 { return heap[t + 1][31:0]; }
+  fn table_place(t: u32, key: u32) -> u32 {
+    let m: u32 = table_most(t);
+    let h: u32 = key * 0x9E3779B1;
+    return t + 3 + m + ((h ^ (h >> 15)) & (m - 1));
+  }
+  // Which entry has a key, counted from 1; 0: none.
+  fn table_find(t: u32, key: u32) -> u32 {
+    var e: u32 = heap[table_place(t, key)][31:0];
+    for i: u32 in 0..HEAP {
+      if e == 0 { return 0; }
+      let w: u64 = heap[t + 2 + e];
+      if w[31:0] == key { return e; }
+      e = zext(w[63:40], 32);
+    }
+    return 0;
+  }
+  // Another entry, for which the table has room: number `entry`, counted from 1.
+  reg entry: u32;
+  proc table_add(t: u32, key: u32, marks: u8) {
+    let n: u32 = table_n(t);
+    let at: u32 = table_place(t, key);
+    heap[t + 3 + n] = cat(heap[at][23:0], marks, key);
+    entry = n + 1;
+    heap[at] = zext(entry, 64);
+    heap[t + 1] = cat(heap[t + 1][63:32], entry);
+  }
+  proc table_remove(t: u32, e: u32) {
+    let w: u64 = heap[t + 2 + e];
+    let at: u32 = table_place(t, w[31:0]);
+    heap[t + 1] = cat(heap[t + 1][63:32] + 1, heap[t + 1][31:0]);
+    unchain(t, at, e, w[63:40]);
+    heap[t + 2 + e] = 0;
+  }
+  proc unchain(t: u32, at: u32, e: u32, next: u24) {
+    if heap[at][31:0] == e { heap[at] = zext(next, 64); return; }
+    var p: u32 = heap[at][31:0];
+    for i: u32 in 0..HEAP {
+      let w: u64 = heap[t + 2 + p];
+      if zext(w[63:40], 32) == e { heap[t + 2 + p] = cat(next, w[39:0]); return; }
+      p = zext(w[63:40], 32);
+      if p == 0 { return; }
+    }
+  }
+  // Table t, whose values are in row v from word 2 on, with room for more entries, and without those that are gone: `made` is the new
+  // row of values, whose word 1 is the new table. There is room for it: table_room.
+  fn table_room(t: u32) -> u32 { return 8 + 3 * table_more(t); }
+  fn table_more(t: u32) -> u32 {
+    let left: u32 = table_n(t) - heap[t + 1][63:32];
+    var m: u32 = 8;
+    for i: u32 in 0..24 { if m < left + (left >> 1) + 2 { m = m << 1; } }
+    return m;
+  }
+  proc table_grow(t: u32, v: u32) {
+    let most: u32 = table_more(t);
+    make_table(kind_of(t), most);
+    let u: u32 = made;
+    make_filled(VALUES, most + 2, UNDEFINED);
+    let w: u32 = made;
+    heap[w + 1] = ref(u);
+    let n: u32 = table_n(t);
+    for i: u32 in 0..HEAP {
+      if i >= n { return; }
+      let e: u64 = heap[t + 3 + i];
+      if e[31:0] != 0 {
+        table_add(u, e[31:0], e[39:32]);
+        heap[w + 1 + entry] = heap[v + 2 + i];
+      }
+    }
+  }
+
+  // ----- finding a property
+
+  // What was found: `holder`, the object that has it (0: none, or `strange`), where its value is (`place`: in `heap`, or for
+  // a GLOBAL in `globals`), and its marks.
+  reg holder: u32;
+  reg place: u32;
+  reg found: u8;
+  // The property is one that is not kept as a value: 1 the length of an array, 2 a unit of a string or its length,
+  // 3 an element of a TYPED array, 4 what a PROXY says.
+  reg strange: u3;
+  reg strange_at: u32;            // the object that has it
+  const LENGTH: u3 = 1;
+  const UNITS: u3 = 2;
+  const NUMBERS: u3 = 3;
+  const ASKS: u3 = 4;
+
+  const FOUND: u32 = 16384;
+  mem found_key: u64[FOUND];      // the shape (63..32) and the key of what was found before,
+  mem found_at: u64[FOUND];       // the holder (63..40; 0: the object itself; all ones: none has it), the word of its values (39..24), the marks (23..16),
+                                  // and `changes` then, if it was not found in the object itself
+  reg changes: u16;               // counts the changes of objects that are prototypes
+  proc note_change(p: u32) { if has_mark(p, AHEAD) == 1 { count_change(); } }
+  proc count_change() {
+    changes = changes + 1;
+    if changes == 0 { for i: u32 in 0..FOUND { found_key[i] = 0; } }
+  }
+
+  fn found_slot(s: u32, key: u32) -> u14 { return (s * 0x9E3B ^ (key >> 1) ^ (key >> 13))[13:0]; }
+
+  // Property `key` of object p or of what it inherits from.
+  proc find(p: u32, key: u32) {
+    let h: u64 = heap[p];
+    strange = 0;
+    if h[49] == 0 && h[23:0] != 0 {
+      let k: u64 = cat(8'd0, h[23:0], key);
+      let c: u14 = found_slot(k[63:32], key);
+      let f: u64 = found_at[c];
+      if found_key[c] == k && (f[63:40] == 0 || f[15:0] == changes) {
+        found = f[23:16];
+        if f[63:40] == 0 { holder = p; place = values_of(p) + zext(f[39:24], 32); return; }
+        if f[63:40] == 0xFFFFFF { holder = 0; return; }
+        holder = zext(f[63:40], 32);
+        place = values_of(holder) + zext(f[39:24], 32);
+        return;
+      }
+      find_along(p, key);
+      if strange == 0 && (holder == 0 || kind_of(holder) != GLOBAL) {
+        found_key[c] = k;
+        found_at[c] = cat(holder == p ? 24'd0 : (holder == 0 ? 24'hFFFFFF : holder[23:0]), holder == 0 ? 16'd0 : (place - values_of(holder))[15:0], found, changes);
+      }
+      return;
+    }
+    find_along(p, key);
+  }
+  proc find_along(p: u32, key: u32) {
+    var o: u32 = p;
+    for i: u32 in 0..100000 {
+      if o == 0 { holder = 0; return; }
+      find_own(o, key);
+      if holder != 0 || strange != 0 { strange_at = o; return; }
+      o = proto_of(o);
+    }
+  }
+  // Property `key` of p itself. The key is an atom or a symbol, and no index.
+  proc find_own(p: u32, key: u32) {
+    let h: u64 = heap[p];
+    strange = 0;
+    holder = 0;
+    if h[49] == 1 {
+      find_special(p, key);
+      if holder != 0 || strange != 0 { return; }
+    }
+    find_kept(p, key);
+  }
+  // The same, but only what is kept as a value of p.
+  proc find_kept(p: u32, key: u32) {
+    holder = 0;
+    if low_of(p) == 0 {
+      let v: u32 = values_of(p);
+      if v == 0 { return; }
+      let t: u32 = heap[v + 1][31:0];
+      let e: u32 = table_find(t, key);
+      if e != 0 {
+        holder = p;
+        place = v + 1 + e;
+        found = heap[t + 2 + e][39:32];
+      }
+      return;
+    }
+    var s: u32 = zext(low_of(p), 32);
+    for i: u32 in 0..MOST_SHAPED + 1 {
+      let n: u32 = zext(shape_info[s][39:24], 32);
+      if n == 0 { return; }
+      if shape_prop[s][63:32] == key {
+        holder = p;
+        place = values_of(p) + n;
+        found = shape_prop[s][31:24];
+        return;
+      }
+      s = zext(shape_info[s][23:0], 32);
+    }
+  }
+  proc find_special(p: u32, key: u32) {
+    match kind_of(p) {
+      ARRAY => { if key == A_length { strange = LENGTH; found = has_mark(p, STILL) == 1 ? 0 : WRITE; } }
+      FUNCTION => {
+        if has_mark(p, LAZY) == 1 && (key == A_length || key == A_name || key == A_prototype) { wake_function(p); }
+      }
+      BOXED => { if key == A_length && heap[p + 3][63:48] == STR { strange = UNITS; found = 0; } }
+      GLOBAL => {
+        find_global(key, 0);
+        if global_at != 0 && globals[global_at] != HOLE {
+          holder = p;
+          place = global_at;
+          found = global_name[global_at][31:24];
+        }
+      }
+      PROXY => { strange = ASKS; }
+      TYPED => { if is_number_text(key) == 1 { strange = NUMBERS; found = 0; } }
+      _ => { }
+    }
+  }
+  fn value_at(h: u32, a: u32) -> u64 { return kind_of(h) == GLOBAL ? globals[a] : heap[a]; }
+  proc put_at(h: u32, a: u32, v: u64) { if kind_of(h) == GLOBAL { globals[a] = v; } else { heap[a] = v; } }
+
+  // ----- variables of all programs, and the properties of the global object
+
+  const GLOBALS: u32 = 16384;
+  mem globals: u64[GLOBALS];      // HOLE: not declared, or its declaration has not run
+  mem global_name: u64[GLOBALS];  // the name (23..0), the property's marks (31..24), the next with the same place in global_first (47..32), and
+                                  // whether it is a `let`, `const` or `class` of a program (48), one that is set only once (49), and whether that is declared (50)
+  mem global_first: u16[4096];
+  reg global_n: u32;
+  reg global_at: u32;
+  fn global_place(key: u32) -> u12 { return (key >> 1 ^ (key >> 13))[11:0]; }
+  // The variable of that name of a program (1), or the property of the global object (0); global_at is 0 if there is none.
+  proc find_global(key: u32, own: u1) {
+    global_at = zext(global_first[global_place(key)], 32);
+    for i: u32 in 0..GLOBALS {
+      if global_at == 0 { return; }
+      let g: u64 = global_name[global_at];
+      if zext(g[23:0], 32) == key && g[48] == own { return; }
+      global_at = zext(g[47:32], 32);
+    }
+  }
+  proc add_global(key: u32, own: u1) {
+    if global_n == GLOBALS { global_at = 0; fault(F_MEMORY, UNDEFINED); return; }
+    let k: u12 = global_place(key);
+    globals[global_n] = HOLE;
+    global_name[global_n] = cat(15'd0, own, global_first[k], PLAIN, key[23:0]);
+    global_first[k] = global_n[15:0];
+    global_at = global_n;
+    global_n = global_n + 1;
+  }
+  // What a name means in a program: its number, which stays.
+  proc global_of(key: u32) {
+    find_global(key, 1);
+    if global_at == 0 { find_global(key, 0); }
+    if global_at == 0 { add_global(key, 0); }
+  }
+
+  // ----- changing properties. `done`: it could be done
+
+  reg done: u1;
+  // How much room a change needs at most.
+  fn change_room(p: u32) -> u32 {
+    let v: u32 = values_of(p);
+    if low_of(p) != 0 || v == 0 { return 512; }
+    return 32 + table_room(heap[v + 1][31:0]);
+  }
+
+  // Another property of p, which has none of that key. There is room.
+  proc add_property(p: u32, key: u32, value: u64, marks: u8) {
+    done = 1;
+    if has_mark(p, AHEAD) == 1 { count_change(); }
+    if kind_of(p) == GLOBAL {
+      find_global(key, 0);
+      if global_at == 0 { add_global(key, 0); }
+      if global_at == 0 { return; }
+      globals[global_at] = value;
+      global_name[global_at] = cat(global_name[global_at][63:32], marks, key[23:0]);
+      return;
+    }
+    let s: u32 = low_of(p);
+    if s != 0 {
+      let n: u32 = zext(shape_info[s][39:24], 32);
+      shape = 0;
+      if n < MOST_SHAPED { shape_with(s, key, marks); }
+      if shape != 0 {
+        let v: u32 = values_of(p);
+        if v == 0 || n + 1 >= size_of(v) {
+          make_filled(VALUES, n == 0 ? 6 : n * 2 + 2, UNDEFINED);
+          copy_words(made + 1, v + 1, n);
+          heap[p + 1] = cat(heap[p + 1][63:32], made);
+        }
+        heap[values_of(p) + n + 1] = value;
+        set_low(p, shape);
+        return;
+      }
+      to_table(p);
+    }
+    let v: u32 = values_of(p);
+    let t: u32 = v == 0 ? 0 : heap[v + 1][31:0];
+    if t == 0 || table_n(t) == table_most(t) {
+      if t == 0 { make_table(TABLE, 8); let u: u32 = made; make_filled(VALUES, 10, UNDEFINED); heap[made + 1] = ref(u); }
+      else { table_grow(t, v); }
+      heap[p + 1] = cat(heap[p + 1][63:32], made);
+    }
+    let w: u32 = values_of(p);
+    table_add(heap[w + 1][31:0], key, marks);
+    heap[w + 1 + entry] = value;
+  }
+  proc copy_words(to: u32, from: u32, n: u32) {
+    for i: u32 in 0..HEAP { if i >= n { return; } heap[to + i] = heap[from + i]; }
+  }
+  // p gets a table in place of a shape. There is room for 512 words.
+  proc to_table(p: u32) {
+    if low_of(p) == 0 { return; }
+    var s: u32 = low_of(p);
+    let n: u32 = zext(shape_info[s][39:24], 32);
+    var most: u32 = 8;
+    for i: u32 in 0..8 { if most < n + 2 { most = most << 1; } }
+    make_table(TABLE, most);
+    let t: u32 = made;
+    make_filled(VALUES, most + 2, UNDEFINED);
+    heap[made + 1] = ref(t);
+    copy_words(made + 2, values_of(p) + 1, n);
+    for i: u32 in 0..MOST_SHAPED { if i < n { parts[n - 1 - i] = s; s = zext(shape_info[s][23:0], 32); } }
+    for i: u32 in 0..MOST_SHAPED { if i < n { let q: u64 = shape_prop[parts[i]]; table_add(t, q[63:32], q[31:24]); } }
+    heap[p + 1] = cat(heap[p + 1][63:32], made);
+    set_low(p, 0);
+  }
+  // Other marks for the property that was found in p itself.
+  proc remark(p: u32, key: u32, marks: u8) {
+    if found == marks { return; }
+    if has_mark(p, AHEAD) == 1 { count_change(); }
+    if kind_of(p) == GLOBAL {
+      global_name[place] = cat(global_name[place][63:32], marks, global_name[place][23:0]);
+      return;
+    }
+    to_table(p);
+    let v: u32 = values_of(p);
+    let t: u32 = heap[v + 1][31:0];
+    let e: u32 = table_find(t, key);
+    heap[t + 2 + e] = cat(heap[t + 2 + e][63:40], marks, key);
+    place = v + 1 + e;
+  }
+  proc remove_property(p: u32, key: u32) { // which was found in p itself
+    if has_mark(p, AHEAD) == 1 { count_change(); }
+    if kind_of(p) == GLOBAL { globals[place] = HOLE; return; }
+    to_table(p);
+    let v: u32 = values_of(p);
+    let t: u32 = heap[v + 1][31:0];
+    let e: u32 = table_find(t, key);
+    table_remove(t, e);
+    heap[v + 1 + e] = UNDEFINED;
+  }
+  proc set_proto(p: u32, proto: u32) {
+    if proto != 0 { set_mark(proto, AHEAD); }
+    if has_mark(p, AHEAD) == 1 { count_change(); }
+    heap[p + 2] = cat(proto, heap[p + 2][31:0]);
+    var s: u32 = low_of(p);
+    if s == 0 { return; }
+    // The same properties, from the prototype's first shape on.
+    let n: u32 = zext(shape_info[s][39:24], 32);
+    for i: u32 in 0..MOST_SHAPED { if i < n { parts[n - 1 - i] = s; s = zext(shape_info[s][23:0], 32); } }
+    shape_with(proto, 0, 0);
+    for i: u32 in 0..MOST_SHAPED { if i < n && shape != 0 { let q: u64 = shape_prop[parts[i]]; shape_with(shape, q[63:32], q[31:24]); } }
+    if shape == 0 { to_table(p); } else { set_low(p, shape); }
+  }
+
+  // ----- elements
+
+  // Element i of p itself, for the reasons above in `strange`.
+  proc find_own_element(p: u32, i: u32) {
+    let h: u64 = heap[p];
+    strange = 0;
+    holder = 0;
+    let e: u32 = elements_of(p);
+    if h[51] == 1 { // SPARSE
+      let t: u32 = heap[e + 1][31:0];
+      let k: u32 = table_find(t, i + 1);
+      if k != 0 {
+        holder = p;
+        place = e + 1 + k;
+        found = heap[t + 2 + k][39:32];
+      }
+      return;
+    }
+    if e != 0 && i + 1 < size_of(e) && heap[e + 1 + i] != HOLE {
+      holder = p;
+      place = e + 1 + i;
+      found = PLAIN;
+      return;
+    }
+    if h[49] == 1 {
+      match kind_of(p) {
+        BOXED => { if heap[p + 3][63:48] == STR && i < len_of(heap[p + 3][31:0]) { strange = UNITS; found = SHOWN; } }
+        TYPED => { strange = NUMBERS; found = i < typed_n(p) ? PLAIN : 0; }
+        PROXY => { strange = ASKS; }
+        _ => { }
+      }
+    }
+  }
+  proc find_element(p: u32, i: u32) {
+    var o: u32 = p;
+    for j: u32 in 0..100000 {
+      if o == 0 { holder = 0; return; }
+      find_own_element(o, i);
+      if holder != 0 || strange != 0 { strange_at = o; return; }
+      o = proto_of(o);
+    }
+  }
+  fn element_room(p: u32, i: u32) -> u32 { // what add_element needs at most
+    let e: u32 = elements_of(p);
+    if has_mark(p, SPARSE) == 1 { return 32 + table_room(heap[e + 1][31:0]); }
+    let have: u32 = e == 0 ? 0 : size_of(e) - 1;
+    if i < have { return 0; }
+    if i <= have + (have >> 1) + 1024 { return i + (i >> 1) + 16; }
+    return 40 + 5 * have;
+  }
+  // Another element of p, which has none of that number and is no TYPED array; there is room.
+  proc add_element(p: u32, i: u32, value: u64, marks: u8) {
+    done = 1;
+    if i >= length_of(p) { set_length(p, i + 1); }
+    if marks != PLAIN && has_mark(p, SPARSE) == 0 { to_sparse(p); }
+    var e: u32 = elements_of(p);
+    if has_mark(p, SPARSE) == 0 {
+      let have: u32 = e == 0 ? 0 : size_of(e) - 1;
+      if i < have { heap[e + 1 + i] = value; return; }
+      if i <= have + (have >> 1) + 1024 {
+        make_filled(VALUES, i + (i >> 1) + 8, HOLE);
+        copy_words(made + 1, e + 1, have);
+        heap[p + 1] = cat(made, heap[p + 1][31:0]);
+        heap[made + 1 + i] = value;
+        return;
+      }
+      to_sparse(p);
+      e = elements_of(p);
+    }
+    var t: u32 = heap[e + 1][31:0];
+    if table_n(t) == table_most(t) {
+      table_grow(t, e);
+      e = made;
+      t = heap[e + 1][31:0];
+      heap[p + 1] = cat(e, heap[p + 1][31:0]);
+    }
+    table_add(t, i + 1, marks);
+    heap[e + 1 + entry] = value;
+  }
+  fn sparse_room(p: u32) -> u32 { return 40 + 5 * (elements_of(p) == 0 ? 0 : size_of(elements_of(p))); }
+  proc to_sparse(p: u32) { // there is room: sparse_room
+    if has_mark(p, SPARSE) == 1 { return; }
+    let e: u32 = elements_of(p);
+    let have: u32 = e == 0 ? 0 : size_of(e) - 1;
+    var most: u32 = 8;
+    for i: u32 in 0..24 { if most < have + 2 { most = most << 1; } }
+    make_table(INDICES, most);
+    let t: u32 = made;
+    make_filled(VALUES, most + 2, UNDEFINED);
+    let v: u32 = made;
+    heap[v + 1] = ref(t);
+    fill_table(t, v, e, have);
+    heap[p + 1] = cat(v, heap[p + 1][31:0]);
+    set_mark(p, SPARSE);
+  }
+  proc fill_table(t: u32, v: u32, e: u32, n: u32) {
+    for i: u32 in 0..HEAP {
+      if i >= n { return; }
+      if heap[e + 1 + i] != HOLE { table_add(t, i + 1, PLAIN); heap[v + 1 + entry] = heap[e + 1 + i]; }
+    }
+  }
+  proc remark_element(p: u32, i: u32, marks: u8) { // that was found in p itself; there is room: sparse_room
+    if found == marks { return; }
+    to_sparse(p);
+    let e: u32 = elements_of(p);
+    let t: u32 = heap[e + 1][31:0];
+    let k: u32 = table_find(t, i + 1);
+    heap[t + 2 + k] = cat(heap[t + 2 + k][63:40], marks, heap[t + 2 + k][31:0]);
+    place = e + 1 + k;
+  }
+  proc remove_element(p: u32, i: u32) {
+    if has_mark(p, SPARSE) == 0 { heap[place] = HOLE; return; }
+    let e: u32 = elements_of(p);
+    let t: u32 = heap[e + 1][31:0];
+    let k: u32 = table_find(t, i + 1);
+    table_remove(t, k);
+    heap[e + 1 + k] = UNDEFINED;
+  }
+  // The length of an array becomes n: elements from there on go, down to the first that may not be removed. `done` if all could.
+  proc shorten(p: u32, n: u32) {
+    done = 1;
+    let e: u32 = elements_of(p);
+    let was: u32 = length_of(p);
+    set_length(p, n);
+    if e == 0 || n >= was { return; }
+    if has_mark(p, SPARSE) == 0 { empty(e, n, was < size_of(e) - 1 ? was : size_of(e) - 1); return; }
+    let t: u32 = heap[e + 1][31:0];
+    stuck(t, n);
+    drop_from(e, t, length_kept);
+    if length_kept != n { set_length(p, length_kept); done = 0; }
+  }
+  reg length_kept: u32;
+  proc empty(e: u32, from: u32, to: u32) { for i: u32 in 0..HEAP { if from + i >= to { return; } heap[e + 1 + from + i] = HOLE; } }
+  proc stuck(t: u32, n: u32) {
+    length_kept = n;
+    for i: u32 in 0..HEAP {
+      if i >= table_n(t) { return; }
+      let w: u64 = heap[t + 3 + i];
+      if w[31:0] > length_kept && (w[39:32] & CHANGE) == 0 { length_kept = w[31:0]; }
+    }
+  }
+  proc drop_from(e: u32, t: u32, n: u32) {
+    for i: u32 in 0..HEAP {
+      if i >= table_n(t) { return; }
+      if heap[t + 3 + i][31:0] > n { table_remove(t, i + 1); heap[e + 2 + i] = UNDEFINED; }
+    }
+  }
+
+  // ----- functions
+
+  // Gives a function the properties that every function has from the start, now that they are asked for. It can collect garbage, so
+  // that who looks for a property of a function has no new object yet that nothing else knows.
+  proc wake_function(p: u32) {
+    room(512);
+    clear_mark(p, LAZY);
+    clear_mark(p, SPECIAL);
+    let f: u32 = heap[p + 4][31:0];
+    let was: u16 = changes;
+    add_property(p, A_length, int_of(zext(fn_length[f], 32)), CHANGE);
+    add_property(p, A_name, str(fn_name[f] == 0 ? NAMED : fn_name[f]), CHANGE);
+    if fn_marks[f] & MAKES != 0 && fn_marks[f] & OF_CLASS == 0 || fn_marks[f] & YIELDS != 0 {
+      let gives: u1 = fn_marks[f] & YIELDS != 0;
+      make_object(OBJECT, 0, 4, gives == 0 ? protos[P_OBJECT] : (fn_marks[f] & WAITS != 0 ? protos[P_ASYNC_GENERATOR] : protos[P_GENERATOR]));
+      let o: u32 = made;
+      if gives == 0 { add_property(o, A_constructor, obj(p), WRITE | CHANGE); }
+      add_property(p, A_prototype, obj(o), WRITE);
+    }
+  }
+  const PROTOS: u32 = 32;
+  mem protos: u32[PROTOS];        // the prototypes that the machine itself gives to objects
+  const P_OBJECT: u5 = 0;
+  const P_FUNCTION: u5 = 1;
+  const P_ARRAY: u5 = 2;
+  const P_STRING: u5 = 3;
+  const P_NUMBER: u5 = 4;
+  const P_BOOLEAN: u5 = 5;
+  const P_SYMBOL: u5 = 6;
+  const P_BIGINT: u5 = 7;
+  const P_REGEXP: u5 = 8;
+  const P_GENERATOR: u5 = 9;
+  const P_ASYNC_GENERATOR: u5 = 10;
+  const P_ASYNC: u5 = 11;         // of the functions of each kind
+  const P_GENERATORS: u5 = 12;
+  const P_ASYNC_GENERATORS: u5 = 13;
+  const P_RESULT: u5 = 14;        // no prototype, but an object whose shape is that of what `next` returns
+
+  // What a primitive value has its properties from.
+  fn proto_of_value(v: u64) -> u32 {
+    match v[63:48] {
+      OBJ => { return proto_of(v[31:0]); }
+      STR => { return protos[P_STRING]; }
+      SYM => { return protos[P_SYMBOL]; }
+      BIG => { return protos[P_BIGINT]; }
+      ONE => { return v == TRUE || v == FALSE ? protos[P_BOOLEAN] : 0; }
+      _ => { return protos[P_NUMBER]; }
+    }
+  }
+}

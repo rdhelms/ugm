@@ -53,6 +53,8 @@ import { windowsOpengl } from './windows-opengl.ts';
 import { windowsRecorded } from './windows-recorded.ts';
 import { javaPhonePictures } from './java-phone-pictures.ts';
 import { javaPrograms } from './java-programs.ts';
+import { javascriptTest262 } from './javascript-test262.ts';
+import { webPageCanvas } from './web-page-canvas.ts';
 import { luaCompiler } from './lua-compiler.ts';
 import { luaPico8 } from './lua-pico8.ts';
 import { luaPico8Angles } from './lua-pico8-angles.ts';
@@ -446,7 +448,7 @@ export const CHECKS: Check[] = [
   colecovisionWiring, sharedComponentCheck('colecovision-z80-of-master-system', 'colecovision', 'master-system', 'z80'),
   gameGearWiring, sharedComponentCheck('game-gear-z80-of-master-system', 'game-gear', 'master-system', 'z80'),
   uxnOpctest, uxnSystemTest, uxnConsoleTest, uxnFileTest,
-  flashRuffle, flashRuffle3, flashShumway, flashAdobeEcma3, flashAdobeAs3, flashAdobeOther, scratchRecorded, windowsRecorded, windowsOpengl, javaPrograms, javaPhonePictures, luaCompiler, luaPrograms, luaTestsuite, luaPico8, luaPico8Angles, tic80Core,
+  flashRuffle, flashRuffle3, flashShumway, flashAdobeEcma3, flashAdobeAs3, flashAdobeOther, scratchRecorded, windowsRecorded, windowsOpengl, javaPrograms, javaPhonePictures, javascriptTest262, webPageCanvas, luaCompiler, luaPrograms, luaTestsuite, luaPico8, luaPico8Angles, tic80Core,
   pico8Recordings, pico8Zepto8, pico8Fake08, webassemblyTestsuite, wasm4Runtime, wasm4Sound,
   v20SingleStep, v20SingleStepClocks, i8088SingleStep, sharedComponentCheck('x86-x86-of-i8088', 'x86', 'i8088', 'x86'),
   i386SingleStep,

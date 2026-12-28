@@ -1,0 +1,43 @@
+// JavaScript's machine alone, for programs that only calculate and print.
+
+component javascript_bench {
+  in given_n: u32;                // bytes of the program, which are in vm.given; it waits until there are some
+  in time: u64;
+  out resting: u1;
+  mem heap: u64[4194304];
+  mem stack: u64[262144];
+  mem printed: u16[1048576];      // the units that the program printed last
+  reg printed_n: u32;             // how many it ever printed
+  reg doing: u4;
+  reg asked: u8;
+  reg ask_at: u32;
+  reg answer: u64;
+  inst vm: javascript(heap = heap, stack = stack, doing = doing, asked = asked, ask_at = ask_at, answer = answer);
+  comb {
+    vm.wake = 0;
+    vm.time = time;
+    vm.steps_time = time;
+    resting = doing == javascript.REST || doing == javascript.FAILED;
+  }
+  fn unit(p: u32, i: u32) -> u16 {
+    if heap[p][63:56] == javascript.STR8 { return zext((heap[p + 2 + (i >> 3)] >> cat(i[2:0], 3'd0))[7:0], 16); }
+    return (heap[p + 2 + (i >> 2)] >> cat(i[1:0], 4'd0))[15:0];
+  }
+  proc print(p: u32, n: u32) { for i: u32 in 0..1048576 { if i >= n { return; } printed[(printed_n + i)[19:0]] = unit(p, i); } }
+  tick {
+    if doing == javascript.ASK {
+      answer = javascript.UNDEFINED;
+      match asked {
+        0 => { if given_n == 0 { return; } answer = cat(javascript.INT, 16'd0, given_n); }
+        1 => { // print a string without parts
+          let p: u32 = stack[ask_at][31:0];
+          let n: u32 = zext(heap[p + 1][23:0], 32);
+          print(p, n);
+          printed_n = printed_n + n;
+        }
+        _ => { }
+      }
+      doing = javascript.ANSWERED;
+    }
+  }
+}
