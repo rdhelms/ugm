@@ -6,7 +6,7 @@ import type { Check, CheckEnv, CheckResult } from '../src/evidence.ts';
 import { archive, compiled, library, librarySource, programSource } from './java-library.ts';
 import { javaDesign, printedBy } from './java-programs.ts';
 
-export const PHONE = ['png/png', 'jpeg/jpeg', 'java-phone/phone', 'java-phone/draw', 'java-phone/letters', 'java-phone/sound'];
+export const PHONE = ['png/png', 'jpeg/jpeg', 'midi-module/midi-module', 'java-phone/phone', 'java-phone/draw', 'java-phone/letters', 'java-phone/sound'];
 export const manifest = (name: string): string => `MIDlet-Name: ${name}\nMIDlet-Version: 1.0\nMIDlet-Vendor: UGM\nMIDlet-1: ${name}, , ${name}\n`;
 export const KINDS = ['boxes', 'clips', 'pictures', 'parts', 'dots'];
 
