@@ -1,0 +1,80 @@
+// The sound of Sega's driving and flying games of 1986 to 1990: a Z80 with its program and 2 KiB of RAM, a YM2151 (machines/ym2151)
+// and the sample player (machines/segapcm).
+//
+// Derived from MAME's segaorun.cpp, segahang.cpp, segaxbd.cpp and segaybd.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// Memory: 0000-EFFF `soundcpu`, F000-F7FF the sample player's 256 registers, F800-FFFF RAM. Ports: 00-3F the YM2151, 40-7F the byte that the
+// board's 68000 wrote (`command`), whose arrival is an NMI (`waits`) until the Z80 takes it (`took`, for one tick). With INTERRUPTS = 1 the YM2151's timers interrupt it.
+component sega_sound(PCM_BYTES: u32 = 524288, SHIFT: u8 = 12, BANKS: u8 = 0x70, INTERRUPTS: u1 = 0) {
+  in cycle: u1;             // the Z80, the YM2151 and the sample player have a cycle in this tick
+  in reset: u1;             // the Z80's
+  in command: u8;
+  in waits: u1;
+  out took: u1;
+  out fm_strobe: u1;        // for one tick: a new sample of the YM2151, 64 cycles each
+  out fm_left: u16;
+  out fm_right: u16;
+  out pcm_strobe: u1;       // and of the sample player, 128 cycles each
+  out pcm_left: u16;
+  out pcm_right: u16;
+
+  mem soundcpu: u8[65536];
+  mem pcm: u8[PCM_BYTES];
+  mem ram: u8[2048];
+
+  inst cpu: z80;
+  inst fm: ym2151;
+  inst samples: segapcm(BYTES = PCM_BYTES, SHIFT = SHIFT, BANKS = BANKS, rom = pcm);
+
+  reg count: u7 = 127;      // of the cycles: both chips make their first samples at power-on, as MAME's do
+  reg busy: u7;             // the YM2151's cycles after a write of a register
+  reg taking: u1;
+
+  // As loud as the board has the YM2151 beside the samples: 0.43.
+  fn part(v: u16) -> u16 {
+    return (sext(v, 32) * 28180)[31:16];
+  }
+
+  comb {
+    let a: u16 = cpu.addr;
+    let io: u1 = cpu.iorq == 1 && cpu.m1 == 0;
+    cpu.clock_enable = cycle;
+    cpu.reset = reset;
+    cpu.int = INTERRUPTS == 1 && fm.irq == 1;
+    cpu.nmi = waits;
+    cpu.din = cpu.iorq == 1 ? (io == 0 ? 8'hFF : a[7:6] == 0 ? (a[0] == 0 ? 8'hFF : cat(busy != 0, fm.dout[6:0])) : a[7:6] == 1 ? command : 8'hFF)
+      : a < 0xF000 ? soundcpu[a]
+      : a[11] == 0 ? samples.dout : ram[a[10:0]];
+    took = io == 1 && cpu.rd == 1 && a[7:6] == 1 && taking == 0;
+    fm.a0 = a[0];
+    fm.wr = io == 1 && cpu.wr == 1 && a[7:6] == 0;
+    fm.din = cpu.data;
+    fm.step = cycle == 1 && count[5:0] == 63;
+    samples.a = a[7:0];
+    samples.wr = cpu.mreq == 1 && cpu.wr == 1 && a[15:11] == 30 && cycle == 1;
+    samples.din = cpu.data;
+    samples.step = cycle == 1 && count == 127;
+    fm_strobe = fm.step;
+    fm_left = part(fm.left);
+    fm_right = part(fm.right);
+    pcm_strobe = samples.step;
+    pcm_left = samples.left;
+    pcm_right = samples.right;
+  }
+
+  tick {
+    taking = cpu.iorq == 1 && cpu.m1 == 0 && cpu.rd == 1 && cpu.addr[7:6] == 1;
+    if cpu.mreq == 1 && cpu.wr == 1 && cpu.addr[15:11] == 31 {
+      ram[cpu.addr[10:0]] = cpu.data;
+    }
+    if cycle == 1 {
+      count = count + 1;
+      if busy != 0 {
+        busy = busy - 1;
+      }
+    }
+    if fm.wr == 1 && cpu.addr[0] == 1 {
+      busy = 64;
+    }
+  }
+}

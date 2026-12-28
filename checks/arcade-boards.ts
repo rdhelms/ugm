@@ -776,4 +776,18 @@ const midway8080: Board = {
     : g.machine === 'invaders' && ['invaders_state', 'sisv_state'].includes(g.cls) ? 'space_invaders' : g.machine === 'invadpt2' && g.cls === '_8080bw_state' ? 'space_invaders(COLOUR = 1)' : null),
 };
 
-export const BOARDS: Board[] = [pacman, asteroids, astrocadeArcade, capcom1984, capcom8bit, cave, centipede, cps1, dkong, downtown, exidy1977, exidy440, exidy6502, galaga, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, midway8080, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, vertigo, victory, williams];
+// The sets whose first 68000 is a plain one, with no FD1094 or FD1089.
+const outrun: Board = {
+  machine: 'outrun-board',
+  sources: ['src/mame/sega/segaorun.cpp'],
+  macros: ['src/mame/sega/segaipt.h'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, subcpu: { name: 'subcpu' }, gfx1: { name: 'tiles' }, sprites: { name: 'sprites' }, segaic16road: { name: 'road' }, soundcpu: { name: 'soundcpu' }, pcm: { name: 'pcm' },
+  },
+  ports: ['SERVICE', 'UNKNOWN', 'COINAGE', 'DSW', 'ADC.0', 'ADC.1', 'ADC.2'].map((tag) => ({ tag, bits: 8 })),
+  axes: 'turns',
+  takes: (g) => ({ 'outrun init_outrun': 'outrun_board', 'outrundx init_outrun': 'outrun_board', 'shangon init_shangon': 'outrun_board(SUPER = 1)' }[`${g.machine} ${g.init}`] ?? null),
+};
+
+export const BOARDS: Board[] = [pacman, asteroids, astrocadeArcade, capcom1984, capcom8bit, cave, centipede, cps1, dkong, downtown, exidy1977, exidy440, exidy6502, galaga, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, midway8080, namco8bit, namcoMappy, namcoSystem1, nemesis, outrun, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, vertigo, victory, williams];

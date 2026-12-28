@@ -1,0 +1,364 @@
+// Sega's boards of Out Run and Super Hang-On, 1986 and 1987: two 68000s (machines/m68000) of 10 MHz, of which the second mostly reckons the road,
+// Sega's chips for two roads, three layers of tiles and up to 256 sprites that grow and shrink (machines/sega-16bit), and the sound part with
+// a YM2151 and sixteen channels of samples.
+//
+// Derived from MAME's segaorun.cpp and segaorun_v.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: one tick is one cycle of the 68000s. A line is 400 pixels of 25.1748 MHz / 4, 635.56 ticks; a picture has 262 lines, of which 0 to 223 are
+//   shown, 320 pixels each. The sound part has two cycles in every five ticks.
+// - An access of a 68000 takes effect in the second tick in which AS is asserted. Where in the first 68000's addresses things lie the mapper says
+//   (sega_mapper), whose regions are, by the address in them:
+//     0  0-5FFFF the program, `maincpu`; 60000 RAM, 32 KiB    1  0 the tiles' RAM, 64 KiB; 10000 the characters', 4 KiB    2  the colours, 8 KiB    3  the sprites, 4 KiB
+//     4  90000 the controls and what else is outside (below)    5  0 the second 68000's program, `subcpu`; 60000 its RAM, 32 KiB; 80000 the road's, 4 KiB; 90000 the road's control
+//   The second 68000 finds in its addresses what is in region 5.
+// - Each half of the road's RAM is the chip's while the other is the 68000s'; a read of the road's control changes them over. So it is with
+//   Out Run's sprites, which a write changes over, and which leaves FFFF, the end of the list, in the first word.
+// - Interrupts, by their autovectors: the first 68000 has level 2 from the end of lines 65, 129 and 193 to the start of the next, both have
+//   level 4 in line 223; level 6 is both at once. The first 68000's RESET resets the second.
+//
+// The controls of Out Run, by bits 6..4 of the address: 0 an 8255: its port C has the sound part's reset (bit 0, 0 resets), which voltage is
+// measured (4..2) and whether there is a picture (5); its port A the switches of the motor that tilts the cabinet (3 right, 4 middle, 5 left, 0 closed)
+// and whether the measuring is done (6, 0); its port B that motor. 1 the switches, `wiring`'s first 32 bits; 2 bit 7: the sound is on; 3 the
+// measuring, an ADC0804; 7 changes the sprites over. Those of Super Hang-On (SUPER = 1): 0 written: the voltage 7..6, the picture 5; 20 bit 0 the sound part's reset;
+// 1000 to 1006 the switches; 3020 the ADC0804.
+//
+// The bits of `wiring` (machines/cabinet) are MAME's ports SERVICE, UNKNOWN, COINAGE, DSW and what is measured, ADC.0 (the wheel or handlebar), ADC.1 (gas) and ADC.2 (brake).
+// `turns` says how those turn, and that the gear lever stays where it is put.
+//
+// At power-on the beam is at the start of the vertical blank (MAME's start).
+//
+// Not described: the watchdog, the lamps, the shaking of the wheel, and the mapper's reads and writes for a second processor, which these boards do not have.
+component outrun_board(SUPER: u1 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+
+  const LINE: u26 = 40000000;     // a line, in parts of which a tick has 62937
+  const PCM: u32 = SUPER == 1 ? 262144 : 524288;
+  const HALVES: u32 = SUPER == 1 ? 2048 : 4096;
+
+  mem maincpu: u8[393216];
+  mem subcpu: u8[393216];
+  mem tiles: u8[196608];
+  mem sprites: u8[1048576];
+  mem road: u8[65536];
+  mem soundcpu: u8[65536];
+  mem pcm: u8[PCM];
+  mem facts: u8[8];
+  mem wiring: u8[64];
+  mem turns: u8[48];
+
+  mem ram: u16[16384];
+  mem sub_ram: u16[16384];
+  mem tile_ram: u16[32768];
+  mem text: u16[2048];
+  mem palette: u16[4096];
+  mem sprite_ram: u16[HALVES];
+  mem road_ram: u16[4096];
+  mem screen: u24[71680];
+  mem no_zoom: u8[8192];
+  mem no_start: u8[16];
+
+  inst cpu: m68000;
+  inst sub: m68000;
+  inst mapper: sega_mapper(start = no_start);
+  inst picture: sega_picture(TILES = SUPER == 1 ? 2 : 1, PAGES = 15, SPRITES = SUPER == 1 ? 3 : 4, ROAD = 3, SPRITE_BASE = SUPER == 1 ? 0x400 : 0x800,
+    ROAD1 = SUPER == 1 ? 0x7F6 : 0x400, ROAD2 = SUPER == 1 ? 0x7C0 : 0x420, ROAD3 = SUPER == 1 ? 0x7C0 : 0x780, TEXT_BEHIND = SUPER == 1 ? 8 : 4, SPRITE_BYTES = 1048576, COLOURS = 4096, LIST = 256,
+    tiles = tiles, sprites = sprites, zoom = no_zoom, road_rom = road, facts = facts, tile_ram = tile_ram, text = text, sprite_ram = sprite_ram, road_ram = road_ram, palette = palette, screen = screen);
+  inst sound: sega_sound(PCM_BYTES = PCM, soundcpu = soundcpu, pcm = pcm);
+  inst ports: i8255;
+  inst adc: adc0804(TICKS = 705);
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst panel_more: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+  inst axes: cabinet_axes(axes = turns);
+  inst turned: cabinet_turns(wiring[i] = wiring[i]);
+  inst turned_more: cabinet_turns(wiring[i] = wiring[zext(i, 6) + 32]);
+
+  reg along: u26;              // how far the line is
+  reg line: u9 = 224;
+  reg as_ticks: u2;            // ticks in which AS has been asserted, up to 2
+  reg sub_ticks: u2;
+  reg fifth: u3;               // the tick's place in five
+  reg blank_irq: u1;
+  reg line_irq: u1;
+  reg side: u1;                // the half of the sprites' RAM that the chip has, and of the road's
+  reg road_side: u1;
+  reg road_control: u2;
+  reg super_control: u8;
+  reg super_sound: u1 = 1;
+  reg silent: u1;
+  reg motor: u16 = 0x8000;     // where the cabinet's motor is
+  reg motor_by: u4;            // and how fast it goes, two's complement
+  reg motor_due: u17 = 99999;
+
+  wire inside: u21;            // the first 68000's address in the mapper's region
+  wire kind: u4;               // what is there: a number of KINDS
+  wire writes: u1;
+  wire reads: u1;
+  wire sub_kind: u4;
+  wire sub_writes: u1;
+  wire sub_reads: u1;
+  wire switches: u64;
+  wire outside: u8;            // a byte of the controls
+  wire out_wr: u1;             // the first 68000 writes to them, for one tick
+  wire out_place: u3;
+  wire pc: u8;
+  wire heard: u1;
+  wire fm_left: u16;
+  wire fm_right: u16;
+  wire pcm_left: u16;
+  wire pcm_right: u16;
+
+  // KINDS
+  const NOTHING: u4 = 0;
+  const ROM: u4 = 1;
+  const RAM: u4 = 2;
+  const TILES: u4 = 3;
+  const TEXT: u4 = 4;
+  const COLOURS: u4 = 5;
+  const SPRITES: u4 = 6;
+  const OUTSIDE: u4 = 7;
+  const SUB_ROM: u4 = 8;
+  const SUB_RAM: u4 = 9;
+  const ROAD: u4 = 10;
+  const ROAD_CONTROL: u4 = 11;
+
+  host clock main(ticks = 10000000);
+  host video screen(memory = screen, width = 320, height = 224, frame = picture.done);
+  host audio fm(samples = 4000000, seconds = 64, strobe = sound.fm_strobe, channels = [fm_left, fm_right]);
+  host audio sampled(samples = 4000000, seconds = 128, strobe = sound.pcm_strobe, channels = [pcm_left, pcm_right]);
+  host media maincpu(memory = maincpu);
+  host media subcpu(memory = subcpu);
+  host media tiles(memory = tiles);
+  host media sprites(memory = sprites);
+  host media road(memory = road);
+  host media soundcpu(memory = soundcpu);
+  host media pcm(memory = pcm);
+  host media facts(memory = facts);
+  host media wiring(memory = wiring);
+  host media turns(memory = turns);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+
+  fn sub_place(a: u20) -> u4 {
+    return a < 0x60000 ? SUB_ROM : a[19:17] == 3 ? SUB_RAM : a[19:16] == 8 ? ROAD : a[19:16] == 9 ? ROAD_CONTROL : NOTHING;
+  }
+
+  fn merged(old: u16, v: u16, high: u1, low: u1) -> u16 {
+    return cat(high == 1 ? v[15:8] : old[15:8], low == 1 ? v[7:0] : old[7:0]);
+  }
+
+  fn sprite_place(half: u1, a: u11) -> u32 {
+    return SUPER == 1 ? zext(a, 32) : zext(cat(half, a), 32);
+  }
+
+  // What the 68000s share.
+  fn shared(what: u4, a: u20) -> u16 {
+    return what == SUB_ROM ? cat(subcpu[cat(a[19:1], 1'b0)], subcpu[cat(a[19:1], 1'b1)])
+      : what == SUB_RAM ? sub_ram[a[14:1]]
+      : what == ROAD ? road_ram[cat(~road_side, a[11:1])] : 16'hFFFF;
+  }
+
+  proc share(what: u4, a: u20, v: u16, high: u1, low: u1) {
+    if what == SUB_RAM {
+      sub_ram[a[14:1]] = merged(sub_ram[a[14:1]], v, high, low);
+    } else if what == ROAD {
+      road_ram[cat(~road_side, a[11:1])] = merged(road_ram[cat(~road_side, a[11:1])], v, high, low);
+    } else if what == ROAD_CONTROL && low == 1 {
+      road_control = v[1:0];
+    }
+  }
+
+  fn quiet(v: u16) -> u16 {
+    return heard == 1 ? v : 16'd0;
+  }
+
+  comb {
+    // The first 68000.
+    let iack: u1 = cpu.as == 1 && cpu.fc == 7;
+    mapper.a = cpu.addr;
+    inside = mapper.inside;
+    kind = mapper.region == 0 ? (inside[18:17] == 3 ? RAM : ROM) : mapper.region == 1 ? (inside[16] == mapper.size[0] ? TEXT : TILES) : mapper.region == 2 ? COLOURS : mapper.region == 3 ? SPRITES
+      : mapper.region == 4 ? (inside[19:16] == (9 & mapper.size[3:0]) ? OUTSIDE : NOTHING) : mapper.region == 5 ? sub_place(inside[19:0]) : NOTHING;
+    writes = cpu.as == 1 && as_ticks == 1 && iack == 0 && cpu.rw == 0;
+    reads = cpu.as == 1 && as_ticks == 1 && iack == 0 && cpu.rw == 1;
+    cpu.din = kind == ROM ? cat(maincpu[cat(inside[18:1], 1'b0)], maincpu[cat(inside[18:1], 1'b1)])
+      : kind == RAM ? ram[inside[14:1]]
+      : kind == TILES ? tile_ram[inside[15:1]]
+      : kind == TEXT ? text[inside[11:1]]
+      : kind == COLOURS ? palette[inside[12:1]]
+      : kind == SPRITES ? sprite_ram[sprite_place(~side, inside[11:1])]
+      : kind == OUTSIDE ? cat(out_place == 1 || out_place == 2 || out_place == 3 ? 8'h00 : 8'hFF, outside)
+      : kind == NOTHING ? cat(8'hFF, mapper.dout) : shared(kind, inside[19:0]);
+    cpu.vpa = iack;
+    cpu.br = 0;
+    cpu.berr = 0;
+    cpu.in_reset = mapper.held;
+    cpu.ipl = blank_irq == 1 && line_irq == 1 ? 3'd6 : blank_irq == 1 ? 3'd4 : line_irq == 1 ? 3'd2 : 3'd0;
+
+    mapper.wr = writes == 1 && kind == NOTHING && cpu.lds == 1;
+    mapper.rd = reads == 1 && kind == NOTHING;
+    mapper.din = cpu.data[7:0];
+    mapper.ack = 0;
+    mapper.sound_din = 0;
+    mapper.sound_wr = 0;
+    mapper.sound_rd = sound.took;
+    mapper.own_a = 0;
+    mapper.own_wr = 0;
+    mapper.own_din = 0;
+    mapper.own_rd = 0;
+    mapper.moved = mapper.move != 0;
+    mapper.move_din = 0xFFFF;
+
+    // The second.
+    let sub_iack: u1 = sub.as == 1 && sub.fc == 7;
+    let sub_a: u20 = cat(sub.addr[18:0], 1'b0);
+    sub_kind = sub_place(sub_a);
+    sub_writes = sub.as == 1 && sub_ticks == 1 && sub_iack == 0 && sub.rw == 0;
+    sub_reads = sub.as == 1 && sub_ticks == 1 && sub_iack == 0 && sub.rw == 1;
+    sub.din = shared(sub_kind, sub_a);
+    sub.vpa = sub_iack;
+    sub.br = 0;
+    sub.berr = 0;
+    sub.in_reset = cpu.reset;
+    sub.ipl = blank_irq == 1 ? 3'd4 : 3'd0;
+
+    // What is outside. Its places: 1 the switches, 2 the 8255, 3 the ADC0804, 4 the sprites' change, 5 the sound's switch, 6 and 7 Super Hang-On's two.
+    out_wr = writes == 1 && kind == OUTSIDE;
+    out_place = SUPER == 1
+      ? (inside[13:12] == 1 && inside[5:3] == 0 ? 3'd1 : cat(inside[13:12], inside[5:1]) == 0x70 ? 3'd3 : cat(inside[13:12], inside[5:1]) == 0 ? 3'd6 : cat(inside[13:12], inside[5:1]) == 0x10 ? 3'd7 : 3'd0)
+      : (inside[6:4] == 0 ? 3'd2 : inside[6:4] == 1 ? 3'd1 : inside[6:4] == 2 ? 3'd5 : inside[6:4] == 3 ? 3'd3 : inside[6:4] == 7 ? 3'd4 : 3'd0);
+    outside = out_place == 1 ? (switches >> cat(inside[2:1], 3'd0))[7:0] : out_place == 2 ? ports.dout : out_place == 3 ? adc.dout : 8'hFF;
+    ports.a = inside[2:1];
+    ports.wr = cpu.as == 1 && as_ticks != 0 && cpu.rw == 0 && kind == OUTSIDE && out_place == 2 && cpu.lds == 1;
+    ports.rd = cpu.as == 1 && cpu.rw == 1 && kind == OUTSIDE && out_place == 2;
+    ports.din = cpu.data[7:0];
+    ports.pa_in = cat(1'b1, ~adc.intr, motor[15:8] > 0x22, motor[15:8] < 0x7E || motor[15:8] > 0x82, motor[15:8] < 0xDE, 3'd7);
+    ports.pb_in = 0;
+    ports.pc_in = 0;
+    pc = ports.pc | ~ports.pc_oe;
+    let measured: u3 = SUPER == 1 ? zext(super_control[7:6], 3) : pc[4:2];
+    adc.value = measured > 3 ? 8'h10 : measured == 3 ? (SUPER == 1 ? 8'h00 : motor[15:8]) : (switches >> cat(1'b1, measured[1:0], 3'd0))[7:0];
+    adc.wr = out_wr == 1 && out_place == 3;
+    adc.rd = reads == 1 && kind == OUTSIDE && out_place == 3;
+
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    panel_more.p1 = p1;
+    panel_more.p2 = p2;
+    panel_more.p3 = 0;
+    panel_more.p4 = 0;
+    axes.p1 = p1;
+    axes.p2 = p2;
+    axes.p3 = 0;
+    axes.p4 = 0;
+    axes.motion_x = motion_x;
+    axes.motion_y = motion_y;
+    axes.step = picture.done;
+    turned.values = axes.values;
+    turned_more.values = axes.values;
+    switches = cat(panel_more.switches ^ turned_more.switches, panel.switches ^ turned.switches);
+
+    // The picture.
+    picture.along0 = along < 62937;
+    picture.line = line;
+    picture.shows = SUPER == 1 ? 1'b1 : pc[5];
+    picture.turned = 0;
+    picture.by_rows = 0;
+    picture.by_columns = 0;
+    picture.bank0 = 0;
+    picture.bank1 = 1;
+    picture.lighter = 0;
+    picture.road_in_front = 1;
+    picture.text_wr = writes == 1 && kind == TEXT;
+    picture.text_a = inside[11:1];
+    picture.text_din = cpu.data;
+    picture.text_hi = cpu.uds;
+    picture.text_lo = cpu.lds;
+    picture.side = side;
+    picture.road_side = road_side;
+    picture.road_control = zext(road_control, 3);
+
+    // The sound.
+    sound.cycle = fifth == 0 || fifth == 2;
+    sound.reset = SUPER == 1 ? ~super_sound : ~pc[0];
+    sound.command = mapper.sound_dout;
+    sound.waits = mapper.sound_waits;
+    heard = ~silent;
+    fm_left = quiet(sound.fm_left);
+    fm_right = quiet(sound.fm_right);
+    pcm_left = quiet(sound.pcm_left);
+    pcm_right = quiet(sound.pcm_right);
+  }
+
+  tick {
+    if writes == 1 {
+      if kind == RAM {
+        ram[inside[14:1]] = merged(ram[inside[14:1]], cpu.data, cpu.uds, cpu.lds);
+      } else if kind == TILES {
+        tile_ram[inside[15:1]] = merged(tile_ram[inside[15:1]], cpu.data, cpu.uds, cpu.lds);
+      } else if kind == COLOURS {
+        palette[inside[12:1]] = merged(palette[inside[12:1]], cpu.data, cpu.uds, cpu.lds);
+      } else if kind == SPRITES {
+        sprite_ram[sprite_place(~side, inside[11:1])] = merged(sprite_ram[sprite_place(~side, inside[11:1])], cpu.data, cpu.uds, cpu.lds);
+      } else if kind == OUTSIDE {
+        if out_place == 4 {
+          side = ~side;
+          sprite_ram[sprite_place(~side, 11'd0)] = 0xFFFF;
+        } else if cpu.lds == 1 {
+          if out_place == 5 {
+            silent = ~cpu.data[7];
+          } else if out_place == 6 {
+            super_control = cpu.data[7:0];
+          } else if out_place == 7 {
+            super_sound = cpu.data[0];
+          }
+        }
+      } else if kind != NOTHING {
+        share(kind, inside[19:0], cpu.data, cpu.uds, cpu.lds);
+      }
+    }
+    if sub_writes == 1 {
+      share(sub_kind, cat(sub.addr[18:0], 1'b0), sub.data, sub.uds, sub.lds);
+    }
+    if (reads == 1 && kind == ROAD_CONTROL) || (sub_reads == 1 && sub_kind == ROAD_CONTROL) {
+      road_side = ~road_side;
+    }
+    as_ticks = cpu.as == 0 ? 2'd0 : as_ticks == 2 ? 2'd2 : as_ticks + 1;
+    sub_ticks = sub.as == 0 ? 2'd0 : sub_ticks == 2 ? 2'd2 : sub_ticks + 1;
+
+    if SUPER == 0 {
+      let turns_by: u4 = ports.pb_oe == 1 ? ports.pb[3:0] : 4'd15;
+      if turns_by != 0 {
+        motor_by = 8 - turns_by;
+      }
+      motor_due = motor_due + 1;
+      if motor_due == 100000 {
+        motor_due = 0;
+        let to: u16 = motor + sext(motor_by, 16) * 100;
+        motor = to <= 0x2000 ? 16'h2000 : to >= 0xE000 ? 16'hE000 : to;
+      }
+    }
+
+    fifth = fifth == 4 ? 3'd0 : fifth + 1;
+    let starts: u1 = along < 62937;
+    if starts == 1 {
+      blank_irq = line == 223;
+      if line == 66 || line == 130 || line == 194 {
+        line_irq = 0;
+      }
+    }
+    if along >= 32000000 && along < 32062937 && (line == 65 || line == 129 || line == 193) {
+      line_irq = 1;
+    }
+    if along + 62937 >= LINE {
+      along = along + 62937 - LINE;
+      line = line == 261 ? 9'd0 : line + 1;
+    } else {
+      along = along + 62937;
+    }
+  }
+}

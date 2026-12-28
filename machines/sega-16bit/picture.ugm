@@ -1,0 +1,630 @@
+// The picture of Sega's 16-bit arcade boards of 1985 to 1990: two layers of tiles, each four pages of 512 x 256 pixels out of a
+// memory of 4, 8 or 16; a layer of characters; on the boards of the driving games a road; and sprites, most of which grow and shrink. The boards
+// differ in how these words are laid out and in what draws the sprites, which the parameters say.
+//
+// Derived from MAME's segaic16.cpp, segaic16_road.cpp, sega16sp.cpp and the video parts of the boards' drivers (BSD-3-Clause, revision
+// mame0270); see about.json derivedFrom. The picture is MAME's: it is drawn at the start of the vertical blank from what the memories hold then,
+// but where a write changes how the layers scroll, the lines down to the beam's are drawn before it.
+//
+// The board gives the memories. It writes the RAMs itself, but for the characters' RAM (`text`), which is written here.
+//   tiles     1 << facts[0] tiles of 8 x 8 pixels, 8 bytes each in three equal parts: the lowest bits of the pixels, the middle and the highest
+//   sprites   4 bits a pixel    zoom    Hang-On's and Space Harrier's: which lines of a sprite are passed over
+//   road_rom  the roads' lines, 512 pixels each, in two parts of 4000 for the two bits of a pixel; Out Run's second road is at 8000
+//   facts     0: above. 1: how many banks of 128 KiB (64 for Hang-On and System 16A, 256 for Out Run and the X Board) `sprites` has; 0: a bank's number is taken as it is
+//             2, bit 0: the sprites' banks are wired as on Sega's board 171-5358
+//
+// TILES says how a tile's word is laid out, and the characters':
+//   0  priority 12, colour 11..5, number 13 and 11..0; priority 11, colour 10..8, number 7..0. How they scroll: 16-bit words of `text` at
+//      F24 and F26 (down), FF8 and FFA (across), or, by the inputs, F30.. for each 16 pixels across and F80.. for each 8 lines; pages E9E, E9C
+//   1  priority 15, colour 12..6, number 12..0; priority 15, colour 11..9, number 8..0. Scrolling as 2:
+//   2  priority 15, colour 11..5, number 12..0; priority 15, colour 10..8, number 7..0. Pages E80, across E98, down E90, a second set of these
+//      four bytes on, taken once a frame (`latch`); bit 15 of the scrolling across: from F80 (or FC0) for each 8 lines, of which bit 15
+//      chooses the second set; bit 15 of the scrolling down: from F16 (or F56) for each 16 pixels across
+// In 0 bit 13, in 1 and 2 bit 12 of the number chooses one of the banks of 4096 tiles that the board gives.
+//
+// SPRITES: 0 Hang-On, 1 Space Harrier, 2 System 16A, 3 System 16B, 4 Out Run, 5 X Board: eight words each, which `old_sprite` and
+// `new_sprite` read. The first sprite whose words say so ends the list. The chip leaves in the last word where it stopped reading.
+//
+// ROAD: 0 none, 1 Hang-On, 2 Space Harrier, 3 Out Run and X Board. ROAD1 to ROAD3 are the first colours of the road, of what is beside it, and
+// of a line of one colour, ROAD_X how many pixels it is to the right (two's complement).
+//
+// A pixel of the finished lines (`lines`) is the number of a colour, with bits 14..13 what a shadow made of it: 0 nothing, 1 darker, 2 lighter,
+// 3 darker or lighter by bit 15 of the colour; bit 15 is black.
+component sega_picture(TILES: u2, PAGES: u4, SPRITES: u3, ROAD: u2, TILE_BASE: u16 = 0, SPRITE_BASE: u16 = 0x400, ROAD1: u16 = 0, ROAD2: u16 = 0, ROAD3: u16 = 0, ROAD_X: u16 = 0,
+  TEXT_BEHIND: u4 = 8, TILE_BYTES: u32 = 196608, SPRITE_BYTES: u32 = 2097152, ROAD_BYTES: u32 = 65536, TILE_WORDS: u32 = 32768, COLOURS: u32 = 2048, LIST: u32 = 128) {
+  in along0: u1;            // for one tick at the start of each line,
+  in line: u9;              //   whose number this is
+  in shows: u1;             // 0: the picture is black
+  in turned: u1;            // half round
+  in by_rows: u1;           // TILES 0: the layers scroll by lines
+  in by_columns: u1;        //   and by columns
+  in bank0: u3;             // of the tiles
+  in bank1: u3;
+  in lighter: u1;           // Hang-On: its shadows are lights
+  in road_in_front: u1;     // of the tiles
+  in text_wr: u1;           // for one tick: `text_din` is written to `text`
+  in text_a: u11;
+  in text_din: u16;
+  in text_hi: u1;           //   its high byte, and its low byte
+  in text_lo: u1;
+  in side: u1;              // which half of `sprite_ram` the chip draws, where there are two
+  in road_side: u1;         // and of `road_ram`
+  in road_control: u3;
+  out done: u1;             // for one tick: a picture is complete
+
+  const SPRITE_WORDS: u32 = LIST * (SPRITES >= 4 ? 16 : 8);
+  const IN_WORD: u4 = SPRITES == 1 ? 8 : 4;                           // the pixels of a word of theirs
+
+  mem tiles: u8[TILE_BYTES];
+  mem sprites: u8[SPRITE_BYTES];
+  mem zoom: u8[8192];
+  mem road_rom: u8[ROAD_BYTES];
+  mem facts: u8[8];
+  mem tile_ram: u16[TILE_WORDS];
+  mem text: u16[2048];
+  mem sprite_ram: u16[SPRITE_WORDS];
+  mem road_ram: u16[4096];
+  mem palette: u16[COLOURS];
+  mem screen: u24[71680];
+
+  // What a colour's 5 bits give, by the resistors that join them to the monitor: alone, and with a shadow's or a light's beside them.
+  const PLAIN: u8[32] = [0, 8, 16, 25, 33, 41, 49, 58, 66, 74, 82, 91, 99, 107, 115, 123, 132, 140, 148, 156, 164, 173, 181, 189, 197, 206, 214, 222, 230, 239, 247, 255];
+  const DARKER: u8[32] = [0, 7, 13, 20, 26, 32, 39, 45, 52, 58, 64, 71, 77, 84, 90, 97, 103, 110, 116, 123, 129, 136, 142, 149, 155, 161, 168, 174, 181, 187, 193, 200];
+  const LIGHTER: u8[32] = [55, 62, 68, 74, 81, 87, 94, 100, 106, 113, 119, 126, 132, 139, 145, 152, 158, 165, 171, 178, 184, 191, 197, 203, 210, 216, 223, 229, 235, 242, 248, 255];
+  const LEFT: u16 = SPRITES == 3 ? 184 : SPRITES == 5 ? 190 : 189;   // the sprites' x of the picture's first pixel
+  const DOWN: u16 = SPRITES <= 2 ? 1 : 0;                            // how many lines lower than their numbers say the sprites are
+  // Board 171-5358: bank 0, 7, 11, 13 and 14 are there. 255: nothing.
+  const BANKS_5358: u8[16] = [0, 255, 255, 255, 255, 255, 255, 3, 255, 255, 255, 2, 255, 1, 0, 255];
+  // Of Out Run's roads, which is in front, by the pixels of the first (across) and of the second (the bits), for control 1 and 2.
+  const FRONT: u8[16] = [0x80, 0x81, 0x81, 0x87, 0, 0, 0, 0x00, 0x81, 0x81, 0x81, 0x8F, 0, 0, 0, 0x80];
+
+  mem lines: u16[71680];
+  mem plane: u16[71680];       // the front pixel of the sprites; FFFF: none
+  mem line_colour: u16[320];   // the line being drawn
+  mem line_mark: u4[320];      // and what is in front there: a sprite of priority p hides it if 1 << p is more
+  mem latched: u16[12];        // TILES 1 and 2: the pages, the scrolling across and down
+  mem road_colour: u16[32];
+
+  reg next: u9;                // the next line to draw; 224: none
+  reg shows_now: u1;
+  reg turned_now: u1;
+  reg rows_now: u1;
+  reg columns_now: u1;
+  reg bank0_now: u3;
+  reg bank1_now: u3 = 1;
+  reg shown: u1;
+  reg begun: u1;               // a picture has begun since power-on
+
+  // The sprites.
+
+  proc dot(row: u17, x: u16, c: u4, colour: u16) {
+    let to: u16 = x - LEFT;
+    if to < 320 && c != 0 && c != 15 {
+      plane[row + zext(to, 17)] = colour | zext(c, 16);
+    }
+  }
+
+  // A line of a sprite of Hang-On, Space Harrier or System 16. `at` counts the words of the bank, 4 bytes each on Space Harrier and else 2; the sprite ends after a word whose last pixel is 15.
+  proc old_line(row: u17, entry: u12, base: u32, first: u16, backwards: u1, from: u16, across: u16, shrink: u8, colour: u16) {
+    var at: u16 = first;
+    var x: u16 = from;
+    var gone: u8 = SPRITES == 3 ? (shrink << 2) & 0x3F : 8'd0;
+    for i: u11 in 0..1024 {
+      if SPRITES <= 1 && x >= LEFT + 320 {
+        sprite_ram[entry | 7] = backwards == 1 ? at + 1 : at - 1;
+        return;
+      }
+      let place: u32 = SPRITES == 1 ? base + zext(cat(at[14:0], 2'd0), 32) : SPRITES == 3 ? base + zext(cat(at, 1'b0), 32) : base + zext(cat(at[14:0], 1'b0), 32);
+      let word: u32 = SPRITES == 1 ? cat(sprites[place | 3], sprites[place | 2], sprites[place | 1], sprites[place]) : zext(cat(sprites[place], sprites[place | 1]), 32);
+      var c: u4 = 0;
+      for k: u4 in 0..IN_WORD {
+        let nibble: u3 = SPRITES == 1 ? (backwards == 1 ? k[2:0] : ~k[2:0]) : (backwards == 1 ? k[2:0] : 3 - k[2:0]);
+        c = (word >> cat(nibble, 2'd0))[3:0];
+        if SPRITES == 2 {
+          dot(row, x, c, colour);
+          x = x + across;
+        } else {
+          let sum: u9 = zext(gone, 9) + zext(shrink, 9);
+          gone = SPRITES == 3 ? sum[7:0] & 0x3F : sum[7:0];
+          if (SPRITES == 3 ? sum[6] : sum[8]) == 0 {
+            dot(row, x, c, colour);
+            x = x + across;
+          }
+        }
+      }
+      if c == 15 || (SPRITES >= 2 && (from - x)[8:0] == 1) {
+        sprite_ram[entry | 7] = at;
+        return;
+      }
+      at = backwards == 1 ? at - 1 : at + 1;
+    }
+    sprite_ram[entry | 7] = at;
+  }
+
+  // A sprite of Hang-On, Space Harrier or System 16, in the lines from `first` to `last` of the picture.
+  //   0: its last line and first line (15..8, 7..0)
+  //   1: x (8..0). Hang-On: bank 15..12; Space Harrier: bank 14..12; System 16B: 12..9 its priority among sprites
+  //   2: how far apart its lines are, in words. Space Harrier: 6..0 of it, and colour 15..8; System 16B: 7..0 of it, 8 backwards, 14 hidden, 15 the end of the list
+  //   3: where it starts. But for System 16B, bit 15 is backwards, as a sum of these numbers leaves it
+  //   4: Hang-On, System 16A: colour 13..8, priority 1..0; Hang-On: how much smaller 7..2; System 16A: bank 6..4. Space Harrier: how much narrower 13..8, lower 5..0
+  //      System 16B: bank 11..8, colour with priority 7..0
+  //   5: System 16B: how much lower 9..5, narrower 4..0
+  proc old_sprite(entry: u12, first: u16, last: u16) {
+    let w0: u16 = sprite_ram[entry];
+    let w1: u16 = sprite_ram[entry | 1];
+    let w2: u16 = sprite_ram[entry | 2];
+    let w3: u16 = sprite_ram[entry | 3];
+    let w4: u16 = sprite_ram[entry | 4];
+    let w5: u16 = sprite_ram[entry | 5];
+    let number: u4 = SPRITES == 0 ? w1[15:12] : SPRITES == 1 ? cat(1'b0, w1[14:12]) : SPRITES == 2 ? cat(1'b0, w4[6:4]) : w4[11:8];
+    let named: u8 = facts[2][0] == 1 ? BANKS_5358[number] : zext(number, 8);
+    let bank: u8 = facts[1] == 0 ? named : named % (facts[1] == 0 ? 8'd1 : facts[1]);
+    let base: u32 = SPRITES == 0 || SPRITES == 2 ? cat(8'd0, bank, 16'd0) : cat(7'd0, bank, 17'd0);
+    let pitch: u16 = SPRITES == 0 || SPRITES == 2 ? w2 : SPRITES == 1 ? sext(w2[6:0], 16) : sext(w2[7:0], 16);
+    let colour: u16 = SPRITES == 0 || SPRITES == 2 ? cat(4'd0, w4[1:0], w4[13:8], 4'd0) : SPRITES == 1 ? cat(4'd0, w2[15:8], 4'd0) : cat(w1[12:9], w4[7:0], 4'd0);
+    let lower: u6 = SPRITES == 0 ? w4[7:2] : SPRITES == 1 ? w4[5:0] : 6'd0;
+    let shrink: u8 = SPRITES == 0 ? cat(1'b0, w4[7:2], 1'b0) : SPRITES == 1 ? cat(1'b0, w4[13:8], 1'b0) : SPRITES == 3 ? zext(w5[4:0], 8) : 8'd0;
+    sprite_ram[entry | 7] = w3;
+    let hidden: u1 = SPRITES == 3 && w2[14] == 1;
+    if hidden == 0 && w0[7:0] < w0[15:8] && named != 255 {
+      if SPRITES == 3 {
+        sprite_ram[entry | 5] = w5 & 0x3FF;
+      }
+      let across: u16 = SPRITES >= 2 && turned_now == 1 ? 16'hFFFF : 16'd1;
+      let x: u16 = SPRITES >= 2 && turned_now == 1 ? 320 - zext(w1[8:0], 16) + 2 * LEFT : zext(w1[8:0], 16);
+      let top: u16 = (SPRITES >= 2 && turned_now == 1 ? 224 - zext(w0[15:8], 16) : zext(w0[7:0], 16)) + DOWN;
+      let count: u8 = w0[15:8] - w0[7:0];
+      var at: u16 = w3;
+      var step: u6 = 0;
+      for i: u9 in 0..256 {
+        if i >= zext(count, 9) {
+          return;
+        }
+        let y: u16 = top + zext(i, 16);
+        at = at + pitch;
+        if SPRITES <= 1 {
+          if (zoom[cat(2'd0, lower[5:3], 8'd0) + zext(i, 13)] >> lower[2:0])[0] == 1 {
+            at = at + pitch;
+          }
+        } else if SPRITES == 3 {
+          step = zext(step[4:0], 6) + zext(w5[9:5], 6);
+          if step[5] == 1 {
+            at = at + pitch;
+          }
+          sprite_ram[entry | 5] = cat(1'b0, step[4:0], w5[9:0]);
+        }
+        if y >= first && y <= last {
+          old_line(zext(y[7:0], 17) * 320, entry, base, at, SPRITES == 3 ? w2[8] : at[15], x, across, shrink, colour);
+        }
+      }
+    }
+  }
+
+  // A line of a sprite of Out Run or the X Board. A bank has 64 K words of eight pixels; the sprite ends after a word whose last pixel but one is 15.
+  proc new_line(row: u17, entry: u12, base: u32, first: u16, backwards: u1, from: u16, right: u1, size: u11, colour: u16) {
+    var at: u16 = first;
+    var x: u16 = from;
+    var sum: u12 = 0;
+    for i: u11 in 0..1024 {
+      if right == 1 ? x - LEFT < 0x8000 && x - LEFT >= 320 : x - LEFT >= 0x8000 {
+        sprite_ram[entry | 7] = at;
+        return;
+      }
+      let place: u32 = base + zext(cat(at, 2'd0), 32);
+      let word: u32 = cat(sprites[place | 3], sprites[place | 2], sprites[place | 1], sprites[place]);
+      at = backwards == 1 ? at - 1 : at + 1;
+      for k: u4 in 0..8 {
+        let c: u4 = (word >> cat(backwards == 1 ? k[2:0] : ~k[2:0], 2'd0))[3:0];
+        for n: u4 in 0..8 {
+          if sum < 0x200 {
+            dot(row, x, c, colour);
+            x = right == 1 ? x + 1 : x - 1;
+            sum = sum + zext(size, 12);
+          }
+        }
+        sum = sum - 0x200;
+      }
+      if (backwards == 1 ? word[27:24] : word[7:4]) == 15 {
+        sprite_ram[entry | 7] = at;
+        return;
+      }
+    }
+    sprite_ram[entry | 7] = at;
+  }
+
+  // A sprite of Out Run or the X Board:
+  //   0: 15 the end of the list, 14 and 12 hidden, bank 11..9, its first line plus 256 (8..0)    1: where it starts
+  //   2: how far apart its lines are, in words (15..9, and bit 12 of 4 above them), x (8..0)    3: 14 it has shadows, priority 13..12, its lines' size (10..0; 200: as it is, less: larger)
+  //   4: 15 it goes down from its first line, else up; 14 forwards; 13 to the right; its pixels' size (10..0)
+  //   5: its height less 1 (Out Run: 15..8, and colour 6..0; X Board: 11..0)    6: X Board: colour 7..0
+  proc new_sprite(entry: u12, first: u16, last: u16) {
+    let w0: u16 = sprite_ram[entry];
+    let w1: u16 = sprite_ram[entry | 1];
+    let w2: u16 = sprite_ram[entry | 2];
+    let w3: u16 = sprite_ram[entry | 3];
+    let w4: u16 = sprite_ram[entry | 4];
+    let w5: u16 = sprite_ram[entry | 5];
+    let w6: u16 = sprite_ram[entry | 6];
+    sprite_ram[entry | 7] = w1;
+    if w0[14] == 0 && w0[12] == 0 {
+      let named: u8 = zext(w0[11:9], 8);
+      let bank: u8 = facts[1] == 0 ? named : named % (facts[1] == 0 ? 8'd1 : facts[1]);
+      let pitch: u16 = sext(cat(w4[12], w2[15:9]), 16);
+      let x: u16 = zext(w2[8:0], 16) + (w2[8:7] == 0 && w4[13] == 0 ? 16'h200 : 16'd0);
+      let high: u11 = w3[10:0] < 0x40 ? 11'h40 : w3[10:0];
+      let wide: u11 = w4[10:0] < 0x40 ? 11'h40 : w4[10:0];
+      let height: u13 = SPRITES == 5 ? zext(w5[11:0], 13) + 1 : zext(w5[15:8], 13) + 1;
+      let colour: u16 = cat(1'b0, w3[14:12], SPRITES == 5 ? w6[7:0] : cat(1'b0, w5[6:0]), 4'd0);
+      var y: u16 = zext(w0[8:0], 16) - 0x100;
+      var at: u16 = w1;
+      var sum: u12 = 0;
+      for i: u13 in 0..4097 {
+        if i >= height || (w4[15] == 1 ? y < 0x8000 && y > last : y >= 0x8000 || y < first) {
+          return;
+        }
+        if y >= first && y <= last {
+          new_line(zext(y[7:0], 17) * 320, entry, cat(6'd0, bank, 18'd0), at, ~w4[14], x, w4[13], wide, colour);
+        }
+        sum = sum + zext(high, 12);
+        at = at + pitch * zext(sum[11:9], 16);
+        sum = zext(sum[8:0], 12);
+        y = w4[15] == 1 ? y + 1 : y - 1;
+      }
+    }
+  }
+
+  proc all_sprites(first: u16, last: u16) {
+    for i: u10 in 0..LIST {
+      let here: u12 = (SPRITES >= 4 && side == 1 ? (LIST * 8)[11:0] : 12'd0) + zext(cat(i[7:0], 3'd0), 12);
+      let w: u16 = sprite_ram[here];
+      if SPRITES <= 2 ? w[15:8] > 0xF0 : SPRITES == 3 ? sprite_ram[here | 2][15] == 1 : w[15] == 1 {
+        return;
+      }
+      if SPRITES >= 4 {
+        new_sprite(here, first, last);
+      } else {
+        old_sprite(here, first, last);
+      }
+    }
+  }
+
+  // The layers of tiles.
+
+  fn bank_of(number: u13) -> u15 {
+    return TILES == 0 ? zext(number, 15) : cat(number[12] == 1 ? bank1_now : bank0_now, number[11:0]);
+  }
+
+  fn tile_number(word: u16) -> u15 {
+    return bank_of(TILES == 0 ? cat(word[13], word[11:0]) : word[12:0]);
+  }
+
+  fn text_number(word: u16) -> u15 {
+    return bank_of(TILES == 1 ? cat(4'd0, word[8:0]) : cat(5'd0, word[7:0]));
+  }
+
+  // The eight pixels of a line of a tile: their high bits, their middle bits, and their low ones.
+  fn pixels(number: u15, row: u3) -> u24 {
+    let part: u20 = 20'd8 << facts[0][3:0];
+    let at: u20 = zext(cat(number, row), 20) & (part - 1);
+    return cat(tiles[part + part + at], tiles[part + at], tiles[at]);
+  }
+
+  // The words of a layer: the pages, 4 bits each from the lowest on: above left, above right, below left, below right.
+  fn tile_at(pages: u16, x: u10, y: u9) -> u16 {
+    let page: u4 = (pages >> cat(y[8], x[9], 2'd0))[3:0];
+    return tile_ram[zext(cat(page & PAGES, y[7:3], x[8:3]), 15)];
+  }
+
+  proc put(x: u9, colour: u16, mark: u4) {
+    line_colour[x] = colour;
+    line_mark[x] = line_mark[x] | mark;
+  }
+
+  // Draws line y of a layer: `far` is 1 for the one behind, which on a board without a road has no holes.
+  proc layer(far: u1, y: u8) {
+    let my: u8 = turned_now == 1 ? 223 - y : y;
+    var pages: u16 = 0;
+    var across: u16 = 0;
+    var down: u16 = 0;
+    var columns: u1 = 0;
+    if TILES == 0 {
+      let word: u16 = text[turned_now == 1 ? (far == 1 ? 11'h746 : 11'h747) : far == 1 ? 11'h74E : 11'h74F];
+      pages = (cat(word[11:8], word[15:12], word[3:0], word[7:4]) & 0x7777);
+      across = 0xC8 - zext(text[rows_now == 1 ? 11'h7C0 + zext(cat(my[7:3], far), 11) : 11'h7FC + zext(far, 11)][8:0], 16) - (turned_now == 1 ? 16'd17 : 16'd0);
+      down = zext(text[11'h792 + zext(far, 11)][7:0], 16);
+      columns = columns_now;
+    } else {
+      let own: u16 = text[cat(5'b11111, far, my[7:3])];
+      let second: u1 = own[15];
+      let set: u4 = cat(2'd0, second, far);
+      pages = latched[set];
+      across = 0xC0 - (second == 0 && latched[4 + set][15] == 1 ? own : latched[4 + set]);
+      down = latched[8 + set];
+      columns = second == 0 && latched[8 + zext(far, 4)][15] == 1;
+    }
+    let solid: u1 = ROAD == 0 && far == 1;
+    if columns == 1 {
+      for x: u9 in 0..320 {
+        let v: u16 = TILES == 0 ? text[11'h798 + zext(cat(x[8:4], far), 11)] & 0xFF : text[(far == 1 ? 11'h7AB : 11'h78B) + zext((x + 8)[8:4], 11)];
+        let py: u9 = zext(my, 9) + v[8:0];
+        let px: u10 = (zext(turned_now == 1 ? 319 - x : x, 16) + across)[9:0];
+        let word: u16 = tile_at(pages, px, py);
+        let e: u24 = pixels(tile_number(word), py[2:0]);
+        let b: u3 = ~px[2:0];
+        let c: u3 = cat((e >> cat(2'd2, b))[0], (e >> cat(2'd1, b))[0], (e >> b)[0]);
+        if c != 0 || solid == 1 {
+          let front: u1 = TILES == 0 ? word[12] : word[15];
+          put(x, TILE_BASE + cat(6'd0, TILES == 1 ? word[12:6] : word[11:5], c), c == 0 ? 4'd0 : far == 1 ? (front == 1 ? 4'd2 : 4'd1) : front == 1 ? 4'd4 : 4'd2);
+        }
+      }
+    } else {
+      let py: u9 = zext(my, 9) + down[8:0];
+      for g: u6 in 0..41 {
+        let px: u10 = (across + zext(cat(g, 3'd0), 16))[9:0];
+        let word: u16 = tile_at(pages, px, py);
+        let e: u24 = pixels(tile_number(word), py[2:0]);
+        if e != 0 || solid == 1 {
+          let from: u10 = cat(1'b0, g, 3'd0) - zext(across[2:0], 10);
+          let front: u1 = TILES == 0 ? word[12] : word[15];
+          let colour: u16 = TILE_BASE + cat(6'd0, TILES == 1 ? word[12:6] : word[11:5], 3'd0);
+          let mark: u4 = far == 1 ? (front == 1 ? 4'd2 : 4'd1) : front == 1 ? 4'd4 : 4'd2;
+          for i: u4 in 0..8 {
+            let b: u3 = ~i[2:0];
+            let c: u3 = cat((e >> cat(2'd2, b))[0], (e >> cat(2'd1, b))[0], (e >> b)[0]);
+            let x: u10 = from + zext(i, 10);
+            if x < 320 && (c != 0 || solid == 1) {
+              put(turned_now == 1 ? 319 - x[8:0] : x[8:0], colour | zext(c, 16), c == 0 ? 4'd0 : mark);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  proc characters(y: u8) {
+    let my: u8 = turned_now == 1 ? 223 - y : y;
+    for g: u6 in 0..40 {
+      let word: u16 = text[cat(my[7:3], g + 24)];
+      let e: u24 = pixels(text_number(word), my[2:0]);
+      if e != 0 {
+        let front: u1 = TILES == 0 ? word[11] : word[15];
+        let colour: u16 = TILE_BASE + cat(10'd0, TILES == 1 ? word[11:9] : word[10:8], 3'd0);
+        for i: u4 in 0..8 {
+          let b: u3 = ~i[2:0];
+          let c: u3 = cat((e >> cat(2'd2, b))[0], (e >> cat(2'd1, b))[0], (e >> b)[0]);
+          if c != 0 {
+            let x: u9 = cat(g, i[2:0]);
+            put(turned_now == 1 ? 319 - x : x, colour | zext(c, 16), front == 1 ? 4'd8 : TEXT_BEHIND);
+          }
+        }
+      }
+    }
+  }
+
+  // The road.
+
+  fn road_pixel(row: u9, x: u9) -> u2 {
+    let at: u32 = zext(cat(row[8], 1'b0, row[7:0], x[8:3]), 32);
+    let b: u3 = ~x[2:0];
+    return cat((road_rom[(at + 0x4000) % ROAD_BYTES] >> b)[0], (road_rom[at % ROAD_BYTES] >> b)[0]);
+  }
+
+  // Hang-On's and Space Harrier's: a word for each line, whose bits 7..0 choose a line of the ROM, and with it where the road is (100..1FF),
+  // the colours beside it (200..2FF) and its own (300..3FF); 11..10: it is in front of the tiles unless they are 0. The rest is the board's counters and shifters, stepped for each pixel from the 24th before the picture.
+  proc old_road(y: u8) {
+    let control: u16 = road_ram[zext(y, 12)];
+    let row: u8 = control[7:0];
+    let place: u16 = road_ram[cat(4'd1, row)];
+    let beside: u16 = road_ram[cat(4'd2, row)];
+    let own: u16 = road_ram[cat(4'd3, row)];
+    var bit: u3 = place[2:0];
+    var byte: u8 = place[10:3];
+    var up: u1 = place[11];
+    var ended: u1 = 1;
+    var shifter: u8 = 0;
+    for i: u9 in 0..344 {
+      let carry: u1 = bit == 7;
+      if byte == 0xFF {
+        up = 0;
+      }
+      if control[8] == 0 {
+        up = 1;
+      }
+      if ROAD == 1 && control[9] == 0 {
+        ended = 1;
+      }
+      var c: u2 = 3;
+      if (ROAD != 2 || control[9] == 0) && byte[7:6] == 3 {
+        c = road_pixel(zext(row, 9), cat(byte[5:0], shifter[0] == 1 ? bit : ~bit));
+      }
+      let half: u1 = shifter[3];
+      var colour: u16 = 0;
+      if ended == 1 && c == 3 {
+        colour = ROAD2 | zext(half == 1 ? beside[5:0] : beside[13:8], 16);
+      } else {
+        if own[7] == 1 && c == 3 {
+          c = 0;
+        }
+        colour = ROAD1 | zext(cat(half, c, (own >> cat(c, half))[0]), 16);
+      }
+      if i >= 24 {
+        line_colour[i - 24] = colour;
+      }
+      bit = bit + 1;
+      if carry == 1 {
+        byte = up == 1 ? byte + 1 : byte - 1;
+      }
+      ended = up == 1 || shifter[7] == 0;
+      shifter = cat(shifter[6:0], up);
+    }
+  }
+
+  // Out Run's and the X Board's: two roads. A word for each line (0..FF, 100..1FF): bit 11 the line is of the colour 6..0, else bits 8..1 choose the ROM's line, and 8..0 (with
+  // bit 2 of the control, the line itself) where the road is (200.., 400..) and its colours (600..). Bits 1..0 of the control: 0 the first road alone, 3 the second, 1 and 2 both, each with its own in front.
+  fn plain_colour(y: u8) -> u16 {
+    let a: u16 = road_ram[cat(road_side, 3'd0, y)];
+    let b: u16 = road_ram[cat(road_side, 3'd1, y)];
+    let how: u2 = road_control[1:0];
+    let first: u16 = how[1] == 0 ? a : b;
+    let other: u16 = how == 1 ? b : how == 2 ? a : 16'd0;
+    return first[11] == 1 ? ROAD3 | zext(first[6:0], 16) : other[11] == 1 ? ROAD3 | zext(other[6:0], 16) : 16'hFFFF;
+  }
+
+  proc road_colours(second: u1, own: u16, line_word: u16) {
+    let base: u16 = second == 1 ? 16'd8 : 16'd0;
+    let bits: u4 = second == 1 ? own[7:4] : own[3:0];
+    let zero: u16 = ROAD1 ^ base ^ zext(bits[0], 16);
+    road_colour[cat(second, 4'd0)] = zero;
+    road_colour[cat(second, 4'd1)] = ROAD1 ^ (base + 2) ^ zext(bits[1], 16);
+    road_colour[cat(second, 4'd2)] = ROAD1 ^ (base + 4) ^ zext(bits[2], 16);
+    road_colour[cat(second, 4'd3)] = line_word[9] == 1 ? zero : ROAD2 ^ (base + base) ^ zext(own[11:8], 16);
+    road_colour[cat(second, 4'd7)] = ROAD1 ^ (base + 6) ^ zext(bits[3], 16);
+  }
+
+  fn new_pixel(second: u1, word: u16, x: u12) -> u3 {
+    let c: u2 = word[11] == 1 || x >= 0x200 ? 2'd3 : road_pixel(cat(second, word[8:1]), x[8:0]);
+    return c == 3 && word[11] == 0 && x[11:3] == 31 ? 3'd7 : zext(c, 3);
+  }
+
+  proc new_road(y: u8) {
+    let a: u16 = road_ram[cat(road_side, 3'd0, y)];
+    let b: u16 = road_ram[cat(road_side, 3'd1, y)];
+    let how: u2 = road_control[1:0];
+    if (a[11] == 0 || b[11] == 0) && (how != 0 || a[11] == 0) && (how != 3 || b[11] == 0) {
+      let of_a: u9 = road_control[2] == 1 ? cat(1'b0, y) : a[8:0];
+      let of_b: u9 = road_control[2] == 1 ? cat(1'b1, y) : b[8:0];
+      road_colours(1'b0, road_ram[cat(road_side, 2'd3, of_a)], a);
+      road_colours(1'b1, road_ram[cat(road_side, 2'd3, of_b)], b);
+      let xa: u12 = road_ram[cat(road_side, 2'd1, of_a)][11:0] - 0x5F8 - ROAD_X[11:0];
+      let xb: u12 = road_ram[cat(road_side, 2'd2, of_b)][11:0] - 0x5F8 - ROAD_X[11:0];
+      for x: u9 in 0..320 {
+        let ca: u3 = new_pixel(1'b0, a, xa + zext(x, 12));
+        let cb: u3 = new_pixel(1'b1, b, xb + zext(x, 12));
+        let second: u1 = how == 0 ? 1'b0 : how == 3 ? 1'b1 : (FRONT[cat(how[1], ca)] >> cb)[0];
+        line_colour[x] = road_colour[cat(second, 1'b0, second == 1 ? cb : ca)];
+      }
+    }
+  }
+
+  // The whole.
+
+  proc draw_line(y: u8) {
+    let row: u17 = zext(y, 17) * 320;
+    for x: u9 in 0..320 {
+      line_mark[x] = 0;
+    }
+    let old_front: u1 = ROAD != 0 && ROAD != 3 && road_ram[zext(y, 12)][11:10] != 0;
+    if (ROAD == 1 || ROAD == 2) && old_front == 0 {
+      old_road(y);
+    }
+    if ROAD == 3 {
+      let plain: u16 = plain_colour(y);
+      if plain != 0xFFFF {
+        for x: u9 in 0..320 {
+          line_colour[x] = plain;
+        }
+      }
+      if road_in_front == 0 {
+        new_road(y);
+      }
+    }
+    layer(1'b1, y);
+    layer(1'b0, y);
+    if old_front == 1 {
+      old_road(y);
+    }
+    if ROAD == 3 && road_in_front == 1 {
+      new_road(y);
+    }
+    characters(y);
+    for x: u9 in 0..320 {
+      let s: u16 = plane[row + zext(x, 17)];
+      var c: u16 = line_colour[x];
+      if s != 0xFFFF {
+        let priority: u2 = SPRITES == 1 ? cat(s[10], 1'b1) : SPRITES >= 4 ? s[13:12] : s[11:10];
+        if (5'd1 << priority) > zext(line_mark[x], 5) {
+          let shadow: u1 = SPRITES == 1 ? (s & 0x80F) == 0xA : SPRITES >= 4 ? (s & 0x400F) == 0x400A : (s & 0x3F0) == 0x3F0;
+          c = shadow == 1 ? c | (SPRITES == 0 ? (lighter == 1 ? 16'h4000 : 16'h2000) : 16'h6000)
+            : SPRITE_BASE | (SPRITES == 5 ? s & 0xFFF : SPRITES == 4 ? s & 0x7FF : s & 0x3FF);
+        }
+      }
+      lines[row + zext(x, 17)] = c;
+    }
+  }
+
+  // Draws what is left of the picture down to line `last`.
+  proc draw_to(last: u9) {
+    let end: u9 = last > 223 ? 9'd223 : last;
+    if next <= end {
+      if shows_now == 1 {
+        for y: u9 in 0..224 {
+          if y >= next && y <= end {
+            for x: u9 in 0..320 {
+              plane[zext(y[7:0], 17) * 320 + zext(x, 17)] = 0xFFFF;
+            }
+          }
+        }
+        all_sprites(zext(next, 16), zext(end, 16));
+      }
+      for y: u9 in 0..224 {
+        if y >= next && y <= end {
+          if shows_now == 1 {
+            draw_line(y[7:0]);
+          } else {
+            for x: u9 in 0..320 {
+              lines[zext(y[7:0], 17) * 320 + zext(x, 17)] = 0x8000;
+            }
+          }
+        }
+      }
+      next = end + 1;
+    }
+  }
+
+  fn five(v: u5, effect: u2, light: u1) -> u8 {
+    return effect == 0 ? PLAIN[v] : effect == 2 || (effect == 3 && light == 1) ? LIGHTER[v] : DARKER[v];
+  }
+
+  fn seen(c: u16) -> u24 {
+    let v: u16 = palette[zext(c[12:0], 32) & (COLOURS - 1)];
+    let e: u2 = c[14:13];
+    return c[15] == 1 ? 24'd0 : cat(five(cat(v[3:0], v[12]), e, v[15]), five(cat(v[7:4], v[13]), e, v[15]), five(cat(v[11:8], v[14]), e, v[15]));
+  }
+
+  comb {
+    done = shown;
+  }
+
+  tick {
+    shown = along0 == 1 && line == 224 && begun == 1;
+    if along0 == 1 {
+      if line == 0 {
+        next = 0;
+        begun = 1;
+      } else if line == 224 {
+        draw_to(9'd223);
+        for i: u17 in 0..71680 {
+          screen[i] = seen(lines[i]);
+        }
+      } else if TILES != 0 && line == 261 {
+        for i: u3 in 0..4 {
+          latched[zext(i, 4)] = text[11'h740 + zext(i, 11)];
+          latched[zext(i, 4) + 4] = text[11'h74C + zext(i, 11)];
+          latched[zext(i, 4) + 8] = text[11'h748 + zext(i, 11)];
+        }
+      }
+    }
+    if shows != shows_now || turned != turned_now || by_rows != rows_now || by_columns != columns_now || bank0 != bank0_now || bank1 != bank1_now || (text_wr == 1 && text_a >= 0x740) {
+      draw_to(line);
+      shows_now = shows;
+      turned_now = turned;
+      rows_now = by_rows;
+      columns_now = by_columns;
+      bank0_now = bank0;
+      bank1_now = bank1;
+    }
+    if text_wr == 1 {
+      text[text_a] = cat(text_hi == 1 ? text_din[15:8] : text[text_a][15:8], text_lo == 1 ? text_din[7:0] : text[text_a][7:0]);
+    }
+  }
+}
