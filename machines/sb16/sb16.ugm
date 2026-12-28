@@ -6,12 +6,11 @@
 //          or data; read: the write buffer's status), 22Eh (read: the read buffer's status, which acknowledges an
 //          8-bit transfer's interrupt) and 22Fh (read: acknowledges a 16-bit transfer's interrupt), clocked by the
 //          slot's clock (CLOCK ticks a second).
-//   opl    the FM chip, described as a YM3812 (machines/ym3812): the SB16's YMF262 (OPL3) is not described, so the
-//          card's FM is the OPL2's alone, at 228h-229h and 388h-389h (with the status at 220h too, as at 228h), its
-//          status reading 06h as an OPL2's does where an OPL3's reads 00h (the guide's way of telling them apart);
-//          222h-223h, the OPL3's second bank, are not decoded. The chip makes a sample at its clock of 3.579545 MHz
-//          (the bus's 14.31818 MHz oscillator divided by 4) every 72 of its cycles: 4,772,727 / 96 a second, which
-//          fall among the ticks as that many a second among CLOCK (`fm_sample`).
+//   opl    the FM chip, a YMF262 (OPL3, machines/ymf262): its four ports are at 220h-223h and 388h-38Bh, and the first
+//          two at 228h-229h too, its status read at each address port. It makes a stereo sample at its clock of
+//          14.31818 MHz (the bus's oscillator) every 288 of its cycles: 4,772,727 / 96 a second, which fall among the
+//          ticks as that many a second among CLOCK (`fm_sample`). Its outputs A and B are the card's left and right;
+//          C and D are not connected.
 //   mixer  the CT1745 at 224h (its register's index, written) and 225h (the register, read and written), below.
 //   mpu    the MPU-401 in UART mode (mpu401_uart) at 330h-331h.
 //   joy    the joystick port (game_port) at 201h.
@@ -25,7 +24,7 @@
 // (`isa_data`) as the controller writes the card, and gives `adc` as it reads it.
 //
 // Sounds: the DSP's two channels (`left`, `right`, two's complement 16-bit samples) at about 44.1 kHz, a sample every
-// SPAN ticks (`dsp_sample`), and the FM chip's (`fm_level`), each a sound of its own. The mixer's volumes, gains and
+// SPAN ticks (`dsp_sample`), and the FM chip's (`fm_left`, `fm_right`), each a sound of its own. The mixer's volumes, gains and
 // tone are kept and read back, but do not change either sound: how the card's amplifier sums its sources is not
 // described.
 //
@@ -50,12 +49,13 @@ component sound_blaster_16(CLOCK: u32 = 33000000) {
   out left: u16;
   out right: u16;
   out fm_sample: u1;
-  out fm_level: u16;
+  out fm_left: u16;
+  out fm_right: u16;
   out midi: u8;            // the MPU-401's MIDI output byte, in the tick that `midi_sent` is 1
   out midi_sent: u1;
   out acked: u1;           // the DMA controller acknowledges one of the card's channels: `dout` is the DSP's sample
   inst dsp: sb_dsp(CLOCK = CLOCK, VERSION = 0x0405);
-  inst opl: ym3812;
+  inst opl: ymf262;
   inst mixer: ct1745;
   inst mpu: mpu401_uart;
   inst joy: game_port(CLOCK = CLOCK);
@@ -84,7 +84,7 @@ component sound_blaster_16(CLOCK: u32 = 33000000) {
 
   comb {
     let p: u10 = addr[9:0];
-    let fm: u1 = p == 0x228 || p == 0x229 || p == 0x388 || p == 0x389 || p == 0x220 || p == 0x221;
+    let fm: u1 = p[9:2] == 8'h88 || p[9:2] == 8'hE2 || p[9:1] == 9'h114; // 220h-223h, 388h-38Bh, 228h-229h
     let dsp_port: u1 = p == 0x226 || p == 0x22A || p == 0x22C || p == 0x22E || p == 0x22F;
     let mix_port: u1 = p == 0x224 || p == 0x225;
     let mpu_port: u1 = p == 0x330 || p == 0x331;
@@ -92,7 +92,7 @@ component sound_blaster_16(CLOCK: u32 = 33000000) {
     let ch16: u8 = dma16(mixer.dma);
     let on8: u1 = (dack & ch8) != 0;
     let on16: u1 = (dack & ch16) != 0;
-    opl.a0 = p[0];
+    opl.a = p[1:0];
     opl.wr = iow == 1 && fm;
     opl.din = data[7:0];
     opl.step = fm_time + FM_STEP >= FM_SPAN;
@@ -117,7 +117,7 @@ component sound_blaster_16(CLOCK: u32 = 33000000) {
     joy.a = p;
     joy.wr = iow == 1;
     joy.stick = stick;
-    let fm_read: u1 = p == 0x228 || p == 0x388 || p == 0x220;
+    let fm_read: u1 = fm == 1 && p[0] == 0;
     hit = ior == 1 && (fm_read || p == 0x225 || p == 0x22A || p == 0x22C || p == 0x22E || p == 0x22F || mpu_port || p == 0x201);
     let port_in: u8 = dsp_port == 1 ? dsp.dout : (p == 0x225 ? mixer.dout : (mpu_port == 1 ? mpu.dout : (p == 0x201 ? joy.dout : opl.dout)));
     dout = on8 == 1 || on16 == 1 ? (on16 == 1 ? dsp.adc : zext(dsp.adc8, 16)) : zext(port_in, 16);
@@ -127,7 +127,8 @@ component sound_blaster_16(CLOCK: u32 = 33000000) {
     left = dsp.left;
     right = dsp.right;
     fm_sample = fm_time + FM_STEP >= FM_SPAN;
-    fm_level = opl.level;
+    fm_left = opl.out_a;
+    fm_right = opl.out_b;
     midi = mpu.midi;
     midi_sent = mpu.sent;
     acked = on8 == 1 || on16 == 1;

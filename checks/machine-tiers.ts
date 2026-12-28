@@ -345,6 +345,7 @@ export const MACHINES = [
   'ym2610',
   'ym2612',
   'ym3812',
+  'ymf262',
   'ymz280b',
   'z80',
   'z80ctc',

@@ -1,0 +1,52 @@
+{
+  "machine": "ymf262",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-ymfm",
+      "subject": "ymf262",
+      "statement": "In each of the 32 runs of checks/ymf262-ymfm.ts (8 written to exercise the eighteen channels, the four outputs, the eight waveforms, the connections of four operators, channels joined and parted while they sound, the rhythm instruments beside the second bank's channels, the limit of the sum and the NEW bit; 8 of random writes to the registers of both banks; and the 16 of checks/ym3812-ymfm.ts, which use it as a YM3812), every sample of the YMF262's four outputs and every status byte equal those that ymfm's YMF262 at revision 81aec25 makes, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "ymfm's YMF262 (src/ymfm_opl.cpp), run on UGM's corpus of YMF262 register writes in checks/ymf262-ymfm.ts",
+        "url": "https://github.com/aaronsgiles/ymfm",
+        "revision": "81aec25ccbb98f4873a255f7551ac4dadac59b4a",
+        "licence": "ymfm: BSD-3-Clause; the corpus and the SHA-256 of ymfm's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ymfm (Aaron Giles) at revision 81aec25, driven by test/ymf262-oracle.cpp",
+          "url": "checks/ymf262-ymfm.ts"
+        }
+      },
+      "check": "ymf262-ymfm",
+      "expect": {
+        "unit": "run",
+        "total": 32,
+        "passing": 32
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "ymf262",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), ymf262 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that ymf262 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs ymf262).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "ymf262-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

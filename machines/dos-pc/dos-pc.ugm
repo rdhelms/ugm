@@ -666,7 +666,7 @@ component dos_pc_486_svga = dos_pc(GEN = 4, CLOCK = 33000000, BCLK = 4, CYCLE8 =
 // serial port at COM1 (machines/ibmpc, serial_card) with a Microsoft serial mouse on it (machines/serialmouse), which
 // the host moves and clicks as a pointer over the screen, each of the screen's pixels one count of the mouse: the same
 // board and cards otherwise, with the same parameters. Its sounds are the speaker's, the DSP's two channels
-// (`voice`), the FM chip's (`fm`) and the disc's (`disc_sound`), each its own (machines/sb16 says why); the joystick is joystick A of the card's
+// (`voice`), the FM chip's two (`fm`) and the disc's (`disc_sound`), each its own (machines/sb16 says why); the joystick is joystick A of the card's
 // port (`joystick`: bit 0 up, 1 down, 2 left, 3 right, 4 and 5 its buttons). The card's interrupt and DMA requests
 // are the card's (its mixer selects them: IRQ 5, DMA channels 1 and 5 at power-on), on the board's I/O channel; its
 // DMA transfers are the board's DMA controllers' (the second's channels 5-7 move words).
@@ -696,7 +696,7 @@ component dos_pc_sb16(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: 
     shown_height = card.rows, pixel_shape = [card.across, card.down]);
   host audio speaker(samples = TICKS, seconds = SPAN, strobe = board.sample, channels = [board.level]);
   host audio voice(samples = TICKS, seconds = SPAN, strobe = blaster.dsp_sample, channels = [blaster.left, blaster.right]);
-  host audio fm(samples = 4772727, seconds = 96, strobe = blaster.fm_sample, channels = [blaster.fm_level]);
+  host audio fm(samples = 4772727, seconds = 96, strobe = blaster.fm_sample, channels = [blaster.fm_left, blaster.fm_right]);
   host audio disc_sound(samples = 44100, seconds = 1, strobe = cd_card.drive.strobe, channels = [cd_card.drive.left, cd_card.drive.right]);
   host media bios(memory = board.bios);
   host media cmos(memory = board.rtc.ram);

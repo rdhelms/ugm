@@ -30,8 +30,9 @@
 //   the MPU-401 in UART mode (5)      FFh (outside UART mode) puts FEh at 330h, with interrupt 5 and bit 2 of register
 //                                     82h until 330h is read; 3Fh too; in UART mode a byte written to 330h is sent,
 //                                     outside it it is not
-//   the FM chip's status (Introduction; A) 388h, 228h and 220h read 06h, an OPL2's status (machines/sb16: the YMF262
-//                                     is not described)
+//   the FM chip's status (Introduction; A) 388h, 228h and 220h read 00h, a YMF262's status, where a YM3812's reads 06h
+//   the FM chip's second bank (A)     with its NEW bit set through 38Ah and 38Bh, a channel of its second bank sounds, at
+//                                     the right alone when its register C0 says so
 //
 // Roland's MPU-401 Technical Reference Manual (version 1.5A, 1985; mpuRoland), whose interface the card's MPU-401 has:
 //   the status port (host interface)  bit 7 (DSR) and bit 6 (DRR) are active low: 331h reads bit 7 1 with nothing to
@@ -52,7 +53,7 @@ import { Session } from '../src/host.ts';
 import { compiled } from '../src/compile.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
-export const FILES = ['machines/sb16/sb16.ugm', 'machines/soundblaster/soundblaster.ugm', 'machines/ym3812/ym3812.ugm'];
+export const FILES = ['machines/sb16/sb16.ugm', 'machines/soundblaster/soundblaster.ugm', 'machines/ymf262/ymf262.ugm', 'machines/ym3812/ym3812.ugm'];
 const ROOT = 'sound_blaster_16';
 const CLOCK = 33000000;
 
@@ -313,7 +314,21 @@ const GUIDE: Rule[] = [
   }],
   ['the FM chip\'s status', (c) => {
     const got = [0x388, 0x228, 0x220].map((p) => c.inp(p));
-    return got.every((v) => v === 0x06) ? '' : `388h, 228h and 220h read ${got.map(hex).join(', ')}`;
+    return got.every((v) => v === 0x00) ? '' : `388h, 228h and 220h read ${got.map(hex).join(', ')}`;
+  }],
+  ['the FM chip\'s second bank', (c) => {
+    for (const [reg, v] of [[0x05, 0x01], [0x20, 0x21], [0x23, 0x21], [0x40, 0x3F], [0x43, 0x00], [0x60, 0xF0], [0x63, 0xF0], [0x80, 0x0F], [0x83, 0x0F], [0xC0, 0x20], [0xA0, 0x44], [0xB0, 0x32]]) {
+      c.out(0x38A, reg);
+      c.out(0x38B, v);
+    }
+    let left = 0;
+    let right = 0;
+    for (let i = 0; i < 400; i++) {
+      c.s.run(Math.ceil(CLOCK / 49716));
+      left = Math.max(left, Math.abs(signed16(c.sig('fm_left'))));
+      right = Math.max(right, Math.abs(signed16(c.sig('fm_right'))));
+    }
+    return left === 0 && right > 8000 ? '' : `the loudest samples are ${left} at the left and ${right} at the right`;
   }],
 ];
 
