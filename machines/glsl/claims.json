@@ -1,0 +1,52 @@
+{
+  "machine": "glsl",
+  "original": false,
+  "claims": [
+    {
+      "id": "fast-tiers-agree",
+      "subject": "glsl",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), glsl runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that glsl uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs glsl). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "glsl-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "programs-compute-as-mesa",
+      "subject": "glsl",
+      "statement": "On the WebAssembly tier (src/wasm.ts), glsl gives for each of 64 programs exactly the numbers that Mesa 25.2.8 (llvmpipe) gives: four numbers in binary32 for each of 256 dots. The programs use the operators, the functions, the statements, the types and the preprocessor of GLSL 3.30 (checks/glsl-functions.ts, CASES). They have no calculation of those that Mesa's compiler rewrites and glsl does not (machines/glsl/glsl.ugm, at the top, says which), and which bits a number has that is none, and the sign of 0, are left out. The first 48 bits of the SHA-256 of each program's numbers are compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "What Mesa 25.2.8 gives for the programs CASES of checks/glsl-functions.ts, recorded by test/love.test.ts, which runs them with LÖVE 11.5",
+        "url": "https://gitlab.freedesktop.org/mesa/mesa/-/tree/mesa-25.2.8",
+        "revision": "mesa-25.2.8",
+        "licence": "Mesa: MIT, installed where a test runs and never stored here; LÖVE: zlib licence, fetched when a test runs and never stored here. UGM's programs: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "Mesa 25.2.8 (llvmpipe)",
+          "url": "https://gitlab.freedesktop.org/mesa/mesa/-/tree/mesa-25.2.8"
+        }
+      },
+      "check": "glsl-functions",
+      "expect": {
+        "unit": "program",
+        "total": 64,
+        "passing": 64
+      }
+    }
+  ]
+}

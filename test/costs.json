@@ -325,6 +325,7 @@
    "every root of machines/konami-tmnt gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 9,
    "every root of machines/lcd-games gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 6,
    "every root of machines/light-games gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 18,
+   "every root of machines/love gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 77,
    "every root of machines/mac gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 5,
    "every root of machines/neo-geo gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 12,
    "every root of machines/pc-engine gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 5,
@@ -388,6 +389,7 @@
    "machines/genesis genesis, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 5,
    "machines/genesis genesis_board, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 6,
    "machines/glass drawn_glass, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 5,
+   "machines/glsl glsl, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 5,
    "machines/gp9001 gp9001, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 51,
    "machines/gsu gsu, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 5,
    "machines/gx4000 gx4000, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 5,
@@ -429,9 +431,11 @@
    "machines/konami-tmnt konami_tmnt, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 5,
    "machines/konami-tmnt konami_tmnt_board, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 13,
    "machines/lcd-games lcd_game, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 6,
+   "machines/love love, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 273,
    "machines/lspc2 lspc2, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 5,
    "machines/lua lua, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 28,
    "machines/lua lua_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 45,
+   "machines/lua lua_bench_jit, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 61,
    "machines/lua lua_bench_pico8, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 52,
    "machines/m68000 m68000_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 8,
    "machines/m68000 m68000_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 11 to 15": 11,
@@ -521,6 +525,7 @@
    "machines/toaplan2 raizing_ymz, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 13,
    "machines/toaplan2 toaplan2, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 8,
    "machines/toaplan2 toaplan2_opl, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 7,
+   "machines/truetype truetype, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 5,
    "machines/uxn varvara, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 18,
    "machines/uxn varvara_computer, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 24,
    "machines/v810 v810, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 5,
@@ -805,6 +810,9 @@
    "the check lady-bug-mame, rerun now, gives the result their claims state": 19,
    "the check lcd-games-test-card, rerun now, gives the result their claims state": 23,
    "the check light-games-test-card, rerun now, gives the result their claims state": 26,
+   "the check love-answers, rerun now, gives the result their claims state": 11,
+   "the check love-games, rerun now, gives the result their claims state": 93,
+   "the check love-scenes, rerun now, gives the result their claims state": 5,
    "the check lua-programs, rerun now, gives the result their claims state": 5,
    "the check lua-testsuite, rerun now, gives the result their claims state": 7,
    "the check lynx-handy, rerun now, gives the result their claims state": 19,
@@ -915,6 +923,7 @@
    "the check tnzs-mame, rerun now, gives the result their claims state": 42,
    "the check toaplan1-mame, rerun now, gives the result their claims state": 14,
    "the check toaplan2-mame, rerun now, gives the result their claims state": 39,
+   "the check truetype-letters, rerun now, gives the result their claims state": 8,
    "the check ucom87-data-sheet, rerun now, gives the result their claims state": 12,
    "the check upd765-mame, rerun now, gives the result their claims state": 16,
    "the check v20-singlesteptests, rerun now on share 1 of 4 of their units, gives the result its claims state": 108,
@@ -1200,6 +1209,13 @@
  "loudest.test.ts": {
   "tests": {},
   "others": 1
+ },
+ "love.test.ts": {
+  "tests": {
+   "the original LÖVE draws, for each program SCENES of checks/love-programs.ts and each game of checks/love.ts, the pictures whose SHA-256 the check records": 64,
+   "the original LÖVE prints, for each program ANSWERS of checks/love-programs.ts, the lines whose SHA-256 the check records": 5
+  },
+  "others": 0
  },
  "lspc2.test.ts": {
   "tests": {
@@ -1531,12 +1547,15 @@
    "F-Sub, two players by link cable (dmg) starts as the page starts it, and shows the picture that the library has of it": 16,
    "GB Corp. (cgb) starts as the page starts it, and shows the picture that the library has of it": 12,
    "Geometrix (cgb) starts as the page starts it, and shows the picture that the library has of it": 6,
+   "Gravity Wars (love) starts as the page starts it, and shows the picture that the library has of it": 9,
    "Grimlight (gba) starts as the page starts it, and shows the picture that the library has of it": 8,
    "Heddlemere (nds) starts as the page starts it, and shows the picture that the library has of it": 6,
    "Hushwell (nds) starts as the page starts it, and shows the picture that the library has of it": 7,
    "Libbet and the Magic Floor (cgb) starts as the page starts it, and shows the picture that the library has of it": 13,
    "Libbet and the Magic Floor (dmg) starts as the page starts it, and shows the picture that the library has of it": 7,
    "Lightenette (nds) starts as the page starts it, and shows the picture that the library has of it": 18,
+   "Mr. Rescue (love) starts as the page starts it, and shows the picture that the library has of it": 19,
+   "Neon Phase (love) starts as the page starts it, and shows the picture that the library has of it": 29,
    "ONOFF (web-page) starts as the page starts it, and shows the picture that the library has of it": 22,
    "Paneveil (nds) starts as the page starts it, and shows the picture that the library has of it": 9,
    "Rebound (cgb) starts as the page starts it, and shows the picture that the library has of it": 19,
@@ -1652,6 +1671,7 @@
    "every root of machines/irem-m62 runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 5,
    "every root of machines/konami-053251 runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 6,
    "every root of machines/light-games runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 62,
+   "every root of machines/love runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 116,
    "every root of machines/lua runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 8,
    "every root of machines/mcr runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 7,
    "every root of machines/mcr3 runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 5,
@@ -1902,6 +1922,12 @@
  "tms9918.test.ts": {
   "tests": {},
   "others": 2
+ },
+ "truetype.test.ts": {
+  "tests": {
+   "FreeType gives, for each font and size of checks/truetype-letters.ts, the letters whose SHA-256 the check records": 5
+  },
+  "others": 0
  },
  "ucom4.test.ts": {
   "tests": {
