@@ -27,7 +27,7 @@ const PAGE = [
   ...['values', 'canvas', 'elements', 'styles', 'places', 'painting', 'files', 'shapes', 'page', 'sound', 'start'].map((f) => `web-page/library-${f}`),
 ];
 export async function webPageDesign(env: Pick<CheckEnv, 'text'>): Promise<Design> {
-  return elaborate(await Promise.all([...JAVASCRIPT, ...PAGE].map(async (f) => ({ file: `machines/${f}.ugm`, text: await env.text(`machines/${f}.ugm`) }))), 'web_page');
+  return elaborate(await Promise.all([...JAVASCRIPT, ...PAGE].map(async (f) => ({ file: `machines/${f}.ugm`, text: await env.text(`machines/${f}.ugm`) }))), 'web_page(MIB = 64)');
 }
 
 // Read in place of the suite's file for a browser's maker to fill in, which says nothing: the page writes its results to the console.

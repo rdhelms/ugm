@@ -27,8 +27,7 @@ const PAGE_SHIFTED: u8[PAGE_KEYS] = [
 component web_page(
   WINDOW: u32 = 0,               // that the page is in, 0: 1280 x 720 dots, 1: 960 x 960, 2: 480 x 800
   STEPS: u32 = 64,               // of JavaScript in a tick, at most
-  HEAP: u32 = 16777216,
-  FILE: u32 = 67108864           // bytes
+  MIB: u32 = 4                   // the most that the page and its files have, in units of 1,048,576 bytes; 64 is enough for nearly every game
 ) {
   in keys: u104;
   in mouse_x: u16;
@@ -38,6 +37,8 @@ component web_page(
   in wheel_y: u16;
   in now: u64;                   // the local time, in seconds since 1970
 
+  const FILE: u32 = MIB * 1048576;
+  const HEAP: u32 = MIB * 262144;
   const WIDE: u32 = WINDOW == 0 ? 1280 : (WINDOW == 1 ? 960 : 480);
   const HIGH: u32 = WINDOW == 0 ? 720 : (WINDOW == 1 ? 960 : 800);
   const SAMPLES: u32 = 48000;    // of sound in a second
@@ -169,7 +170,7 @@ component web_page(
 
   // ----- files
 
-  const BYTES: u32 = 16777216;
+  const BYTES: u32 = MIB * 262144;
   mem bytes: u8[BYTES];          // a file that was taken out of the archive, or that a program made
   const DOTS: u32 = 4194304;
   mem dots: u32[DOTS];           // a picture's dots
@@ -261,7 +262,7 @@ component web_page(
       }
       4 => { done(truth(frame_due)); frame_due = 0; }
       5 => { show(row_in(0)); done(javascript.UNDEFINED); }
-      6 => { done(int_value(count_in(0) == 0 ? WIDE : (count_in(0) == 1 ? HIGH : file_n))); }
+      6 => { done(int_value(count_in(0) == 0 ? WIDE : (count_in(0) == 1 ? HIGH : (count_in(0) == 2 ? file_n : MIB)))); }
       7 => { done(f64_from_int(0, zext(long_at(count_in(0)), 64))); }              // 4 bytes of the file
       8 => {                     // (compressed, from, packed, size): a part of the file goes to `bytes`; whether it could
         let n: u32 = count_in(3);

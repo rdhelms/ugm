@@ -1,6 +1,6 @@
 // Fourier's transform of 2 to the power of `bits` complex numbers (binary64s), at most SIZE, in their place: the sum over n of (x + i y)[n] times
 // e to the power of -2 pi i k n / N, or with `back` of the same without the minus; nothing is divided. One round over the numbers in a tick.
-component fourier(SIZE: u32 = 32768, SIZE_BITS: u32 = 15) {
+component fourier(SIZE: u32 = 1024, SIZE_BITS: u32 = 10) {
   mem x: u64[SIZE];
   mem y: u64[SIZE];
   mem cosines: u64[SIZE];        // of a turn's SIZE parts

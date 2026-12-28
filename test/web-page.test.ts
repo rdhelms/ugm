@@ -9,7 +9,7 @@ import { zip } from '../web/zip.ts';
 import { machineDesign } from './load.ts';
 
 const MS = 384; // ticks in a millisecond
-const design = machineDesign('web_page', 'web-page');
+const design = machineDesign('web_page(MIB = 64)', 'web-page');
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
 const html = (program: string, body = ''): string => `<!DOCTYPE html><meta charset="utf-8"><style>body { margin: 0 }</style>${body}<script>${program}</script>`;
 

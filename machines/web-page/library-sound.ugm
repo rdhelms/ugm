@@ -1,7 +1,7 @@
 // Of the part of a web page that is written in JavaScript: sounds and music.
 
 extend web_page {
-  const LIBRARY_SOUND_BYTES: u32 = 70244;
+  const LIBRARY_SOUND_BYTES: u32 = 70255;
   const LIBRARY_SOUND: u8[LIBRARY_SOUND_BYTES] = [
     10,
     "  // ----- sound: what is connected to what is known here; the samples are made by the machine (sound.ugm), 128 at a time", 10,
@@ -760,7 +760,7 @@ extend web_page {
     10,
     "  // ----- sounds from files. The machine makes one at a time into samples, the short ones first.", 10,
     10,
-    "  const TONES = 33554432, SHORT = 300000;", 10,
+    "  const TONES = %ask(6, 3) * 524288, SHORT = 300000;", 10,
     "  let tonesNext = 0, job = null;", 10,
     "  const jobs = [];", 10,
     "  // `bring_` puts the file where the machine takes it from, and says how long it is. A sound's state: 'waits' (what its file says of itself is known), 'making',", 10,

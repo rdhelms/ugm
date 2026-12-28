@@ -73,9 +73,9 @@ extend web_page {
 
   // ----- sounds from files, made into samples ahead of when they are heard
 
-  const TONES: u32 = 33554432;
+  const TONES: u32 = MIB * 524288;
   mem tones: u16[TONES];
-  const CODED: u32 = 16777216;
+  const CODED: u32 = MIB * 262144;
   mem coded: u8[CODED];
   reg job: u2;                   // 1 an MP3 file is made into samples, 2 a Vorbis file
   reg job_to: u32;               // where in `tones` its next sample goes
