@@ -97,7 +97,7 @@ component love(
   reg call_at: u32;
   reg top: u32;
   reg answers: u16;
-  inst vm: lua(STEPS = STEPS, HEAP = HEAP, PROGRAM = TEXT, CODE = 524288, CONSTANTS = 262144, VARIABLES = 65536, JIT = 1, val = val, tag = tag, program = program,
+  inst vm: lua(STEPS = STEPS, HEAP = HEAP, PROGRAM = TEXT, CODE = 524288, CONSTANTS = 262144, VARIABLES = 65536, JIT = 1, HIDDEN = 1, val = val, tag = tag, program = program,
     doing = doing, call_at = call_at, top = top, answers = answers);
 
   // The arguments of the function that is called, from 0 on, and their number.
@@ -499,10 +499,10 @@ component love(
   fn limited(v: u64) -> u64 { return f64_lt(0, v) == 0 ? 0 : (f64_lt(F_ONE, v) == 1 ? F_ONE : v); }
   fn cut_ink(v: u64) -> u32 { return (cut(single(v)) * 0x1000000 + 127) / 255; }
   fn whole_ink(v: u64) -> u32 { return whole(f64_add(f64_mul(limited(v), 0x4170000000000000), F_HALF))[31:0]; }
-  mem colour: u64[4];            // red, green, blue, opacity, as the program gave them
+  mem colour: u64[4];            // red, green, blue, opacity
   mem draw_ink: u32[4];          // it for what is not cut to 255ths first
   proc set_colour(r: u64, g: u64, b: u64, a: u64) {
-    colour[0] = r; colour[1] = g; colour[2] = b; colour[3] = a;
+    colour[0] = limited(r); colour[1] = limited(g); colour[2] = limited(b); colour[3] = limited(a);
     shape_ink[0] = cut_ink(b); shape_ink[1] = cut_ink(r); shape_ink[2] = cut_ink(g); shape_ink[3] = cut_ink(a);
     draw_ink[0] = whole_ink(b); draw_ink[1] = whole_ink(r); draw_ink[2] = whole_ink(g); draw_ink[3] = whole_ink(a);
   }
@@ -648,7 +648,7 @@ component love(
       52 => { draw_arc(filled, shaped); }
       53 | 54 => {               // love.graphics.polygon and line, with numbers
         let first: u32 = f == 53 ? 1 : 0;
-        if (f == 53 && shaped == 0) || given - first < 4 || (given - first)[0] == 1 || plain_numbers(first) == 0 { otherwise(); return; }
+        if (f == 53 && shaped == 0) || given - first < (f == 53 ? 6 : 4) || (given - first)[0] == 1 || plain_numbers(first) == 0 { otherwise(); return; }
         corners = 0;
         for i: u32 in 0..CORNERS / 2 { if first + 2 * i < given { more_corners(num(first + 2 * i), num(first + 2 * i + 1)); } }
         if f == 53 { more_corners(corner_x[0], corner_y[0]); }
@@ -683,6 +683,7 @@ component love(
       60 => { mesh_step(); }
       61 => { place(num(0), num(1), num(2), num(3), num(4), num(5), num(6), num(7), num(8)); for i: u32 in 0..6 { answer(i, own[i]); } give(6); }
       62 => { for i: u32 in 0..4 { answer(i, single(colour[i])); } give(4); }
+      68 => { answer(0, single(num(0))); give(1); }                                                                // (number): the nearest that has 32 bits
       63 => {                    // (from, how many, CRC-32, Adler-32): what the two become after a part of `bytes`
         if so_far == 0 { crc = ~int(2); adler_a = int(3) & 0xFFFF; adler_b = int(3) >> 16; }
         for i: u32 in 0..4096 {

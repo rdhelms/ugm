@@ -55,7 +55,8 @@ component lua(
   PROTOS: u32 = 16384,      // and the functions inside them
   VARIABLES: u32 = 16384,   // and their local variables
   PICO8: u1 = 0,            // 1: PICO-8's form of Lua
-  JIT: u1 = 0               // 1: LuaJIT's form of Lua
+  JIT: u1 = 0,              // 1: LuaJIT's form of Lua
+  HIDDEN: u1 = 0            // 1: `program` is a part of the library, and what it loads are the programs, to which its functions seem to be written in C
 ) {
   in length: u32;           // of the program, 0 while there is none
   out stopped: u1;          // the program has ended, or
@@ -566,17 +567,22 @@ component lua(
   proc put(b: u8) { put8(zext(b, 64), 1); }
   fn low_bytes(v: u64, n: u4) -> u64 { return n[3] == 1 ? v : v & ((64'd1 << cat(n[2:0], 3'd0)) - 1); }
 
-  // The bytes put so far are a string: it is `made`.
-  proc end_string() {
-    var h: u32 = built;
-    var l: u32 = built;
-    let step: u32 = (built >> 5) + 1;
+  // The hash that a string of n bytes at a word gets.
+  fn hash_of(s: u32, n: u32) -> u32 {
+    var h: u32 = n;
+    var l: u32 = n;
+    let step: u32 = (n >> 5) + 1;
     for i: u7 in 0..64 {
       if l >= step {
-        h = h ^ ((h << 5) + (h >> 2) + zext(string_byte(free_at, l - 1), 32));
+        h = h ^ ((h << 5) + (h >> 2) + zext(string_byte(s, l - 1), 32));
         l = l - step;
       }
     }
+    return h;
+  }
+  // The bytes put so far are a string: it is `made`.
+  proc end_string() {
+    let h: u32 = hash_of(free_at, built);
     if built == 0 { val[free_at + 3] = 0; }
     let info: u64 = cat(h, built);
     if built <= 40 {
@@ -6093,7 +6099,7 @@ component lua(
       set_ref(made + 4, BLOCK, copy_up);
       set_ref(made + 5, BLOCK, copy_lv);
       set(made + 6, string_tag(chunk_name), zext(chunk_name, 64));
-      set(made + 7, RAW, cat(6'd0, library, p_n != 0, (here - c_from)[23:0], ups[7:0], stack_size[7:0], 7'd0, vararg, param_n[7:0]));
+      set(made + 7, RAW, cat(5'd0, hides, library | hides, p_n != 0, (here - c_from)[23:0], ups[7:0], stack_size[7:0], 7'd0, vararg, param_n[7:0]));
       set(made + 8, RAW, cat(last_line, first_line));
       set(made + 9, NIL, 0);
       copy_part = 1;
@@ -6424,6 +6430,8 @@ component lua(
 
   // The first step begins with an empty heap; the last makes the library's text a string, and compiles it.
   reg library: u1;                     // it is being compiled
+  reg hides: u1;                       // a part of it is, or
+  reg hides_next: u1;                  // is the next to be
   proc start_step() {
     if name_n < NAMES {
       if name_n == 0 {
@@ -6449,7 +6457,7 @@ component lua(
     dest = call_at;
     wanted = 1;
     then = LIBRARY_COMPILED;
-    load(0, PICO8 == 1 ? LIBRARY_PICO8_BYTES : LIBRARY_BYTES + LIBRARY_END_BYTES + (JIT == 1 ? LIBRARY_JIT_BYTES : 0), call_at + 1, COMPILE);
+    load(0, PICO8 == 1 ? LIBRARY_PICO8_BYTES : LIBRARY_BYTES + LIBRARY_LAST_BYTES + (JIT == 1 ? LIBRARY_JIT_BYTES : 0), call_at + 1, COMPILE);
   }
 
   // Bytes of `program`, or the library's text, become a string at a word.
@@ -6492,11 +6500,12 @@ component lua(
     if PICO8 == 1 { return LIBRARY_PICO8[i]; }
     if i < LIBRARY_BYTES { return LIBRARY[i]; }
     let j: u32 = i - LIBRARY_BYTES;
-    if JIT == 0 { return LIBRARY_END[j]; }
-    return j < LIBRARY_JIT_BYTES ? LIBRARY_JIT[j] : LIBRARY_END[j - LIBRARY_JIT_BYTES];
+    if JIT == 0 { return LIBRARY_LAST[j]; }
+    return j < LIBRARY_JIT_BYTES ? LIBRARY_JIT[j] : LIBRARY_LAST[j - LIBRARY_JIT_BYTES];
   }
   proc wait() {
     if length != 0 {
+      hides_next = HIDDEN;
       call_at = stack + 2;
       copy(call_at, 2);
       top = call_at + 2;
@@ -6614,6 +6623,13 @@ component lua(
         give_copy(a);
       }
       B_BYTES => {
+        if tag[a] == LSTR {
+          // The embedder has written in it: from now on it is a string like others.
+          let made_n: u32 = string_length(val[a][31:0]);
+          val[val[a][31:0] + 1] = cat(hash_of(val[a][31:0], made_n), made_n);
+          give_copy(a);
+          return;
+        }
         blank_n = val[a][31:0] < 41 ? 41 : val[a][31:0];
         blank_at = 0;
         give_later();
@@ -6815,7 +6831,13 @@ component lua(
       }
       B_COUNT => { give(INT, zext(PICO8 == 1 ? used >> 7 : used, 64)); }
       B_SETTYPEMETA => {
-        if ka == TABLE { copy(ra + 1, b); } else { type_meta[type_of(ka)] = rb; }
+        if ka == TABLE && kb == TABLE && val[ra + 1][63] == 1 {
+          set(ra + 1, TABLE, cat(1'd1, 31'd0, rb));        // a userdata stays one
+        } else if ka == TABLE {
+          copy(ra + 1, b);
+        } else {
+          type_meta[type_of(ka)] = rb;
+        }
         deliver(call_at, 0);
       }
       B_COCREATE => {
@@ -7335,7 +7357,7 @@ component lua(
     let p: u32 = tag[a] == CLOSURE ? ref(f + 1) : 0;
     let info: u64 = p == 0 ? 0 : val[p + 7];
     match n {
-      B_COMPILE => { compile(); }
+      B_COMPILE => { hides = hides_next; hides_next = 0; compile(); }
       B_TEXT => {
         from = call_at;
         answers = 1;
@@ -7351,7 +7373,8 @@ component lua(
         copy(call_at + 6, p + 6);
         set(call_at + 7, BOOL, zext(info[57], 64));
         set(call_at + 8, BOOL, zext(info[59], 64));
-        deliver(call_at, 9);
+        set(call_at + 9, BOOL, zext(info[58], 64));
+        deliver(call_at, 10);
       }
       B_CODE => {
         let w: u64 = i < zext(info[55:32], 32) ? val[ref(p + 1) + 1 + i] : 0;

@@ -1,7 +1,7 @@
 // A part of the program in Lua that gives a game LÖVE's functions: the life of a game.
 // Derived from LÖVE 11.5 (Zlib, revision in about.json), whose functions in C++ and Lua it follows; it is no part of LÖVE.
 
-const LOVE_BOOT_BYTES: u32 = 8683;
+const LOVE_BOOT_BYTES: u32 = 8869;
 const LOVE_BOOT: u8[LOVE_BOOT_BYTES] = [
   "-- ----- the game's life", 10,
   10,
@@ -12,8 +12,9 @@ const LOVE_BOOT: u8[LOVE_BOOT_BYTES] = [
   "  local major, minor = a:match('^(%d+)%.?(%d*)')", 10,
   "  return major == '11' and tonumber(minor == '' and 0 or minor) <= 5", 10,
   "end", 10,
-  "function love.setDeprecationOutput() end", 10,
-  "function love.hasDeprecationOutput() return false end", 10,
+  "local tells_old = true                     -- whether a program wants to be told of functions that LOVE will leave out later: no such thing is told here", 10,
+  "function love.setDeprecationOutput(v) tells_old = a_boolean(1, v) end", 10,
+  "function love.hasDeprecationOutput() return tells_old end", 10,
   "function love._setGammaCorrect() end", 10,
   "function love._setAudioMixWithSystem() return true end", 10,
   "function love._requestRecordingPermission() end", 10,

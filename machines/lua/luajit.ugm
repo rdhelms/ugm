@@ -1,7 +1,7 @@
 // The part of the library that is written in Lua, for LuaJIT's form of the language: it comes after LIBRARY, and changes what that made
 // into the functions that a program finds in LuaJIT 2.1.
 
-const LIBRARY_JIT_BYTES: u32 = 16562;
+const LIBRARY_JIT_BYTES: u32 = 17167;
 const LIBRARY_JIT: u8[LIBRARY_JIT_BYTES] = [
   "-- ----- LuaJIT's form of the language -----", 10,
   10,
@@ -454,7 +454,18 @@ const LIBRARY_JIT: u8[LIBRARY_JIT_BYTES] = [
   "  userdata = new_userdata, bytes = native('bytes'), clocks = clocks, utf8 = utf8, joined = joined, search = search, shown = shown, count = count,", 10,
   "  a_number = a_number, an_integer = an_integer, a_string = a_string, a_table = a_table, argument_error = argument_error, pack = s_pack,", 10,
   "  unpack = s_unpack, packsize = s_packsize, time = os.time,", 10,
+  "  given = function()                                       -- how many arguments the program gave to the library's function, where that is known", 10,
+  "    local _, _, tail, k = level_of(nil, 0)", 10,
+  "    local f, at = level_of(nil, 1)", 10,
+  "    if tail or not k or f == nil or is_c(f) then return 0 end", 10,
+  "    local i = code(f, at)", 10,
+  "    return ((i & 63) == 36 or (i & 63) == 37) and i >> 23 > 0 and (i >> 23) - 1 or 0", 10,
+  "  end,", 10,
   "  output = function(write) write_out = write end,", 10,
+  "  has_globals = function(t)                                -- the function that calls this has t for its globals", 10,
+  "    local f = frame(nil, 1)", 10,
+  "    native('upjoin')(f, environment(f), holder(t), 1)", 10,
+  "  end,", 10,
   "}", 10,
   "end", 10,
 ];

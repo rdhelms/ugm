@@ -1,12 +1,13 @@
 // A part of the program in Lua that gives a game LÖVE's functions: the ParticleSystem of love.graphics.
 // Derived from LÖVE 11.5 (Zlib, revision in about.json), whose functions in C++ and Lua it follows; it is no part of LÖVE.
 
-const LOVE_PARTICLES_BYTES: u32 = 13682;
+const LOVE_PARTICLES_BYTES: u32 = 13746;
 const LOVE_PARTICLES: u8[LOVE_PARTICLES_BYTES] = [
   "do", 10,
   "-- ----- ParticleSystem. As in LOVE, all of them take their chances from one list of random numbers, which begins the same each time", 10,
   10,
   "local AREAS = names_of('none', 'uniform', 'normal', 'ellipse', 'borderellipse', 'borderrectangle')", 10,
+  "local single = host(68)", 10,
   "local MODES = names_of('top', 'bottom', 'random')", 10,
   "local sin, cos, atan2 = math.sin, math.cos, math.atan2", 10,
   "local chance = love.math.newRandomGenerator()", 10,
@@ -88,7 +89,6 @@ const LOVE_PARTICLES: u8[LOVE_PARTICLES_BYTES] = [
   "local function one(a) return function(self, p) self[a] = number(2, p) end, function(self) return self[a] end end", 10,
   10,
   "local methods = {", 10,
-  "  _free = free,", 10,
   "  setTexture = function(self, t)", 10,
   "    self._texture = check(2, t, 'Texture')", 10,
   "    if self._own_middle then middle(self) end", 10,
@@ -103,10 +103,10 @@ const LOVE_PARTICLES: u8[LOVE_PARTICLES_BYTES] = [
   "  setInsertMode = function(self, m) self._mode = one_of('insert mode', MODES, string_of(2, m)) end,", 10,
   "  getInsertMode = function(self) return self._mode end,", 10,
   "  setEmissionRate = function(self, n)", 10,
-  "    n = number(2, n)", 10,
+  "    n = single(number(2, n))", 10,
   "    if n < 0 then error('Invalid emission rate', 2) end", 10,
   "    self._rate = n", 10,
-  "    self._counter = n == 0 and 0 or min(self._counter, 1 / n)", 10,
+  "    self._counter = n == 0 and 0 or min(self._counter, single(1 / n))", 10,
   "  end,", 10,
   "  getEmissionRate = function(self) return self._rate end,", 10,
   "  setEmitterLifetime = function(self, n) self._time = number(2, n) self._left = self._time end,", 10,
@@ -237,12 +237,12 @@ const LOVE_PARTICLES: u8[LOVE_PARTICLES_BYTES] = [
   "    end", 10,
   "    for i = kept + 1, n do all[i] = nil end", 10,
   "    if self._active then", 10,
-  "      local each = 1 / self._rate", 10,
-  "      local counter = self._counter + dt", 10,
-  "      local total = counter - each", 10,
+  "      local each = single(1 / self._rate)", 10,
+  "      local counter = single(self._counter + single(dt))", 10,
+  "      local total = single(counter - each)", 10,
   "      while counter > each do", 10,
   "        add(self, 1 - (counter - each) / total)", 10,
-  "        counter = counter - each", 10,
+  "        counter = single(counter - each)", 10,
   "      end", 10,
   "      self._counter = counter", 10,
   "      self._left = self._left - dt", 10,

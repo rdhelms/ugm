@@ -84,6 +84,17 @@ extend love {
     if found == 1 { return; }
     if le_n >= LETTERS / 4 * 3 { forget_letters(); return; }
     let sources: u32 = dots[font_at()];
+    if c == 9 && asks == 1 && tt_known == 0 {
+      // A tab that the first file does not have is as far as 4 spaces.
+      asks = 14;
+      ask_file(0, 32);
+      return;
+    }
+    if asks == 14 {
+      asks = 0;
+      keep_letter(i, k, 0, 0, 0, 0, 0, tt_advance * 4);
+      return;
+    }
     if asks != 0 && tt_known == 0 && zext(asks, 32) < sources && zext(asks, 32) < 9 {
       // This file does not have it.
       ask_source(zext(asks, 32), c, k, i);
@@ -113,6 +124,12 @@ extend love {
         let r: u32 = f + 1 + s * 6;
         if dots[r] == 0 { ask_file(s, c); asks = (s + 1)[3:0]; return; }
         let e: u32 = entry_of(dots[r + 4], dots[r + 5], c + 1, 0);
+        if c == 9 && e == 0 {
+          let space: u32 = entry_of(dots[r + 4], dots[r + 5], 33, 0);
+          asks = 0;
+          keep_letter(i, k, 0, 0, 0, 0, 0, space == 0 ? 0 : dots[space + 7] * 4);
+          return;
+        }
         if e != 0 {
           asks = 0;
           keep_letter(i, k, dots[e + 2], dots[e + 3], dots[e + 4], dots[e + 5], dots[e + 6], dots[e + 7]);
