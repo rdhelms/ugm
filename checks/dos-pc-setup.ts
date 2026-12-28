@@ -28,6 +28,7 @@ import { unzip } from './formats.ts';
 import { cacheStart, hardDiskFirst } from './dos-pc-media.ts';
 import { svgaBios, vgaBios } from './egabios.ts';
 import { cdFiles } from './dos-cd-files.ts';
+import { soundLevels } from './dos-sound-levels.ts';
 import { takeFile } from './take-file.ts';
 import { vgaText } from './dos-pc-freedos.ts';
 import { ticksPerSecond } from './dos-pc-rombios.ts';
@@ -42,6 +43,7 @@ const MADE: Record<string, Record<string, () => Uint8Array>> = {
   'checks/dos-pc-media.ts': { hardDiskFirst, cacheStart },
   'checks/egabios.ts': { vgaBios, svgaBios },
   'checks/dos-cd-files.ts': { cdFiles },
+  'checks/dos-sound-levels.ts': { soundLevels },
 };
 
 // The setups of machines/dos-pc/setups.json.

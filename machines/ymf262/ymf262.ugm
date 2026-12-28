@@ -1,0 +1,458 @@
+// The Yamaha YMF262 (OPL3): eighteen channels of two-operator FM synthesis, of which up to twelve join in pairs as six
+// channels of four operators, or fifteen channels and five rhythm instruments, in stereo, with two timers; the sound
+// chip of the Sound Blaster 16. Until a program sets its NEW bit it is a YM3812 to its program, with
+// one bank of registers.
+//
+// Sources: the YMF262 application manual (its registers, timers and status). The operation of its synthesis is derived
+// from ymfm's src/ymfm_opl.cpp and src/ymfm_fm.ipp (BSD-3-Clause, revision 81aec25; see about.json derivedFrom),
+// against which checks/ymf262-ymfm.ts checks this description sample by sample. What it shares with the YM3812
+// (machines/ym3812), the tables, the envelopes and the converting of levels, is that description's.
+//
+// Bus: on the rise of `wr`, `din` is written to the address register (a = 0: of the first bank; a = 2: of the second
+// bank, which without the NEW bit is the first one but for register 105) or to the register it names (a = 1 or 3);
+// `reset` = 1 is the chip's IC pin: every register becomes 0 and every operator silent.
+// `dout` is the status (bit 7 an unmasked timer flag is set, bit 6 timer 1's flag, bit 5 timer 2's; the others read 0,
+// which tells the chip from a YM3812).
+// One sample is 288 cycles of the chip's clock; the chip makes one in each tick in which `step` is 1 (a card gives
+// step at its clock / 288), after the writes of that tick, and `out_a` to `out_d` hold the last one: the chip's
+// four outputs, each a 16-bit sample in two's complement as the YAC512 converter takes it. The Sound Blaster 16's left is
+// A, and its right is B.
+//
+// Registers (`op` the operator's offset: 00-05, 08-0D, 10-15; channel c's operators are at offsets c MOD 3 + 8 *
+// (c DIV 3) and 3 more; the second bank's, 100 higher, are those of channels 9 to 17):
+//   02, 03, 04, 08 bit 6, BD    as the YM3812's (which are the first bank's alone)
+//   104 bits 0-5  channels 0 and 3, 1 and 4, 2 and 5, 9 and 12, 10 and 13, 11 and 14 are one channel of four operators,
+//      which takes its key, its frequency and its outputs from the first of the two
+//   105 bit 0  NEW: the second bank, the waveforms 4-7 and the outputs of C0-C8 are used
+//   20+op, 40+op, 60+op, 80+op, A0+c, B0+c   as the YM3812's    E0+op waveform (0-7, 0-3 without NEW)
+//   C0+c  bits 4-7 the channel is heard at outputs A-D (without NEW it is at A and B), feedback, connection
+//
+// Not described: the chip's busy times (32 of its cycles after a write), which nothing here enforces, and the test
+// registers. Where the tests that ymfm rests on did not reach, it is ymfm's reading: how the channels' sum is limited.
+component ymf262 {
+  in a: u2;
+  in wr: u1;
+  in din: u8;
+  in step: u1;
+  in reset: u1;
+  out dout: u8;
+  out irq: u1;
+  out out_a: u16;
+  out out_b: u16;
+  out out_c: u16;
+  out out_d: u16;
+
+  // As the YM3812's: the frequency multiple, twice over (0 is one half); key scale attenuation at block 7, by the
+  // frequency number's top 4 bits, in 0.75 dB; vibrato's offset, by the eighth of its period; and in each bank each
+  // channel's first operator (its second is 3 on), and each operator's channel and register offset.
+  const MUL2: u5[16] = [1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 20, 24, 24, 30, 30];
+  const KSL: u6[16] = [0, 24, 32, 37, 40, 43, 45, 47, 48, 50, 51, 52, 53, 54, 55, 56];
+  const PM: u5[8] = [8, 4, 0, 28, 24, 28, 0, 4]; // 8, 4, 0, -4, -8, -4, 0, 4 in two's complement
+  const FIRST: u6[18] = [0, 1, 2, 6, 7, 8, 12, 13, 14, 18, 19, 20, 24, 25, 26, 30, 31, 32];
+  const CH: u5[36] = [0, 1, 2, 0, 1, 2, 3, 4, 5, 3, 4, 5, 6, 7, 8, 6, 7, 8, 9, 10, 11, 9, 10, 11, 12, 13, 14, 12, 13, 14, 15, 16, 17, 15, 16, 17];
+  const OFFSET: u9[36] = [0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 16, 17, 18, 19, 20, 21,
+    0x100, 0x101, 0x102, 0x103, 0x104, 0x105, 0x108, 0x109, 0x10A, 0x10B, 0x10C, 0x10D, 0x110, 0x111, 0x112, 0x113, 0x114, 0x115];
+  // The bit of register 104 that joins channel c to another, by c; 6 (which reads 0) for the channels that none joins.
+  const JOINS: u3[18] = [0, 1, 2, 0, 1, 2, 6, 6, 6, 3, 4, 5, 3, 4, 5, 6, 6, 6];
+
+  const SILENT: u10[36] = [0x3FF ; 36];
+  const RELEASED: u3[36] = [4 ; 36];
+
+  mem regs: u8[512];
+  reg address: u9;
+  reg wr_last: u1;
+  mem phase: u20[36];      // 10.10: the operator's place in its wave
+  mem att: u10[36] = SILENT; // the envelope's attenuation, 4.6 fixed point (0x3FF silent)
+  mem state: u3[36] = RELEASED; // ATTACK, DECAY, SUSTAIN or RELEASE of ym3812
+  mem key: u1[36];         // the operator's key as its channel's register last set it
+  mem keyed: u1[36];       // the operator's key as it was last taken, the rhythm's among them
+  mem fb: u14[18];         // each channel's first operator: its output two samples ago
+  mem fb_last: u14[18];    // and one sample ago
+  mem out_level: u16[4];
+  reg eg_count: u15;       // samples, counting the envelope's clock
+  reg samples: u4;         // samples, for timer 2's divider
+  reg noise: u24 = 1;
+  reg am_count: u14;
+  reg pm_count: u13;
+  reg flags: u2;           // bit 1 timer 1 overflowed, bit 0 timer 2
+  reg t1_on: u1;
+  reg t1_left: u11;        // samples to timer 1's overflow
+  reg t2_on: u1;
+  reg t2_left: u13;
+
+  comb {
+    let vis: u2 = flags & ~cat(regs[4][6], regs[4][5]);
+    irq = vis != 0;
+    dout = cat(irq, vis, 5'b00000);
+    out_a = out_level[0];
+    out_b = out_level[1];
+    out_c = out_level[2];
+    out_d = out_level[3];
+  }
+
+  // Operator op's register of those at `base`, and channel c's.
+  fn oreg(base: u8, op: u6) -> u8 {
+    return regs[zext(base, 9) + OFFSET[op]];
+  }
+
+  fn creg(base: u8, c: u5) -> u8 {
+    return regs[c >= 9 ? cat(1'b1, base + zext(c - 9, 8)) : cat(1'b0, base + zext(c, 8))];
+  }
+
+  fn joined(c: u5) -> u1 {
+    return (regs[0x104][5:0] >> JOINS[c])[0];
+  }
+
+  // Whether channel c is the second of its pair.
+  fn second(c: u5) -> u1 {
+    return (c >= 3 && c < 6) || (c >= 12 && c < 15);
+  }
+
+  // The channel whose key and frequency those of channel c's operators are.
+  fn owner(c: u5) -> u5 {
+    return joined(c) == 1 && second(c) == 1 ? c - 3 : c;
+  }
+
+  // A channel's block and frequency number.
+  fn block_freq(c: u5) -> u13 {
+    return cat(creg(0xB0, c)[4:0], creg(0xA0, c));
+  }
+
+  // Whether an operator is keyed on: by its channel, or by the rhythm instruments (the bass drum operators 12 and 15,
+  // the hi-hat 13, the snare drum 16, the tom 14 and the top cymbal 17).
+  fn key_of(op: u6) -> u1 {
+    let bd: u8 = regs[0xBD];
+    var on: u1 = key[op];
+    if bd[5] == 1 {
+      match op {
+        12 | 15 => { on = on | bd[4]; }
+        13 => { on = on | bd[0]; }
+        16 => { on = on | bd[3]; }
+        14 => { on = on | bd[2]; }
+        17 => { on = on | bd[1]; }
+        _ => {}
+      }
+    }
+    return on;
+  }
+
+  // An envelope rate from its 4-bit register value, raised by the key scale rate.
+  fn rate(op: u6, bf: u13, raw: u4) -> u6 {
+    if raw == 0 {
+      return 0;
+    }
+    let k: u4 = cat(bf[12:10], regs[0x08][6] == 1 ? bf[8] : bf[9]);
+    let ksr: u4 = oreg(0x20, op)[4] == 1 ? k : k >> 2;
+    let r: u7 = zext(cat(raw, 2'b00), 7) + zext(ksr, 7);
+    return r > 63 ? 6'd63 : r[5:0];
+  }
+
+  // The rate of an envelope's state: in SUSTAIN, 0 (the level holds) when the envelope sustains, else the release
+  // rate.
+  fn rate_of(op: u6, bf: u13, st: u3) -> u6 {
+    if st == ym3812.ATTACK {
+      return rate(op, bf, oreg(0x60, op)[7:4]);
+    }
+    if st == ym3812.DECAY {
+      return rate(op, bf, oreg(0x60, op)[3:0]);
+    }
+    if st == ym3812.SUSTAIN && oreg(0x20, op)[5] == 1 {
+      return 0;
+    }
+    return rate(op, bf, oreg(0x80, op)[3:0]);
+  }
+
+  // One sample of an operator's envelope: a step of the envelope's clock at the sample's count (fm_envelope).
+  proc envelope(op: u6, bf: u13) {
+    var st: u3 = state[op];
+    let was: u10 = att[op];
+    if st == ym3812.ATTACK && was == 0 {
+      st = ym3812.DECAY;
+    }
+    let sl4: u4 = oreg(0x80, op)[7:4];
+    let sl: u10 = sl4 == 15 ? 10'h3E0 : cat(1'b0, sl4, 5'b00000);
+    if st == ym3812.DECAY && was >= sl {
+      st = ym3812.SUSTAIN;
+    }
+    state[op] = st;
+    att[op] = fm_envelope(was, rate_of(op, bf, st), zext(eg_count, 30), st == ym3812.ATTACK, 0);
+  }
+
+  // How far an operator's phase moves in one sample: the frequency number (moved by vibrato, `lfo`) shifted by its
+  // block, times its multiple.
+  fn phase_step(op: u6, bf: u13, lfo: u5) -> u20 {
+    let r20: u8 = oreg(0x20, op);
+    var f: u12 = cat(bf[9:0], 2'b00);
+    if r20[6] == 1 {
+      f = f + sar(sext(lfo, 12) * zext(bf[9:7], 12), 1);
+    }
+    let s: u22 = (zext(f, 22) << bf[12:10]) >> 2;
+    let m: u27 = zext(s, 27) * zext(MUL2[r20[3:0]], 27);
+    return m[20:1];
+  }
+
+  // An operator's output at phase p (a period is 1024), as 14-bit two's complement: its waveform's attenuation plus
+  // the envelope's (with tremolo, `am`, total level and key scale level), turned into a level by EXP.
+  fn volume(op: u6, bf: u13, am: u6, p: u10) -> u14 {
+    let env: u10 = att[op];
+    if env > 0x380 {
+      return 0;
+    }
+    let ws: u3 = oreg(0xE0, op)[2:0] & cat(regs[0x105][0], 2'b11);
+    var s: u12 = 0x859;
+    var neg: u1 = 0;
+    match ws {
+      0 => { s = fm_log_sin(p[8:0]); neg = p[9]; }
+      1 => { if p[9] == 0 { s = fm_log_sin(p[8:0]); } }
+      2 => { s = fm_log_sin(p[8:0]); }
+      3 => { if p[8] == 0 { s = fm_log_sin(p[8:0]); } }
+      4 => { if p[9] == 0 { s = fm_log_sin(cat(p[7:0], 1'b0)); neg = p[8]; } }
+      5 => { if p[9] == 0 { s = fm_log_sin(cat(p[7:0], 1'b0)); } }
+      6 => { s = 0; neg = p[9]; }
+      7 => { s = cat(p[9] == 1 ? ~p[8:0] : p[8:0], 3'b000); neg = p[9]; }
+    }
+    let r40: u8 = oreg(0x40, op);
+    var e: u12 = zext(env, 12) + zext(cat(r40[5:0], 3'b000), 12);
+    if oreg(0x20, op)[7] == 1 {
+      e = e + zext(am, 12);
+    }
+    let ksl: u2 = cat(r40[6], r40[7]);
+    if ksl != 0 {
+      let k: u7 = zext(KSL[bf[9:6]], 7) - zext(cat(~bf[12:10], 3'b000), 7);
+      if k[6] == 0 {
+        e = e + (zext(k, 12) << ksl);
+      }
+    }
+    let whole: u10 = e > 0x3FF ? 10'h3FF : e[9:0];
+    let x: u13 = zext(s, 13) + zext(cat(whole, 2'b00), 13);
+    let v: u14 = fm_linear(x);
+    return neg == 1 ? 0 - v : v;
+  }
+
+  // What an operator's output adds to the phase of the operator that it modulates.
+  fn moved(v: u14) -> u10 {
+    return sar(v, 1)[9:0];
+  }
+
+  // A channel's feedback: the sum of its first operator's last two outputs, shifted, as a phase offset.
+  fn feedback(c: u5) -> u10 {
+    let f: u3 = creg(0xC0, c)[3:1];
+    if f == 0 {
+      return 0;
+    }
+    let sum: u15 = sext(fb[c], 15) + sext(fb_last[c], 15);
+    return sar(sum, 10 - zext(f, 4))[9:0];
+  }
+
+  // Key on and off of a channel's operators, four of them when it is the first of a joined pair.
+  proc set_keys(c: u5, on: u1) {
+    if joined(c) == 1 && second(c) == 1 {
+      return;
+    }
+    let first: u6 = FIRST[c];
+    key[first] = on;
+    key[first + 3] = on;
+    if joined(c) == 1 {
+      key[first + 6] = on;
+      key[first + 9] = on;
+    }
+  }
+
+  proc write(x: u8) {
+    if a[0] == 0 {
+      address = cat(a[1] == 1 && (regs[0x105][0] == 1 || x == 0x05), x);
+      return;
+    }
+    if address == 4 && x[7] == 1 {
+      regs[4] = regs[4] | 0x80;
+      flags = 0;
+      return;
+    }
+    regs[address] = x;
+    if address[7:4] == 0xB && address[3:0] < 9 {
+      set_keys(zext(address[3:0], 5) + (address[8] == 1 ? 5'd9 : 5'd0), x[5]);
+    }
+    if address == 4 {
+      if x[6] == 1 {
+        flags = flags & 1;
+      }
+      if x[5] == 1 {
+        flags = flags & 2;
+      }
+      if x[1] == 0 {
+        t2_on = 0;
+      } else if t2_on == 0 {
+        t2_on = 1;
+        t2_left = cat(9'd256 - zext(regs[3], 9), 4'b0000) - zext(samples, 13);
+      }
+      if x[0] == 0 {
+        t1_on = 0;
+      } else if t1_on == 0 {
+        t1_on = 1;
+        t1_left = cat(9'd256 - zext(regs[2], 9), 2'b00);
+      }
+    }
+  }
+
+  proc timers() {
+    if t1_on == 1 {
+      t1_left = t1_left - 1;
+      if t1_left == 0 {
+        flags = flags | 2;
+        t1_left = cat(9'd256 - zext(regs[2], 9), 2'b00);
+      }
+    }
+    if t2_on == 1 {
+      t2_left = t2_left - 1;
+      if t2_left == 0 {
+        flags = flags | 1;
+        t2_left = cat(9'd256 - zext(regs[3], 9), 4'b0000);
+      }
+    }
+  }
+
+  proc sample() {
+    samples = samples + 1;
+    eg_count = eg_count + 1;
+    // The rhythm's noise; tremolo (a triangle of 210 x 64 samples) and vibrato (8192 samples).
+    noise = cat(noise[22:0], noise[22] ^ noise[8] ^ noise[7] ^ noise[0]);
+    let count: u14 = am_count;
+    am_count = count >= 13439 ? 14'd0 : count + 1;
+    let tri: u14 = count < 6720 ? count : 14'd13503 - count;
+    let am: u6 = regs[0xBD][7] == 1 ? (tri >> 7)[5:0] : (tri >> 9)[5:0];
+    let pm: u5 = PM[pm_count[12:10]];
+    let lfo: u5 = regs[0xBD][6] == 1 ? pm : sar(pm, 1);
+    pm_count = pm_count + 1;
+    // Keys taken: a key on starts the attack from phase 0 (at once at the top level when the attack rate is 62 or
+    // more); a key off starts the release. Then a sample of each envelope and phase. An operator that is released and
+    // silent stays so until its key starts it again from phase 0, so nothing of it moves but the phases that the
+    // rhythm instruments read (operators 13 and 17).
+    for op: u6 in 0..36 {
+      let k: u1 = key_of(op);
+      let resting: u1 = state[op] == ym3812.RELEASE && att[op] == 0x3FF;
+      if k != keyed[op] || resting == 0 || op == 13 || op == 17 {
+        let bf: u13 = block_freq(owner(CH[op]));
+        if k != keyed[op] {
+          keyed[op] = k;
+          if k == 1 {
+            if state[op] != ym3812.ATTACK {
+              state[op] = ym3812.ATTACK;
+              phase[op] = 0;
+              if rate_of(op, bf, ym3812.ATTACK) >= 62 {
+                att[op] = 0;
+              }
+            }
+          } else {
+            state[op] = ym3812.RELEASE;
+          }
+        }
+        envelope(op, bf);
+        phase[op] = phase[op] + phase_step(op, bf, lfo);
+      }
+    }
+    // The channels' outputs, summed at each of the chip's four outputs at which each channel is heard.
+    let rhythm: u1 = regs[0xBD][5];
+    let select: u1 = (phase[13][12] ^ phase[13][17]) | phase[13][13] | (phase[17][15] ^ phase[17][13]);
+    let n: u1 = noise[23];
+    var sum_a: u21 = 0;
+    var sum_b: u21 = 0;
+    var sum_c: u21 = 0;
+    var sum_d: u21 = 0;
+    for c: u5 in 0..18 {
+      // (Of a channel whose first operator works for another channel or for a drum, the last output stays.)
+      let back: u10 = feedback(c);
+      fb[c] = fb_last[c];
+      let four: u1 = joined(c);
+      if four == 0 || second(c) == 0 {
+        let o1: u6 = FIRST[c];
+        let o2: u6 = o1 + 3;
+        let bf: u13 = block_freq(c);
+        let c0: u8 = creg(0xC0, c);
+        let drums: u1 = rhythm == 1 && c >= 6 && c < 9;
+        var x: u17 = 0;
+        if drums == 0 || c == 6 {
+          let v1: u14 = volume(o1, bf, am, phase[o1][19:10] + back);
+          fb_last[c] = v1;
+          if four == 1 {
+            // The four operators: the first of the pair's C0 bit 0 and the second's choose how they are joined.
+            let o3: u6 = o1 + 6;
+            let o4: u6 = o1 + 9;
+            let first: u1 = c0[0];
+            let last: u1 = creg(0xC0, c + 3)[0];
+            let v2: u14 = volume(o2, bf, am, phase[o2][19:10] + (first == 0 ? moved(v1) : 10'd0));
+            let v3: u14 = volume(o3, bf, am, phase[o3][19:10] + (first == 1 || last == 0 ? moved(v2) : 10'd0));
+            let v4: u14 = volume(o4, bf, am, phase[o4][19:10] + (first == 0 || last == 0 ? moved(v3) : 10'd0));
+            x = sext(v4, 17);
+            if first == 1 {
+              x = x + sext(v1, 17) + (last == 1 ? sext(v3, 17) : 17'd0);
+            } else if last == 1 {
+              x = x + sext(v2, 17);
+            }
+          } else if drums == 1 {
+            // The bass drum: its first operator is heard only through the second.
+            let v2: u14 = volume(o2, bf, am, phase[o2][19:10] + (c0[0] == 1 ? 10'd0 : moved(v1)));
+            x = sext(v2, 17) << 1;
+          } else {
+            let v2: u14 = volume(o2, bf, am, phase[o2][19:10] + (c0[0] == 0 ? moved(v1) : 10'd0));
+            x = sext(v2, 17) + (c0[0] == 1 ? sext(v1, 17) : 17'd0);
+          }
+        } else if c == 7 {
+          // The hi-hat (operator 13's envelope) and the snare drum (operator 16's), from the noise and the phases of
+          // operators 13 and 17.
+          let hh: u14 = volume(13, bf, am, cat(select, 9'd0) | (n ^ select == 1 ? 10'h034 : 10'h0D0));
+          let sd: u14 = volume(16, bf, am, (phase[13][18] == 1 ? 10'h200 : 10'h100) ^ cat(1'b0, n, 8'd0));
+          x = (sext(hh, 17) + sext(sd, 17)) << 1;
+        } else {
+          // The tom (operator 14) and the top cymbal (operator 17's envelope).
+          let tt: u14 = volume(14, bf, am, phase[14][19:10]);
+          let tc: u14 = volume(17, bf, am, cat(select, 9'h100));
+          x = (sext(tt, 17) + sext(tc, 17)) << 1;
+        }
+        let heard: u4 = regs[0x105][0] == 1 ? c0[7:4] : 4'b0011;
+        let y: u21 = sext(x, 21);
+        sum_a = sum_a + (heard[0] == 1 ? y : 21'd0);
+        sum_b = sum_b + (heard[1] == 1 ? y : 21'd0);
+        sum_c = sum_c + (heard[2] == 1 ? y : 21'd0);
+        sum_d = sum_d + (heard[3] == 1 ? y : 21'd0);
+      }
+    }
+    out_level[0] = limited(sum_a);
+    out_level[1] = limited(sum_b);
+    out_level[2] = limited(sum_c);
+    out_level[3] = limited(sum_d);
+  }
+
+  // The nearest 16-bit value.
+  fn limited(x: u21) -> u16 {
+    return slt(x, 21'h1F8000) ? 16'h8000 : (sgt(x, 21'h007FFF) ? 16'h7FFF : x[15:0]);
+  }
+
+  tick {
+    if reset == 1 {
+      for r: u10 in 0..512 {
+        regs[r[8:0]] = 0;
+      }
+      for op: u6 in 0..36 {
+        phase[op] = 0;
+        att[op] = 0x3FF;
+        state[op] = ym3812.RELEASE;
+        key[op] = 0;
+        keyed[op] = 0;
+      }
+      for c: u5 in 0..18 {
+        fb[c] = 0;
+        fb_last[c] = 0;
+      }
+      flags = 0;
+      t1_on = 0;
+      t2_on = 0;
+    } else if wr == 1 && wr_last == 0 {
+      write(din);
+    }
+    wr_last = wr;
+    if step == 1 {
+      timers();
+      sample();
+    }
+  }
+}

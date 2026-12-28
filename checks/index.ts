@@ -82,6 +82,8 @@ import { ym2612YmfmWasm } from './ym2612-ymfm.ts';
 import { ym2203Ymfm } from './ym2203-ymfm.ts';
 import { ym2610Ymfm } from './ym2610-ymfm.ts';
 import { y8950Ymfm } from './y8950-ymfm.ts';
+import { soundBankFluidsynth } from './sound-bank-fluidsynth.ts';
+import { ymf262Ymfm } from './ymf262-ymfm.ts';
 import { lspc2Mame } from './lspc2-mame.ts';
 import { atariStBusErrors, atariStHatari, atariStHatariTests, atariSteBusErrors, atariSteHatari, atariSteHatariTests } from './atari-st-hatari.ts';
 import { neoGeoAres } from './neo-geo-ares.ts';
@@ -484,7 +486,7 @@ export const CHECKS: Check[] = [
   neoGeoAres, neoGeoKrom, neoGeoStartRomCalls, neoGeoTestCardCheck, neoGeoCdMame, neoGeoCdStartRomCalls,
   ym2203Ymfm, sharedComponentCheck('ym2203-ay38910-of-ym2149', 'ym2203', 'ym2149', 'ay38910'),
   ym2608Ymfm, sharedComponentCheck('ym2608-ay38910-of-ym2149', 'ym2608', 'ym2149', 'ay38910'),
-  y8950Ymfm, ym2610Ymfm, sharedComponentCheck('ym2610-ay38910-of-ym2149', 'ym2610', 'ym2149', 'ay38910'),
+  y8950Ymfm, ymf262Ymfm, soundBankFluidsynth, ym2610Ymfm, sharedComponentCheck('ym2610-ay38910-of-ym2149', 'ym2610', 'ym2149', 'ay38910'),
   sdspSnesSpcWasm,
   snesSoundSnesSpcWasm,
   snesAresWasm,

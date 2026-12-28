@@ -1,0 +1,38 @@
+{
+  "machine": "sound-bank",
+  "name": "General MIDI sound module",
+  "summary": "A module that plays the music that games send as MIDI, with the instruments of any sound bank in the SoundFont 2 format: 64 voices of recorded sounds, each with a filter, two envelopes and two slow waves, and chorus and reverberation. It stands for the modules and daughterboards for which the DOS games of the 1990s had music, not for one of them.",
+  "partOf": [
+    "PC compatibles"
+  ],
+  "parts": {
+    "sound_bank": {
+      "name": "Sound bank module",
+      "about": "What finds a note's instrument in the bank, and makes its voices, a block of 64 samples at a time.",
+      "members": {
+        "bank": "Sound bank",
+        "c_control": "Controllers",
+        "c_preset": "Instruments of the channels",
+        "v_state": "Voices",
+        "v_note": "Keys of the voices"
+      }
+    },
+    "midi_board": {
+      "name": "MIDI board",
+      "about": "The module on a board that is sent MIDI a byte at a time, as those on a sound card's MIDI connector were.",
+      "members": {
+        "module": "Sound bank module",
+        "bank": "Sound bank",
+        "system": "System exclusive message"
+      }
+    },
+    "sound_bank_bench": {
+      "name": "Sound bank bench",
+      "about": "The module with a score of messages and waits to play, for comparing it with FluidSynth.",
+      "members": {
+        "module": "Sound bank module",
+        "score": "Score"
+      }
+    }
+  }
+}

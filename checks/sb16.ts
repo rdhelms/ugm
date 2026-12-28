@@ -27,11 +27,16 @@
 //                                     is IRQ 10, and with 81h 28h 8-bit transfers ask on channel 3
 //   the CT1745 (4)                    30h reads C0h and 22h CCh at power-on; 22h FFh sets 30h and 31h to F8h; 3Ch,
 //                                     3Dh, 3Eh and 44h read 1Fh, 15h, 0Bh and 80h; a write to 00h restores them all
+//   the volumes (4)                   each step of 30h-37h (their bits 7-3) is 2 dB, from -62 dB to 0 dB: a sample of the
+//                                     DSP follows 32h and 33h, one of the MIDI connector's board 34h and 35h, one of the
+//                                     CD's 36h and 37h, and all of them 30h and 31h, left and right by themselves; bits
+//                                     2 and 1 of 3Ch switch the CD's left and right off
 //   the MPU-401 in UART mode (5)      FFh (outside UART mode) puts FEh at 330h, with interrupt 5 and bit 2 of register
 //                                     82h until 330h is read; 3Fh too; in UART mode a byte written to 330h is sent,
 //                                     outside it it is not
-//   the FM chip's status (Introduction; A) 388h, 228h and 220h read 06h, an OPL2's status (machines/sb16: the YMF262
-//                                     is not described)
+//   the FM chip's status (Introduction; A) 388h, 228h and 220h read 00h, a YMF262's status, where a YM3812's reads 06h
+//   the FM chip's second bank (A)     with its NEW bit set through 38Ah and 38Bh, a channel of its second bank sounds, at
+//                                     the right alone when its register C0 says so
 //
 // Roland's MPU-401 Technical Reference Manual (version 1.5A, 1985; mpuRoland), whose interface the card's MPU-401 has:
 //   the status port (host interface)  bit 7 (DSR) and bit 6 (DRR) are active low: 331h reads bit 7 1 with nothing to
@@ -52,7 +57,7 @@ import { Session } from '../src/host.ts';
 import { compiled } from '../src/compile.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 
-export const FILES = ['machines/sb16/sb16.ugm', 'machines/soundblaster/soundblaster.ugm', 'machines/ym3812/ym3812.ugm'];
+export const FILES = ['machines/sb16/sb16.ugm', 'machines/soundblaster/soundblaster.ugm', 'machines/ymf262/ymf262.ugm', 'machines/ym3812/ym3812.ugm'];
 const ROOT = 'sound_blaster_16';
 const CLOCK = 33000000;
 
@@ -282,6 +287,35 @@ const GUIDE: Rule[] = [
     want(0x3C, 0x1F);
     return bad.join('; ');
   }],
+  ['the volumes', (c) => {
+    const bad: string[] = [];
+    c.reset();
+    c.dsp(0x10, 0xFF);
+    c.s.run(CLOCK / 5000);
+    c.s.setInput('board_left', BigInt(-20000 & 0xFFFF));
+    c.s.setInput('board_right', 20000n);
+    c.s.setInput('disc_left', 30000n);
+    c.s.setInput('disc_right', BigInt(-30000 & 0xFFFF));
+    const sources: [string, string, number, number][] = [
+      ['the DSP', 'voice', 0x32, 32512], ['the DSP', 'voice', 0x33, 32512], ['the board', 'board_out', 0x34, -20000], ['the board', 'board_out', 0x35, 20000],
+      ['the CD', 'disc_out', 0x36, 30000], ['the CD', 'disc_out', 0x37, -30000]];
+    for (const [master, own] of [[31, 31], [31, 24], [24, 31], [24, 24], [31, 0], [16, 28], [5, 30]]) {
+      for (const [name, output, register, sample] of sources) {
+        const side = register & 1;
+        // The other side's volumes are at their lowest, so that a side that follows the other's is found out.
+        for (const [index, v] of [[0x30 + side, master], [0x31 - side, 0], [register, own], [register ^ 1, 0]]) c.mixer(index, v << 3);
+        const got = signed16(c.sig(`${output}_${side === 0 ? 'left' : 'right'}`));
+        const want = sample * 10 ** ((2 * (master + own) - 124) / 20);
+        if (Math.abs(got - want) > 2 + Math.abs(want) / 100) bad.push(`${name}'s ${sample} with ${hex(register)} at ${own} and the master at ${master} is ${got}, not ${want.toFixed(0)}`);
+      }
+    }
+    for (const r of [0x30, 0x31, 0x36, 0x37]) c.mixer(r, 0xF8);
+    for (const [v, left, right] of [[0x04, true, false], [0x02, false, true], [0x00, false, false]] as [number, boolean, boolean][]) {
+      c.mixer(0x3C, v);
+      if ((c.sig('disc_out_left') !== 0) !== left || (c.sig('disc_out_right') !== 0) !== right) bad.push(`3Ch ${hex(v)} does not switch the CD so`);
+    }
+    return bad.join('; ');
+  }],
   ['the MPU-401 in UART mode', (c) => {
     const bad: string[] = [];
     const status = () => c.inp(0x331) ?? -1;
@@ -313,7 +347,21 @@ const GUIDE: Rule[] = [
   }],
   ['the FM chip\'s status', (c) => {
     const got = [0x388, 0x228, 0x220].map((p) => c.inp(p));
-    return got.every((v) => v === 0x06) ? '' : `388h, 228h and 220h read ${got.map(hex).join(', ')}`;
+    return got.every((v) => v === 0x00) ? '' : `388h, 228h and 220h read ${got.map(hex).join(', ')}`;
+  }],
+  ['the FM chip\'s second bank', (c) => {
+    for (const [reg, v] of [[0x05, 0x01], [0x20, 0x21], [0x23, 0x21], [0x40, 0x3F], [0x43, 0x00], [0x60, 0xF0], [0x63, 0xF0], [0x80, 0x0F], [0x83, 0x0F], [0xC0, 0x20], [0xA0, 0x44], [0xB0, 0x32]]) {
+      c.out(0x38A, reg);
+      c.out(0x38B, v);
+    }
+    let left = 0;
+    let right = 0;
+    for (let i = 0; i < 400; i++) {
+      c.s.run(Math.ceil(CLOCK / 49716));
+      left = Math.max(left, Math.abs(signed16(c.sig('fm_left'))));
+      right = Math.max(right, Math.abs(signed16(c.sig('fm_right'))));
+    }
+    return left === 0 && right > 8000 ? '' : `the loudest samples are ${left} at the left and ${right} at the right`;
   }],
 ];
 

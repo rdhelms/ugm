@@ -49,6 +49,10 @@
 //
 // Every pin was taken again when the description gained the parameter PAGE_BITS (the bits of a page's number, with TICK 1). With
 // TICK 0 each canonical form is the one pinned before, but for the names of its tables, which name the component's parameters.
+//
+// dos_pc's pin was taken again when the PCs with a Sound Blaster 16 were given a sound bank module (machines/sound-bank), of
+// which dos_pc has nothing: but its memories name the tables of their first values by the tables' numbers in the whole
+// description, which that module's tables changed. Without the module's file the canonical form is the one pinned before.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
@@ -71,7 +75,7 @@ const PINS: [string, string, string][] = [
   ['ibmpc', 'ibm_pc_xt_vga', '0b0fa2b25178efa61ed3ebc623e320a6741510683d77416b815104e363d1402a'],
   ['ibmpc', 'ibm_pc_xt_vga_adlib', '7db440735c111b961ae53fe3c7f7724bc29d5f86a04e4230e977ba640a4c505d'],
   ['ibmpc', 'ibm_pc_xt_vga_sb', 'a2fa70ae6928c0629b361a1961a48374fed43fcba6193bdf3d034384ea727559'],
-  ['dos-pc', 'dos_pc', 'aac81389985fdac2b75592d34f078db1fe054343f3fed3aa34ae061297ce0c62'],
+  ['dos-pc', 'dos_pc', 'ea06afa602a80bd3a9bb875edc5cd5a638e7b7256f9795cdda9e8e534d5deb97'],
 ];
 
 for (const [dir, root, pinned] of PINS) {

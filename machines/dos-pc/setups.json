@@ -51,6 +51,16 @@
       "bytes": 3474,
       "sha256": "6195451165eb08d05769bc2b9bb5d7fbafadafecfa340cb3c515c1351160efdf"
     },
+    "timgm6mb_sf2": {
+      "url": "https://raw.githubusercontent.com/musescore/musescore-old/90c33ef9d87b3f5ff92efd3b07d89eb455fb1fef/mscore/share/sound/TimGM6mb.sf2",
+      "bytes": 5969788,
+      "sha256": "c5378b62028c920cb11e4803327983fee2f2cdff5dc89c708e39da417e51c854"
+    },
+    "timgm6mb_copying": {
+      "url": "https://raw.githubusercontent.com/musescore/musescore-old/90c33ef9d87b3f5ff92efd3b07d89eb455fb1fef/mscore/COPYING",
+      "bytes": 18770,
+      "sha256": "5911e49c99b4ee7e211daaae06b742821650dc501bff7c9a82fbba7811de01e8"
+    },
     "ctmouse_1_9_zip": {
       "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/dos/mouse/1.9/ctmous19.zip",
       "bytes": 247503,
@@ -577,6 +587,39 @@
         }
       ]
     },
+    "timgm6mb": {
+      "name": "TimGM6mb",
+      "about": "TimGM6mb, a sound bank by Tim Brechbill (SoundFont 2): the recorded instruments and drums of General MIDI, from which the board on the Sound Blaster 16's MIDI connector plays a game's music",
+      "file": {
+        "path": "TimGM6mb.sf2",
+        "from": "timgm6mb_sf2",
+        "bytes": 5969788,
+        "sha256": "c5378b62028c920cb11e4803327983fee2f2cdff5dc89c708e39da417e51c854"
+      },
+      "parts": [
+        {
+          "name": "TimGM6mb",
+          "licence": "GPL-2.0-only",
+          "notice": "TimGM6mb, copyright (C) 2004 Tim Brechbill and 2010 David Bolton, free software under the GNU General Public License, version 2, as the MuseScore project published it, with no warranty. Its author made some of its recordings, and says of all the others that they are in the public domain or under that licence. The bank is the form in which it is changed, and so is its own source.",
+          "licence_files": [
+            {
+              "path": "COPYING",
+              "from": "timgm6mb_copying",
+              "bytes": 18770,
+              "sha256": "5911e49c99b4ee7e211daaae06b742821650dc501bff7c9a82fbba7811de01e8"
+            }
+          ],
+          "source": [
+            {
+              "path": "TimGM6mb.sf2",
+              "from": "timgm6mb_sf2",
+              "bytes": 5969788,
+              "sha256": "c5378b62028c920cb11e4803327983fee2f2cdff5dc89c708e39da417e51c854"
+            }
+          ]
+        }
+      ]
+    },
     "noudar_zip": {
       "name": "Dungeons of Noudar",
       "about": "Dungeons of Noudar, a game for DOS by Daniel Monteiro, as the package of it in FreeDOS 1.3's repository of software",
@@ -861,6 +904,12 @@
       "about": "UGM's own program for DOS that gives the CD-ROM drive its drive letter, as Microsoft's MSCDEX does, under UGM's licence (MIT or Apache 2.0)",
       "module": "checks/dos-cd-files.ts",
       "export": "cdFiles"
+    },
+    "sound_levels": {
+      "name": "UGM's SBLEVELS.COM",
+      "about": "UGM's own program for DOS that turns up the Sound Blaster 16's mixer, as the program of the card's own installation does, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/dos-sound-levels.ts",
+      "export": "soundLevels"
     }
   },
   "games": {
@@ -922,7 +971,7 @@
   "setups": [
     {
       "name": "A DOS game",
-      "about": "The PC with an 80486DX, a VGA, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (504 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. One made with DJGPP that brings no DPMI host uses CWSDPMI, which is beside them. A Microsoft serial mouse on COM1 follows your mouse or finger over the picture, through CuteMouse. The CD-ROM drive is drive D: it holds the game's CD when you give one, with its music, through the driver XCDROM and UGM's own CDFILES. FreeDOS loads these into upper memory. Then FreeDOS runs your command from drive C, or from drive D when it starts with D:.",
+      "about": "The PC with an 80486DX, a VGA, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (504 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. One made with DJGPP that brings no DPMI host uses CWSDPMI, which is beside them. A Microsoft serial mouse on COM1 follows your mouse or finger over the picture, through CuteMouse. The CD-ROM drive is drive D: it holds the game's CD when you give one, with its music, through the driver XCDROM and UGM's own CDFILES. FreeDOS loads these into upper memory. In a game's own sound setup, choose Sound Blaster 16 for the effects, and for the music General MIDI at port 330 (or Sound Canvas, or Wave Blaster), which a board on the card plays with TimGM6mb's recorded instruments, or else the Sound Blaster's own FM music. Then FreeDOS runs your command from drive C, or from drive D when it starts with D:.",
       "roots": [
         "dos_pc_486_sb16"
       ],
@@ -964,13 +1013,16 @@
         "option_rom": {
           "made": "cache_start"
         },
+        "sound_bank": {
+          "served": "timgm6mb"
+        },
         "drive_c": {
           "folder": "C:",
           "known_by": [{"named": ["*.exe", "*.com", "*.bat"]}],
           "boot": "freedos_boot",
           "write": {
             "FDCONFIG.SYS": "DOS=HIGH,UMB\r\nDEVICE=C:\\FREEDOS\\JEMMEX.EXE\r\nDEVICEHIGH=C:\\FREEDOS\\XCDROM.SYS /D:UGMCD001 /SM\r\nLASTDRIVE=Z\r\nFILES=40\r\nBUFFERS=20\r\nSHELL=C:\\FREEDOS\\COMMAND.COM C:\\FREEDOS /E:1024 /P=C:\\FREEDOS\\AUTOEXEC.BAT\r\n",
-            "FREEDOS/AUTOEXEC.BAT": "@echo off\r\nPATH C:\\FREEDOS\r\nSET BLASTER=A220 I5 D1 H5 P330 T6\r\nLH C:\\FREEDOS\\CTMOUSE\r\nLH C:\\FREEDOS\\CDFILES\r\n{folder}\r\n{command}\r\n"
+            "FREEDOS/AUTOEXEC.BAT": "@echo off\r\nPATH C:\\FREEDOS\r\nSET BLASTER=A220 I5 D1 H5 P330 T6\r\nC:\\FREEDOS\\SBLEVELS\r\nLH C:\\FREEDOS\\CTMOUSE\r\nLH C:\\FREEDOS\\CDFILES\r\n{folder}\r\n{command}\r\n"
           },
           "write_media": {
             "KERNEL.SYS": "freedos_kernel",
@@ -979,6 +1031,7 @@
             "FREEDOS/CTMOUSE.EXE": "ctmouse",
             "FREEDOS/XCDROM.SYS": "xcdrom",
             "FREEDOS/CDFILES.COM": "cd_files",
+            "FREEDOS/SBLEVELS.COM": "sound_levels",
             "FREEDOS/CWSDPMI.EXE": "cwsdpmi"
           }
         },
@@ -992,7 +1045,7 @@
     },
     {
       "name": "A DOS game with SVGA",
-      "about": "The PC with an 80486DX, a Cirrus Logic CL-GD5422 SVGA card with 1 MiB, whose BIOS has the VESA BIOS Extension, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (504 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. One made with DJGPP that brings no DPMI host uses CWSDPMI, which is beside them. A Microsoft serial mouse on COM1 follows your mouse or finger over the picture, through CuteMouse. The CD-ROM drive is drive D: it holds the game's CD when you give one, with its music, through the driver XCDROM and UGM's own CDFILES. FreeDOS loads these into upper memory. Then FreeDOS runs your command from drive C, or from drive D when it starts with D:.",
+      "about": "The PC with an 80486DX, a Cirrus Logic CL-GD5422 SVGA card with 1 MiB, whose BIOS has the VESA BIOS Extension, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (504 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. One made with DJGPP that brings no DPMI host uses CWSDPMI, which is beside them. A Microsoft serial mouse on COM1 follows your mouse or finger over the picture, through CuteMouse. The CD-ROM drive is drive D: it holds the game's CD when you give one, with its music, through the driver XCDROM and UGM's own CDFILES. FreeDOS loads these into upper memory. In a game's own sound setup, choose Sound Blaster 16 for the effects, and for the music General MIDI at port 330 (or Sound Canvas, or Wave Blaster), which a board on the card plays with TimGM6mb's recorded instruments, or else the Sound Blaster's own FM music. Then FreeDOS runs your command from drive C, or from drive D when it starts with D:.",
       "roots": [
         "dos_pc_486_svga_sb16"
       ],
@@ -1034,13 +1087,16 @@
         "option_rom": {
           "made": "cache_start"
         },
+        "sound_bank": {
+          "served": "timgm6mb"
+        },
         "drive_c": {
           "folder": "C:",
           "known_by": [{"named": ["*.exe", "*.com", "*.bat"]}],
           "boot": "freedos_boot",
           "write": {
             "FDCONFIG.SYS": "DOS=HIGH,UMB\r\nDEVICE=C:\\FREEDOS\\JEMMEX.EXE\r\nDEVICEHIGH=C:\\FREEDOS\\XCDROM.SYS /D:UGMCD001 /SM\r\nLASTDRIVE=Z\r\nFILES=40\r\nBUFFERS=20\r\nSHELL=C:\\FREEDOS\\COMMAND.COM C:\\FREEDOS /E:1024 /P=C:\\FREEDOS\\AUTOEXEC.BAT\r\n",
-            "FREEDOS/AUTOEXEC.BAT": "@echo off\r\nPATH C:\\FREEDOS\r\nSET BLASTER=A220 I5 D1 H5 P330 T6\r\nLH C:\\FREEDOS\\CTMOUSE\r\nLH C:\\FREEDOS\\CDFILES\r\n{folder}\r\n{command}\r\n"
+            "FREEDOS/AUTOEXEC.BAT": "@echo off\r\nPATH C:\\FREEDOS\r\nSET BLASTER=A220 I5 D1 H5 P330 T6\r\nC:\\FREEDOS\\SBLEVELS\r\nLH C:\\FREEDOS\\CTMOUSE\r\nLH C:\\FREEDOS\\CDFILES\r\n{folder}\r\n{command}\r\n"
           },
           "write_media": {
             "KERNEL.SYS": "freedos_kernel",
@@ -1049,6 +1105,7 @@
             "FREEDOS/CTMOUSE.EXE": "ctmouse",
             "FREEDOS/XCDROM.SYS": "xcdrom",
             "FREEDOS/CDFILES.COM": "cd_files",
+            "FREEDOS/SBLEVELS.COM": "sound_levels",
             "FREEDOS/CWSDPMI.EXE": "cwsdpmi"
           }
         },

@@ -552,7 +552,7 @@ test('the PC\'s setups make, from a folder, a drive C that FreeDOS starts from, 
     const s = new Session(machineDesign(rootWith(setup, setup.roots[0]), 'dos-pc'), compiled);
     const sizes = Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes]));
     const made = await makeStorages(setups, setup, () => null, served, folder, 'GAME', sizes);
-    assert.deepEqual(Object.keys(made).sort(), ['bios', 'cmos', 'drive_c', 'option_rom', 'video_bios']);
+    assert.deepEqual(Object.keys(made).sort(), ['bios', 'cmos', 'drive_c', 'option_rom', 'sound_bank', 'video_bios']);
     assert.equal(sha256(made.bios), ROMBIOS_SHA256);
     assert.deepEqual(made.cmos, hardDiskFirst());
     assert.equal(made.cmos[0x3D], 0x12);
@@ -604,6 +604,9 @@ test('a DOS program on the 80486 reads the mouse on COM1 through the CuteMouse t
   s.setInput('mouse_buttons', 0n);
   s.run(Math.round(second / 5));
   assert.equal(words(MOUSE_STATE, 1)[0], 0);
+  // Before the command, SBLEVELS.COM (checks/dos-sound-levels.ts) set the Sound Blaster 16's volumes.
+  const mixer = s.machine.memSlot('blaster.mixer.r');
+  assert.deepEqual(Array.from({ length: 10 }, (_, i) => Number(s.machine.memValue(mixer, 0x30 + i))), [...Array(8).fill(0xF8), 0, 0], 'the mixer\'s registers 30h to 39h');
 });
 
 test('a setup\'s pinned file may be a file of a FAT disk or a range of a file, and a folder\'s disk may take a served boot sector', () => {
