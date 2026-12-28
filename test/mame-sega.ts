@@ -6,6 +6,8 @@ import type { Game } from '../checks/arcade-boards.ts';
 export const segaFacts = (tiles: string, bank: number, more: number[] = []) => (_: Game, regions: Map<string, number>): Record<string, Uint8Array> =>
   ({ facts: Uint8Array.from([Math.log2(regions.get(tiles)! / 24), regions.get('sprites')! / bank, ...more]) });
 
+export const hangOnData = segaFacts('gfx1', 0x10000);
+
 export const outrunData = (g: Game, regions: Map<string, number>) => segaFacts('gfx1', g.machine === 'shangon' ? 0x20000 : 0x40000)(g, regions);
 
 export const system16Data = (g: Game, regions: Map<string, number>) => (g.cls === 'segas16a_state' ? segaFacts('gfx1', 0x10000, [0, (regions.get('upd7751data') ?? 0) / 0x8000])

@@ -78,3 +78,69 @@ component sega_sound(PCM_BYTES: u32 = 524288, SHIFT: u8 = 12, BANKS: u8 = 0x70, 
     }
   }
 }
+
+// The sound of Hang-On and Space Harrier: a Z80, a YM2203 (machines/ym2203), whose timers interrupt it, and the sample player.
+//
+// Memory: 0000-7FFF `soundcpu`, C000-CFFF RAM, 2 KiB twice, D000-DFFF the YM2203, E000-EFFF the sample player's 256 registers. Ports: 40-7F the byte that the board's 68000 wrote
+// (`command`); `takes` is 1 while the Z80 reads it.
+component sega_sound_2203 {
+  in cycle: u1;             // the Z80 and the YM2203 have a cycle in this tick
+  in reset: u1;             // the Z80's
+  in command: u8;
+  in nmi: u1;
+  out takes: u1;
+  out fm_strobe: u1;        // for one tick: a new sample of the YM2203, 72 cycles each
+  out fm: u16;
+  out ssg_strobe: u1;       // and of its square waves
+  out ssg: u16;
+  out pcm_strobe: u1;       // and of the sample player, 64 cycles each
+  out pcm_left: u16;
+  out pcm_right: u16;
+
+  mem soundcpu: u8[32768];
+  mem pcm: u8[65536];
+  mem ram: u8[2048];
+
+  inst cpu: z80;
+  inst chip: ym2203;
+  inst samples: segapcm(BYTES = 65536, SHIFT = 12, BANKS = 0x70, rom = pcm);
+
+  reg count: u6 = 63;
+
+  comb {
+    let a: u16 = cpu.addr;
+    cpu.clock_enable = cycle;
+    cpu.reset = reset;
+    cpu.int = chip.irq;
+    cpu.nmi = nmi;
+    takes = cpu.iorq == 1 && cpu.m1 == 0 && cpu.rd == 1 && a[7:6] == 1;
+    cpu.din = takes == 1 ? command : cpu.iorq == 1 ? 8'hFF : a[15] == 0 ? soundcpu[a[14:0]] : a[14:12] == 4 ? ram[a[10:0]] : a[14:12] == 5 ? chip.dout : a[14:12] == 6 ? samples.dout : 8'hFF;
+    chip.clock = cycle;
+    chip.a = a[0];
+    chip.wr = cpu.mreq == 1 && cpu.wr == 1 && a[15:12] == 13;
+    chip.din = cpu.data;
+    chip.pa_in = 0;
+    chip.pb_in = 0;
+    chip.reset = 0;
+    samples.a = a[7:0];
+    samples.wr = cpu.mreq == 1 && cpu.wr == 1 && a[15:12] == 14 && cycle == 1;
+    samples.din = cpu.data;
+    samples.step = cycle == 1 && count == 63;
+    fm_strobe = chip.strobe;
+    fm = (sext(chip.fm, 32) * 24248)[31:16];     // as loud as the board has them: 0.37
+    ssg_strobe = chip.ssg_strobe;
+    ssg = (sext(chip.ssg, 32) * 12780)[31:16];   // 0.13 of MAME's, whose levels are half as loud again as machines/ay38910's
+    pcm_strobe = samples.step;
+    pcm_left = samples.left;
+    pcm_right = samples.right;
+  }
+
+  tick {
+    if cpu.mreq == 1 && cpu.wr == 1 && cpu.addr[15:12] == 12 {
+      ram[cpu.addr[10:0]] = cpu.data;
+    }
+    if cycle == 1 {
+      count = count + 1;
+    }
+  }
+}
