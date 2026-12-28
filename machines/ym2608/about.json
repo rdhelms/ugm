@@ -1,0 +1,28 @@
+{
+  "machine": "ym2608",
+  "name": "Yamaha YM2608 (OPNA)",
+  "summary": "The sound chip of NEC's sound board PC-9801-86 and of the later PC-8801s: six voices of FM synthesis, three square waves with noise, six drum sounds that the chip holds, one channel of sampled sound, and two timers.",
+  "partOf": [
+    "NEC PC-9801"
+  ],
+  "parts": {
+    "ym2608": {
+      "name": "YM2608",
+      "about": "Six FM channels (the YM2612's circuit), the square waves, noise and ports of the YM2149, the drum sounds (the YM2610's six channels) and a channel of sampled sound (the Y8950's)."
+    },
+    "ym2608_bench": {
+      "name": "YM2608 with a bus",
+      "about": "The chip with memories for its samples, for the runs that compare it with ymfm."
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ymfm (src/ymfm_opn.cpp, src/ymfm_fm.ipp, src/ymfm_adpcm.cpp)",
+      "url": "https://github.com/aaronsgiles/ymfm/tree/81aec25ccbb98f4873a255f7551ac4dadac59b4a",
+      "revision": "81aec25ccbb98f4873a255f7551ac4dadac59b4a",
+      "licence": "BSD-3-Clause",
+      "notice": "Copyright (c) 2021, Aaron Giles\nAll rights reserved.",
+      "licenceText": "licences/ymfm-BSD-3-Clause.txt"
+    }
+  ]
+}

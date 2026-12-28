@@ -1,0 +1,158 @@
+{
+  "machine": "pc98",
+  "name": "NEC PC-9801",
+  "summary": "The computer of Japan's homes and offices from 1982 to the end of the 1990s, as its late models are: an 80486 at 33 MHz, a picture of 640 × 400 with 16 of 4096 colours, circuits that draw four planes of it at once, Japanese text, two disk drives, a mouse, and the sound board PC-9801-86 with a joystick. UGM's own start-up program starts disks, and FreeDOS(98), which UGM serves, starts the games that come as loose files.",
+  "games": [
+    "COMPARGA",
+    "FLOATIA",
+    "GOGGLE-II",
+    "GRAFIGHT",
+    "HARD RANK",
+    "MELT DOWN",
+    "Metys's Snow Wars",
+    "Planet Fighter",
+    "Policenauts",
+    "Princess Maker 2",
+    "ReFIGHT",
+    "Rusty",
+    "Stardust Charser",
+    "Touhou Fūmaroku: The Story of Eastern Wonderland",
+    "Touhou Reiiden: The Highly Responsive to Prayers",
+    "YU-NO: A Girl Who Chants Love at the Bound of This World"
+  ],
+  "parts": {
+    "pc98": {
+      "name": "PC-9801",
+      "about": "The computer with its keyboard, its mouse, its joystick and its two disk drives: the memory map, the ports, the interrupts and the clocks.",
+      "members": {
+        "cpu": "Processor (80486)",
+        "ram": "RAM",
+        "bios": "Start-up program",
+        "pic1": "Interrupts 0 to 7",
+        "pic2": "Interrupts 8 to 15",
+        "pit": "Timer",
+        "dma": "DMA",
+        "clock_chip": "Calendar",
+        "keyboard": "Keyboard",
+        "line": "Keyboard's serial port",
+        "serial": "Serial port",
+        "mouse": "Mouse",
+        "video": "Picture",
+        "fdc": "Disk controller",
+        "drive_0": "Drive 1",
+        "drive_1": "Drive 2",
+        "sound": "Sound board"
+      }
+    },
+    "pc98_video": {
+      "name": "Picture",
+      "about": "The text and its characters, four planes of graphics with two pages, the two uPD7220s, the GRCG and the EGC, which write several planes at once, and the colours.",
+      "members": {
+        "text": "Text",
+        "attributes": "Colours of the text",
+        "switches": "Settings kept by a battery",
+        "planes": "Graphics",
+        "font": "Characters",
+        "own": "Characters that a program draws",
+        "screen": "Picture",
+        "master": "The text's uPD7220",
+        "slave": "The graphics' uPD7220",
+        "digital": "Colours, 8 of 8",
+        "analog": "Colours, 16 of 4096",
+        "tile": "GRCG's colours"
+      }
+    },
+    "pc98_sound": {
+      "name": "Sound board PC-9801-86",
+      "about": "A YM2608, a store of sampled sound that plays by itself, and a joystick's port.",
+      "members": {
+        "chip": "YM2608",
+        "rhythm": "Drum sounds",
+        "store": "Sampled sound"
+      }
+    },
+    "pc98_drive": {
+      "name": "Disk drive",
+      "about": "Turns a disk of an image, and reads, writes and formats its tracks.",
+      "members": {
+        "disk": "Disk"
+      }
+    },
+    "pc98_keyboard": {
+      "name": "Keyboard",
+      "about": "The keyboard's own processor by what it says and does: it sends a code as a key goes down and up, repeats a key that is held, and locks CAPS and KANA.",
+      "members": {}
+    },
+    "pc98_mouse": {
+      "name": "Mouse",
+      "about": "Counts its motion, which the computer reads four bits at a time, and interrupts at a rate that a program chooses.",
+      "members": {}
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's pc9801.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/nec/pc9801.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Angelo Salese,Carl",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's pc9801_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/nec/pc9801_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Angelo Salese,Carl",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's pc9801_kbd.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/nec/pc9801_kbd.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Angelo Salese",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's bus/cbus/pc9801_86.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/cbus/pc9801_86.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Angelo Salese",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's d88_dsk.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/lib/formats/d88_dsk.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Miodrag Milanovic",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's fdi_dsk.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/lib/formats/fdi_dsk.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Curt Coder",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's dcp_dsk.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/lib/formats/dcp_dsk.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Fabio Priuli",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "Neko Project II kai (mem/memegc.c, io/egc.c, vram/maketext.c, font/cgrom.c, vram/dispsync.c, vram/palettes.c, cbus/pcm86io.c, sound/pcm86c.c, sound/fmboard.c, keystat.c, cbus/mouseif.c, bios)",
+      "url": "https://github.com/AZO234/NP2kai/tree/253ef651c9d5d8f6d11f9cc7326b4f05ce5c9ce4",
+      "revision": "253ef651c9d5d8f6d11f9cc7326b4f05ce5c9ce4",
+      "licence": "MIT",
+      "notice": "Copyright (c) 2017 AZO",
+      "licenceText": "licences/np2kai-MIT.txt"
+    }
+  ]
+}

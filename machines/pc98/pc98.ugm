@@ -1,6 +1,7 @@
 // The NEC PC-9801, the computer of Japan's games of the 1980s and 1990s, as its late models have it: an 80486 at 33 MHz
 // (machines/x86), 8 MiB of memory, two uPD7220 with the display circuits GRCG and EGC and 16 of 4096 colours (video.ugm), two
-// floppy disk drives (drive.ugm) on a uPD765A (machines/upd765), the mouse, and the sound board PC-9801-86 (sound.ugm).
+// floppy disk drives (drive.ugm) on a uPD765A (machines/upd765), the mouse, and the sound board PC-9801-86 (sound.ugm)
+// with a joystick.
 //
 // Sources: derived from MAME's pc9801.cpp and pc9801_v.cpp (BSD-3-Clause, revision mame0270) and from Neko Project II
 // (licences/np2kai-MIT.txt); see about.json derivedFrom. Evidence: claims.json.
@@ -31,6 +32,7 @@ component pc98 {
   in mouse_x: u16;
   in mouse_y: u16;
   in mouse_buttons: u2;
+  in stick: u6;             // 1: pressed. Bits 0..5 up, down, left, right, button 1, button 2
   in now: u40;
 
   const TICKS: u32 = 2750000;
@@ -77,6 +79,7 @@ component pc98 {
   host save switches(memory = video.switches);
   host keyboard typing(input = keys, chars = pc98_keyboard.CHARS);
   host keyboard shifted(input = keys, chars = pc98_keyboard.SHIFTED, held = [0x70]);
+  host pad joystick(input = stick, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["1", "2"]);
   host places keyboard98(input = keys, usages = pc98_keyboard.PLACES);
   host places right_hand(input = keys, usages = pc98_keyboard.SECOND);
   host pad arrows(input = keys, up = 0x3A, down = 0x3D, left = 0x3B, right = 0x3C, buttons = [0x29, 0x2A, 0x1C, 0x34],
@@ -288,6 +291,7 @@ component pc98 {
     sound.port = port;
     sound.wr = iow;
     sound.din = d;
+    sound.stick = stick;
 
     // ----- the disks -----
     let on_fdc: u1 = (interface[0] == 1 ? port == 0x90 || port == 0x92 : port == 0xC8 || port == 0xCA) && (ior == 1 || iow == 1);

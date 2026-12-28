@@ -1,10 +1,13 @@
-// The sound board PC-9801-86 of the NEC PC-9801: a YM2608 (machines/ym2608) and a store of sampled sound that plays by itself.
+// The sound board PC-9801-86 of the NEC PC-9801: a YM2608 (machines/ym2608), a store of sampled sound that plays by itself, and a
+// joystick's port.
 //
 // Sources: derived from MAME's bus/cbus/pc9801_86.cpp (BSD-3-Clause, revision mame0270) and from Neko Project II's
 // cbus/pcm86io.c and sound/pcm86c.c (licences/np2kai-MIT.txt); see about.json derivedFrom.
 //
 // Ports (the board's switches at 188, interrupt 12):
 //   188 the chip's address and status, 18A its data, 18C and 18E those of its part II
+//      the chip's register 0E reads the joystick in bits 5..0 (up, down, left, right, the two buttons; 0: pressed) while bit
+//      6 of its register 0F is 0, and the board's interrupt in bits 7..6 (3: interrupt 12)
 //   A460 what the board is: 40h, with the bits 1 and 0 that were written
 //   A466 written: bits 7..5 choose a volume, bits 3..0 how much less it is; 5 is that of the sampled sound. Read: bit 7
 //      the store is full, 6 it is empty, 0 is 1 in the second half of the time of a sample
@@ -14,12 +17,13 @@
 //      16 bits, 2 the left one, 1 the right one, 7, 6 and 5 the same of 8 bits
 //   A46C a byte for the store, which holds 32768; a sample's high byte comes first
 //
-// Not described: the board's own program ROM, which games do not need, its joystick, what bit 1 of A460 silences, and the
+// Not described: the board's own program ROM, which games do not need, what bit 1 of A460 silences, and the
 // time that the chip loses when it is written while busy.
 component pc98_sound(TICKS: u32 = 2750000) {
   in port: u16;
   in wr: u1;
   in din: u8;
+  in stick: u6;            // 1: pressed. Bits 0..5 up, down, left, right, button 1, button 2
   out dout: u8;
   out here: u1;            // the port is the board's
   out irq: u1;
@@ -90,7 +94,7 @@ component pc98_sound(TICKS: u32 = 2750000) {
     chip.a = port[2:1];
     chip.wr = wr == 1 && of_chip == 1;
     chip.din = din;
-    chip.pa_in = 0xFF;     // no joystick, and the interrupt that the switches give
+    chip.pa_in = cat(2'd3, chip.pb[6] == 0 ? ~stick : 6'h3F);
     chip.pb_in = 0xFF;
     chip.rhythm_byte = rhythm[chip.rhythm];
     chip.sampled_byte = 0xFF;

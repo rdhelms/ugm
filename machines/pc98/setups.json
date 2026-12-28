@@ -1,0 +1,645 @@
+{
+  "machine": "pc98",
+  "yields_to": [
+    "dos-pc"
+  ],
+  "upstream": {
+    "shinonome": {
+      "url": "https://snapshot.debian.org/archive/debian/20151129T154038Z/pool/main/x/xfonts-shinonome/xfonts-shinonome_0.9.11.orig.tar.gz",
+      "bytes": 6793398,
+      "sha256": "b5527bbd77a4d8df66c938015c3c85f75da488cfd4d3d9366f6563b090b32895"
+    },
+    "freedos98": {
+      "url": "https://github.com/lpproj/fdkernel/releases/download/test-20220120-cherrypick/fd98_2hd144_20220123.zip",
+      "bytes": 760637,
+      "sha256": "ad12a889bae25dde5be566fccc44188f21762e241b7ff14ced3d2eac5114f5fa"
+    },
+    "freedos98_kernel_source": {
+      "url": "https://codeload.github.com/lpproj/fdkernel/zip/refs/tags/test-20220120-cherrypick",
+      "bytes": 806411,
+      "sha256": "9b7b5ab7b2a8116b70f10112ec8c68b4891ffb870db8e7f17195d2327ee06a34"
+    },
+    "freecom98_source": {
+      "url": "https://codeload.github.com/lpproj/freecom_dbcs2/zip/refs/tags/dbcswip-20220117",
+      "bytes": 1288262,
+      "sha256": "2177633b1430d0039ce268c7850f3dd7b11b511804757830f80da9fa96eef42a"
+    },
+    "fdxms286": {
+      "url": "http://bauxite.sakura.ne.jp/software/dos/fdkernel/f2xms003r1_nec98_20160724.zip",
+      "bytes": 43709,
+      "sha256": "30f84f28be37536be6e496cbcb52e0f6dc6c092ae95a838f81e7e9b3849c6d61"
+    }
+  },
+  "served": {
+    "characters": {
+      "name": "Characters from the Shinonome fonts",
+      "about": "The Latin and Japanese characters of the Shinonome fonts, arranged as the PC-9801’s characters’ ROM, in place of NEC’s",
+      "file": {
+        "path": "characters.bin",
+        "from": "shinonome",
+        "steps": [
+          {
+            "gzip": true
+          },
+          {
+            "code": {
+              "module": "checks/pc98-characters.ts",
+              "export": "charactersRom"
+            }
+          }
+        ],
+        "bytes": 294912,
+        "sha256": "f018977b11d51791259bcb8556c21498e3ac359d997c4ce17485e1436c84fb55"
+      },
+      "parts": [
+        {
+          "name": "Shinonome fonts 0.9.11",
+          "licence": "Public-Domain",
+          "notice": "The Shinonome fonts, by the authors that The Electronic Font Open Laboratory (2001) names, who offer them as Public Domain and declare that they will not exercise their rights; the fonts may be changed, converted, built in and passed on, and come with no warranty. UGM’s own code (checks/pc98-characters.ts) changed them: it arranged their characters as the PC-9801’s ROM has them, and drew the signs that the fonts lack.",
+          "licence_files": [
+            {
+              "path": "LICENSE.txt",
+              "from": "shinonome",
+              "steps": [
+                {
+                  "gzip": true
+                },
+                {
+                  "tar": "xfonts-shinonome-0.9.11/LICENSE"
+                }
+              ],
+              "bytes": 659,
+              "sha256": "86fbc28a39b01c4c0368e60b5234508353e860aeb10786057bf8ceb9b280afda"
+            }
+          ]
+        }
+      ]
+    },
+    "freedos_boot": {
+      "name": "FreeDOS(98)’s FAT12 boot sector",
+      "about": "The first sector of FreeDOS(98)’s disk of 1.44 MB, which loads KERNEL.SYS",
+      "file": {
+        "path": "boot-sector.bin",
+        "from": "freedos98",
+        "steps": [
+          {
+            "zip": "fd98_144.img"
+          },
+          {
+            "range": [
+              0,
+              512
+            ]
+          }
+        ],
+        "bytes": 512,
+        "sha256": "a2e069976e65266a852a20cfd81d9769b8eb79a5c855d32a8e2a140790119442"
+      },
+      "parts": [
+        {
+          "name": "The boot sector of the kernel of FreeDOS(98) (its source is nec98/boot/boot.asm of the kernel’s source)",
+          "licence": "GPL-2.0-or-later",
+          "notice": "The kernel of FreeDOS(98), copyright (C) 1995-2022 Pasquale J. Villani and the FreeDOS Project, and (C) 2001-2022 the FreeDOS(98) porting project. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "kernel/COPYING",
+              "from": "freedos98_kernel_source",
+              "steps": [
+                {
+                  "zip": "fdkernel-test-20220120-cherrypick/COPYING"
+                }
+              ],
+              "bytes": 17990,
+              "sha256": "0f1e68d9b4a580cdcca4c5f4e3b8046f7a8759da05edd109cff081bc484b3c4b"
+            }
+          ],
+          "source": [
+            {
+              "path": "kernel/fdkernel-test-20220120-cherrypick.zip",
+              "from": "freedos98_kernel_source",
+              "bytes": 806411,
+              "sha256": "9b7b5ab7b2a8116b70f10112ec8c68b4891ffb870db8e7f17195d2327ee06a34"
+            }
+          ]
+        }
+      ]
+    },
+    "freedos_kernel": {
+      "name": "The kernel of FreeDOS(98)",
+      "about": "The kernel of the port of FreeDOS, a free DOS, to the NEC PC-9801, by the FreeDOS(98) porting project (20 January 2022)",
+      "file": {
+        "path": "KERNEL.SYS",
+        "from": "freedos98",
+        "steps": [
+          {
+            "zip": "fd98_144.img"
+          },
+          {
+            "fat": "KERNEL.SYS"
+          }
+        ],
+        "bytes": 49938,
+        "sha256": "f7821402c5b835026e6b0859972ed1c928e244cca66f23216b245b0286b56dff"
+      },
+      "parts": [
+        {
+          "name": "The kernel of FreeDOS(98) (test-20220120-cherrypick)",
+          "licence": "GPL-2.0-or-later",
+          "notice": "The kernel of FreeDOS(98), copyright (C) 1995-2022 Pasquale J. Villani and the FreeDOS Project, and (C) 2001-2022 the FreeDOS(98) porting project. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "kernel/COPYING",
+              "from": "freedos98_kernel_source",
+              "steps": [
+                {
+                  "zip": "fdkernel-test-20220120-cherrypick/COPYING"
+                }
+              ],
+              "bytes": 17990,
+              "sha256": "0f1e68d9b4a580cdcca4c5f4e3b8046f7a8759da05edd109cff081bc484b3c4b"
+            }
+          ],
+          "source": [
+            {
+              "path": "kernel/fdkernel-test-20220120-cherrypick.zip",
+              "from": "freedos98_kernel_source",
+              "bytes": 806411,
+              "sha256": "9b7b5ab7b2a8116b70f10112ec8c68b4891ffb870db8e7f17195d2327ee06a34"
+            }
+          ]
+        }
+      ]
+    },
+    "freecom": {
+      "name": "FreeCOM(98)",
+      "about": "The command shell of FreeDOS(98) (COMMAND.COM)",
+      "file": {
+        "path": "COMMAND.COM",
+        "from": "freedos98",
+        "steps": [
+          {
+            "zip": "fd98_144.img"
+          },
+          {
+            "fat": "COMMAND.COM"
+          }
+        ],
+        "bytes": 69638,
+        "sha256": "8aec5fd49448ad14424e2d0a515072369957fb03c6e3bf2f2aec1c588ed9c0e0"
+      },
+      "parts": [
+        {
+          "name": "FreeCOM(98), the command shell (dbcswip-20220117)",
+          "licence": "GPL-2.0-or-later",
+          "notice": "FreeCOM, copyright (C) 1994-2005 Tim Norman and others, (C) 2001 SUZU and Silphire, (C) 2002 tori. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "freecom/license.txt",
+              "from": "freecom98_source",
+              "steps": [
+                {
+                  "zip": "freecom_dbcs2-dbcswip-20220117/license"
+                }
+              ],
+              "bytes": 18323,
+              "sha256": "45ece956c40ccac10202a455c0841da8bf42b28412f8c992357da826bb107eae"
+            }
+          ],
+          "source": [
+            {
+              "path": "freecom/freecom_dbcs2-dbcswip-20220117.zip",
+              "from": "freecom98_source",
+              "bytes": 1288262,
+              "sha256": "2177633b1430d0039ce268c7850f3dd7b11b511804757830f80da9fa96eef42a"
+            }
+          ]
+        }
+      ]
+    },
+    "fdxms286": {
+      "name": "FDXMS286(98)",
+      "about": "A driver that gives DOS programs extended memory (XMS) on the NEC PC-9801",
+      "file": {
+        "path": "FDXMS286.SYS",
+        "from": "fdxms286",
+        "steps": [
+          {
+            "zip": "bin/nec98/FDXMS286.SYS"
+          }
+        ],
+        "bytes": 4790,
+        "sha256": "cd15149999373e79ed2269a2dbbaee61ea7226f8330fad6f60309606e8fd6c5f"
+      },
+      "parts": [
+        {
+          "name": "FDXMS286(98) 0.03r1",
+          "licence": "GPL-2.0-only",
+          "notice": "FDXMS286, by Till Gerken and, copyright (C) 2001-2005, Martin Strömberg, in the port to the PC-9801 of 24 July 2016. It is free software under the GNU General Public License, whose version 2 it comes with, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "fdxms286/license.txt",
+              "from": "fdxms286",
+              "steps": [
+                {
+                  "zip": "doc/fdxms286/license.txt"
+                }
+              ],
+              "bytes": 18323,
+              "sha256": "45ece956c40ccac10202a455c0841da8bf42b28412f8c992357da826bb107eae"
+            }
+          ],
+          "source": [
+            {
+              "path": "fdxms286/f2xms003r1_nec98_20160724.zip",
+              "from": "fdxms286",
+              "bytes": 43709,
+              "sha256": "30f84f28be37536be6e496cbcb52e0f6dc6c092ae95a838f81e7e9b3849c6d61"
+            }
+          ]
+        }
+      ]
+    },
+    "freedos_disk": {
+      "name": "A FreeDOS(98) disk",
+      "about": "A disk that starts FreeDOS(98), with its kernel, its shell and its driver for extended memory",
+      "file": {
+        "path": "freedos98.img",
+        "from": "freedos98",
+        "steps": [
+          {
+            "zip": "fd98_144.img"
+          },
+          {
+            "code": {
+              "module": "checks/pc98-freedos.ts",
+              "export": "freedosDisk"
+            }
+          }
+        ],
+        "bytes": 1474560,
+        "sha256": "9fd5b820f35f54cd8cc535136d6ad62bb1b3e64f5da029cc37931bc90fb98b84"
+      },
+      "parts": [
+        {
+          "name": "The kernel of FreeDOS(98) (test-20220120-cherrypick) and its boot sector, on a disk that UGM’s own code makes (checks/pc98-freedos.ts)",
+          "licence": "GPL-2.0-or-later",
+          "notice": "The kernel of FreeDOS(98), copyright (C) 1995-2022 Pasquale J. Villani and the FreeDOS Project, and (C) 2001-2022 the FreeDOS(98) porting project. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "kernel/COPYING",
+              "from": "freedos98_kernel_source",
+              "steps": [
+                {
+                  "zip": "fdkernel-test-20220120-cherrypick/COPYING"
+                }
+              ],
+              "bytes": 17990,
+              "sha256": "0f1e68d9b4a580cdcca4c5f4e3b8046f7a8759da05edd109cff081bc484b3c4b"
+            }
+          ],
+          "source": [
+            {
+              "path": "kernel/fdkernel-test-20220120-cherrypick.zip",
+              "from": "freedos98_kernel_source",
+              "bytes": 806411,
+              "sha256": "9b7b5ab7b2a8116b70f10112ec8c68b4891ffb870db8e7f17195d2327ee06a34"
+            }
+          ],
+          "holds": [
+            "KERNEL.SYS",
+            "FDCONFIG.SYS",
+            "AUTOEXEC.BAT"
+          ],
+          "boot_sector": true
+        },
+        {
+          "name": "FreeCOM(98), the command shell (dbcswip-20220117)",
+          "licence": "GPL-2.0-or-later",
+          "notice": "FreeCOM, copyright (C) 1994-2005 Tim Norman and others, (C) 2001 SUZU and Silphire, (C) 2002 tori. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "freecom/license.txt",
+              "from": "freecom98_source",
+              "steps": [
+                {
+                  "zip": "freecom_dbcs2-dbcswip-20220117/license"
+                }
+              ],
+              "bytes": 18323,
+              "sha256": "45ece956c40ccac10202a455c0841da8bf42b28412f8c992357da826bb107eae"
+            }
+          ],
+          "source": [
+            {
+              "path": "freecom/freecom_dbcs2-dbcswip-20220117.zip",
+              "from": "freecom98_source",
+              "bytes": 1288262,
+              "sha256": "2177633b1430d0039ce268c7850f3dd7b11b511804757830f80da9fa96eef42a"
+            }
+          ],
+          "holds": [
+            "COMMAND.COM"
+          ]
+        },
+        {
+          "name": "FDXMS286(98) 0.03r1",
+          "licence": "GPL-2.0-only",
+          "notice": "FDXMS286, by Till Gerken and, copyright (C) 2001-2005, Martin Strömberg, in the port to the PC-9801 of 24 July 2016. It is free software under the GNU General Public License, whose version 2 it comes with, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "fdxms286/license.txt",
+              "from": "fdxms286",
+              "steps": [
+                {
+                  "zip": "doc/fdxms286/license.txt"
+                }
+              ],
+              "bytes": 18323,
+              "sha256": "45ece956c40ccac10202a455c0841da8bf42b28412f8c992357da826bb107eae"
+            }
+          ],
+          "source": [
+            {
+              "path": "fdxms286/f2xms003r1_nec98_20160724.zip",
+              "from": "fdxms286",
+              "bytes": 43709,
+              "sha256": "30f84f28be37536be6e496cbcb52e0f6dc6c092ae95a838f81e7e9b3849c6d61"
+            }
+          ],
+          "holds": [
+            "FDXMS286.SYS"
+          ]
+        }
+      ]
+    }
+  },
+  "made": {
+    "bios": {
+      "name": "UGM’s start-up ROM",
+      "about": "UGM’s own start-up ROM (BIOS) for the PC-9801, which starts a disk and answers the calls that programs make, under UGM’s licence (MIT or Apache 2.0)",
+      "module": "checks/pc98-bios.ts",
+      "export": "biosRom"
+    },
+    "rhythm": {
+      "name": "UGM’s drum sounds",
+      "about": "UGM’s own six drum sounds for the YM2608, in place of those that Yamaha’s chip holds, under UGM’s licence (MIT or Apache 2.0)",
+      "module": "checks/pc98-rhythm.ts",
+      "export": "rhythmRom"
+    }
+  },
+  "offered": [
+    {
+      "name": "COMPARGA",
+      "about": "Fight through a side view with the mouse: you throw a ball of plasma where you click, in onion software’s action game of 1994.",
+      "terms": "Free, in Japanese",
+      "from": "https://www.vector.co.jp/soft/dos/game/se024907.html"
+    },
+    {
+      "name": "FLOATIA",
+      "about": "A puzzle of floating objects in pairs, for one player or two, by Studio QUASAR (1994).",
+      "terms": "Free, in Japanese",
+      "from": "https://www.vector.co.jp/soft/dos/game/se032745.html"
+    },
+    {
+      "name": "GOGGLE-II",
+      "about": "Drive a tank over a ground that turns around it, by steelman and femy of Bio_100% (1992). Its first start takes a while: it makes files on its disk.",
+      "terms": "Free, in Japanese",
+      "from": "https://www.vector.co.jp/soft/dos/game/se000069.html"
+    },
+    {
+      "name": "GRAFIGHT",
+      "about": "A shooter that flies to the right, which a school’s students made for its festival (1995).",
+      "terms": "Free, in Japanese",
+      "from": "https://www.vector.co.jp/soft/dos/game/se027081.html"
+    },
+    {
+      "name": "HARD RANK",
+      "about": "A shooter by FREE WING (1991), on a disk that starts by itself.",
+      "terms": "Shareware: its author asks for money if you like it",
+      "from": "https://www.vector.co.jp/soft/dos/game/se081152.html"
+    },
+    {
+      "name": "MELT DOWN",
+      "about": "A shooter by FREE WING, on a disk that starts by itself.",
+      "terms": "Shareware: its author asks for money if you like it",
+      "from": "https://www.vector.co.jp/soft/dos/game/se081157.html"
+    },
+    {
+      "name": "Metys's Snow Wars",
+      "about": "Run, jump and throw snowballs up the mountains, by alty and Bio_100% (1992).",
+      "terms": "Free, in Japanese",
+      "from": "https://www.vector.co.jp/soft/dos/game/se000073.html"
+    },
+    {
+      "name": "Planet Fighter",
+      "about": "A shooter that flies up the screen, in three stages, by TAK. It wants a fast computer.",
+      "terms": "Free, in Japanese",
+      "from": "https://www.vector.co.jp/soft/dos/game/se027082.html"
+    },
+    {
+      "name": "ReFIGHT",
+      "about": "A shooter with bombs by FREE WING (1992), on a disk that starts by itself.",
+      "terms": "Shareware: its author asks for money if you like it",
+      "from": "https://www.vector.co.jp/soft/dos/game/se081162.html"
+    },
+    {
+      "name": "Stardust Charser",
+      "about": "Chase the enemies’ fleet at the speed of light and turn your ship to shoot them, by Ascomoid of Bio_100% (1992).",
+      "terms": "Free, in Japanese",
+      "from": "https://www.vector.co.jp/soft/dos/game/se000078.html"
+    }
+  ],
+  "setups": [
+    {
+      "name": "A disk",
+      "about": "UGM’s own start-up ROM starts the disk image that you give in drive 1: a game that loads itself starts by itself. The characters are those of the free Shinonome fonts, and the drums of the music chip are UGM’s. The mouse is a mouse. You change the disks while the game runs. A disk that needs MS-DOS from another disk stops with a message: play it with “A disk and FreeDOS(98)”.",
+      "roots": [
+        "pc98"
+      ],
+      "storages": {
+        "bios": {
+          "made": "bios"
+        },
+        "characters": {
+          "served": "characters"
+        },
+        "rhythm": {
+          "made": "rhythm"
+        },
+        "drive_a": {
+          "given": "the disk image (.hdm, .d88, .fdi, .hd4, .2hd or .img)",
+          "known_by": [
+            {
+              "named": [
+                "*.hdm",
+                "*.2hd",
+                "*.d88",
+                "*.88d",
+                "*.d98",
+                "*.98d",
+                "*.fdi",
+                "*.hd4",
+                "*.tfd",
+                "*.dup"
+              ]
+            },
+            {
+              "named": [
+                "*.fdi"
+              ],
+              "at": {
+                "offset": 8,
+                "hex": [
+                  "00100000"
+                ]
+              }
+            },
+            {
+              "named": [
+                "*.d88",
+                "*.88d",
+                "*.d98",
+                "*.98d"
+              ],
+              "at": {
+                "offset": 32,
+                "hex": [
+                  "a0020000",
+                  "b0020000"
+                ]
+              }
+            },
+            {
+              "named": [
+                "*.img"
+              ],
+              "bytes": [
+                1261568
+              ]
+            }
+          ]
+        },
+        "drive_b": {
+          "given": "the disk image for drive 2, if the game has one",
+          "optional": true
+        }
+      }
+    },
+    {
+      "name": "A game’s files",
+      "about": "UGM’s own start-up ROM starts FreeDOS(98), a free DOS for this computer, from the disk in drive 1 (1.44 MB), which holds the files of the folder, .zip or .lzh that you open: most of Japan’s free games come so. The characters are those of the free Shinonome fonts, and the drums of the music chip are UGM’s. The mouse is a mouse.",
+      "roots": [
+        "pc98"
+      ],
+      "command": "The command that starts the game, such as the name of its .EXE file; with none, DOS waits at the prompt A:\\>",
+      "storages": {
+        "bios": {
+          "made": "bios"
+        },
+        "characters": {
+          "served": "characters"
+        },
+        "rhythm": {
+          "made": "rhythm"
+        },
+        "drive_a": {
+          "folder": "A:",
+          "known_by": [
+            {
+              "named": [
+                "*.exe",
+                "*.com",
+                "*.bat"
+              ]
+            },
+            {
+              "named": [
+                "*.exe",
+                "*.com"
+              ],
+              "holds": {
+                "hex": "b440cd18",
+                "at_least": 1
+              }
+            },
+            {
+              "named": [
+                "*.exe",
+                "*.com"
+              ],
+              "holds": {
+                "hex": "b401cd18",
+                "at_least": 1
+              }
+            },
+            {
+              "named": [
+                "*.exe",
+                "*.com"
+              ],
+              "holds": {
+                "hex": "b40ccd18",
+                "at_least": 1
+              }
+            },
+            {
+              "named": [
+                "*.exe",
+                "*.com"
+              ],
+              "holds": {
+                "hex": "b411cd18",
+                "at_least": 1
+              }
+            },
+            {
+              "named": [
+                "*.exe",
+                "*.com"
+              ],
+              "holds": {
+                "hex": "b412cd18",
+                "at_least": 1
+              }
+            }
+          ],
+          "boot": "freedos_boot",
+          "write": {
+            "FDCONFIG.SYS": "DOS=HIGH\r\nDEVICE=A:\\FREEDOS\\FDXMS286.SYS\r\nLASTDRIVE=Z\r\nFILES=40\r\nBUFFERS=10\r\nSHELL=A:\\FREEDOS\\COMMAND.COM A:\\FREEDOS /E:512 /P=A:\\FREEDOS\\AUTOEXEC.BAT\r\n",
+            "FREEDOS/AUTOEXEC.BAT": "@echo off\r\nPROMPT $P$G\r\nPATH A:\\FREEDOS\r\n{command}\r\n"
+          },
+          "write_media": {
+            "KERNEL.SYS": "freedos_kernel",
+            "FREEDOS/COMMAND.COM": "freecom",
+            "FREEDOS/FDXMS286.SYS": "fdxms286"
+          }
+        }
+      }
+    },
+    {
+      "name": "A disk and FreeDOS(98)",
+      "about": "UGM’s own start-up ROM starts FreeDOS(98), a free DOS for this computer, in drive 1, and the disk image that you give is in drive 2, which DOS calls B: type B: and then the name of the game’s program. This is for a disk that holds a game’s files and no system. The characters are those of the free Shinonome fonts, and the drums of the music chip are UGM’s. The mouse is a mouse. You change the disks while the game runs.",
+      "roots": [
+        "pc98"
+      ],
+      "storages": {
+        "bios": {
+          "made": "bios"
+        },
+        "characters": {
+          "served": "characters"
+        },
+        "rhythm": {
+          "made": "rhythm"
+        },
+        "drive_a": {
+          "served": "freedos_disk"
+        },
+        "drive_b": {
+          "given": "the disk image (.hdm, .d88, .fdi, .hd4, .2hd or .img)",
+          "optional": true
+        }
+      }
+    }
+  ]
+}

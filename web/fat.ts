@@ -470,10 +470,11 @@ export function blankHardDisk(bytes: number): Uint8Array {
   return img;
 }
 
-// The image of a blank formatted disk of `bytes` bytes: a floppy disk of one of FLOPPIES' sizes, or a hard disk of one of
-// HARD_DISKS' sizes.
+// The image of the largest blank formatted disk that a storage of `bytes` bytes holds: a floppy disk of one of FLOPPIES' sizes, or
+// a hard disk of one of HARD_DISKS' sizes.
 export function blankDisk(bytes: number): Uint8Array {
-  if (FLOPPIES[bytes]) return blankFloppy(bytes);
-  if (HARD_DISKS[bytes]) return blankHardDisk(bytes);
-  throw new Error(`no disk format holds ${bytes} bytes; the floppy disks known hold ${Object.keys(FLOPPIES).join(', ')}, the hard disks ${Object.keys(HARD_DISKS).join(', ')}`);
+  const size = Math.max(...[FLOPPIES, HARD_DISKS].flatMap((d) => Object.keys(d).map(Number)).filter((n) => n <= bytes));
+  if (FLOPPIES[size]) return blankFloppy(size);
+  if (HARD_DISKS[size]) return blankHardDisk(size);
+  throw new Error(`no disk format holds ${bytes} bytes or fewer; the floppy disks known hold ${Object.keys(FLOPPIES).join(', ')}, the hard disks ${Object.keys(HARD_DISKS).join(', ')}`);
 }

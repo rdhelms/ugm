@@ -1,0 +1,75 @@
+{
+  "machine": "pc98",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame",
+      "subject": "pc98",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 22 runs of checks/pc98-mame.ts, UGM's own programs in place of the start-up ROM, with random dots as the characters, give what MAME's own PC-9801 driver gives for them: the pictures that they show, pixel for pixel, and the words that they read from the display's memories. The runs cover the text of 25 and 20 rows and of 80 and 40 columns with its colours, two areas of the screen, characters that a program draws, the graphics in 8 and 16 colours with both pages, text over graphics, the GRCG, the figures that the uPD7220 draws (lines, rectangles, arcs, characters, filled areas) in each of its four ways and through the GRCG, and the EGC's movements of words, its comparison of colours and its reading of one plane. checks/pc98-mame.ts says what is left out because MAME does it otherwise. The claim is about neither the disk drives, the sound, the keyboard nor the mouse, and not about how long the programs take. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's own programs, and the hashes of what MAME's PC-9801 driver gives for them (checks/pc98-mame.ts, test/pc98-mame.test.ts)",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/nec/pc9801.cpp",
+        "revision": "mame0270",
+        "licence": "the programs and the hashes: MIT OR Apache-2.0; MAME's pc9801.cpp: BSD-3-Clause; MAME as a whole: GPL-2.0-or-later, built and run at test time and never distributed",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's src/mame/nec/pc9801.cpp at mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/nec/pc9801.cpp"
+        }
+      },
+      "check": "pc98-mame",
+      "expect": {
+        "unit": "run",
+        "total": 22,
+        "passing": 22
+      }
+    },
+    {
+      "id": "egc-matches-neko-project-ii",
+      "subject": "pc98",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 16 runs of checks/pc98-egc.ts, UGM's own programs, the EGC leaves in the four planes of the graphics what the EGC of Neko Project II (kai) leaves there, compared by the SHA-256 of all of them: movements of 1 to 240 dots between any two places, by words and by bytes, in both directions, and of words that the processor writes, in random planes, with random operations on source, pattern and target. checks/pc98-egc.ts says what is left out because the two emulators differ or Neko Project II is not consistent with itself. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's own programs, and the SHA-256 of what Neko Project II's EGC gives for them (checks/pc98-egc.ts), driven by test/pc98-egc-oracle.c",
+        "url": "https://github.com/AZO234/NP2kai/blob/253ef651c9d5d8f6d11f9cc7326b4f05ce5c9ce4/mem/memegc.c",
+        "revision": "253ef651c9d5d8f6d11f9cc7326b4f05ce5c9ce4",
+        "licence": "the programs and the hashes: MIT OR Apache-2.0; Neko Project II kai: MIT",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "Neko Project II kai's mem/memegc.c and io/egc.c at revision 253ef65",
+          "url": "https://github.com/AZO234/NP2kai/blob/253ef651c9d5d8f6d11f9cc7326b4f05ce5c9ce4/mem/memegc.c"
+        }
+      },
+      "check": "pc98-egc",
+      "expect": {
+        "unit": "run",
+        "total": 16,
+        "passing": 16
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "pc98",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), pc98 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that pc98 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs pc98).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "pc98-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
