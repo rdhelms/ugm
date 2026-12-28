@@ -446,6 +446,11 @@ load:
   mov word [EQUIP], 0x3000
   and byte [FLAG0], 0xFD
 started:
+  push ax
+  mov ax, 0x1600                ; the ROM's own words go
+  mov dx, 0xE120
+  int 0x18
+  pop ax
   mov bx, 0x30
   mov ss, bx
   mov sp, 0xE6
@@ -2305,8 +2310,6 @@ ${ENTER}
   cmp di, [es:bx+0x18]
   ja int1f_answer
   cli
-  in al, 0xF2
-  push ax
   out 0xF2, al
   db 0x66
   push di                       ; the whole registers, which this uses
@@ -2351,11 +2354,7 @@ int1f_real:
   pop si
   db 0x66
   pop di
-  pop ax
-  test al, 1
-  mov al, 0
-  je int1f_answer
-  mov al, 0x03                  ; the gate A20 is as it was
+  mov al, 0x03                  ; the gate A20 is shut afterwards, by which FreeDOS(98)'s XMS driver shuts it
   out 0xF6, al
   mov al, 0
 int1f_answer:

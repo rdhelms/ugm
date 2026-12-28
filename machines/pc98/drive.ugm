@@ -10,6 +10,8 @@
 //   at the lower density 80 of 9 (737 280) and of 8 (655 360).
 // - .fdi: the same after a header, whose length is at its byte 8 and which gives the sectors' length at 16, their number at
 //   20, the sides at 24 and the cylinders at 28, 4 bytes each.
+// - .dcp, .dcu, and .fdi of the program that writes these: the same after 162 bytes, of which the first says the shape and the
+//   next 160 are 0 for each track that the image leaves out.
 // - .d88: for each of up to 164 tracks the place where it begins, 4 bytes from 20h on; there, for each sector 16 bytes with
 //   its ID (4 bytes), the number of the track's sectors (2), its density, whether its data is marked as deleted, how a
 //   read of it ends, and the length of its data at 14, and then the data. The byte 1Bh is 20h at the higher density. Of an
@@ -42,6 +44,7 @@ component pc98_drive(CLOCK: u32 = 2750000, BYTES: u32 = 1600000, CYLINDERS: u8 =
   // The shape of the disk, taken when its length changes.
   reg known: u21;
   reg listed: u1;           // the image says of each track what it holds
+  reg mapped: u1;           // or which tracks it leaves out;
   reg header: u16;          // else the bytes before the first sector,
   reg shape_sectors: u6 = 8;
   reg shape_code: u3 = 3;   //   the sectors' length: 128 bytes doubled so many times,
@@ -144,8 +147,8 @@ component pc98_drive(CLOCK: u32 = 2750000, BYTES: u32 = 1600000, CYLINDERS: u8 =
       let each: u20 = sectors == 0 ? 20'd0 : room / (zext(sectors, 20) + 1);
       gap = each > 116 ? 8'd116 : each < 1 ? 8'd1 : each[7:0];
     } else {
-      let track: u21 = shape_sides == 2 ? zext(sought, 21) : zext(sought[8:1], 21);
-      let exists: u1 = sought[8:1] < shape_tracks && (shape_sides == 2 || sought[0] == 0);
+      let track: u21 = mapped == 1 ? zext(held(sought), 21) : shape_sides == 2 ? zext(sought, 21) : zext(sought[8:1], 21);
+      let exists: u1 = sought[8:1] < shape_tracks && (shape_sides == 2 || sought[0] == 0) && (mapped == 0 || disk[1 + zext(sought, 21)] != 0);
       sectors = exists == 1 ? shape_sectors : 6'd0;
       start = zext(header, 21) + ((track * zext(shape_sectors, 21)) << (zext(shape_code, 6) + 7));
       gap = shape_code == 3 ? 8'd116 : shape_code == 2 ? 8'd84 : 8'd54;
@@ -206,20 +209,55 @@ component pc98_drive(CLOCK: u32 = 2750000, BYTES: u32 = 1600000, CYLINDERS: u8 =
     }
   }
 
+  // The tracks before track n that an image with 162 bytes before its sectors has.
+  fn held(n: u9) -> u9 {
+    var sum: u9 = 0;
+    for k: u9 in 0..160 {
+      if k < n && disk[1 + zext(k, 21)] != 0 { sum = sum + 1; }
+    }
+    return sum;
+  }
+
+  // The shape that such an image's first byte says: the sectors of a track, their length's code, the cylinders.
+  fn said(kind: u8) -> u17 {
+    match kind {
+      0x01 => { return cat(6'd8, 3'd3, 8'd77); }
+      0x02 => { return cat(6'd15, 3'd2, 8'd80); }
+      0x03 => { return cat(6'd18, 3'd2, 8'd80); }
+      0x04 => { return cat(6'd8, 3'd2, 8'd80); }
+      0x05 => { return cat(6'd9, 3'd2, 8'd80); }
+      0x08 => { return cat(6'd9, 3'd3, 8'd80); }
+      0x19 => { return cat(6'd16, 3'd1, 8'd80); }
+      0x21 => { return cat(6'd26, 3'd1, 8'd80); }
+      _ => { return 0; }
+    }
+  }
+
   proc shape() {
     known = size;
     here = 0x1FF;
     let is_fdi: u1 = zext(wide(8), 40) + zext(wide(12), 40) == zext(size, 40) && wide(8) != 0 && wide(28) != 0;
     listed = is_fdi == 0 && size > 0x2B0 && wide(0x1C) <= zext(size, 32) && wide(0x1C) > 0x2A0 && disk[0x1B][3:0] == 0 && disk[0x1B] <= 0x20
       && (wide(0x20) == 0x2B0 || wide(0x20) == 0x2A0 || (wide(0x20) == 0 && wide(0x24) == 0x2B0));
-    header = is_fdi == 1 ? half(8) : 16'd0;
-    let raw: u32 = is_fdi == 1 ? wide(12) : zext(size, 32);
+    let kind: u17 = said(disk[0]);
+    let track_bytes: u32 = zext(kind[16:11], 32) << (zext(kind[10:8], 6) + 7);
+    let whole: u1 = zext(size, 32) == 162 + ((track_bytes * zext(kind[7:0], 32)) << 1);
+    let some: u1 = zext(size, 32) == 162 + track_bytes * zext(held(160), 32);
+    let is_dcp: u1 = is_fdi == 0 && listed == 0 && kind != 0 && (whole == 1 || some == 1);
+    mapped = is_dcp == 1 && whole == 0;
+    header = is_fdi == 1 ? half(8) : is_dcp == 1 ? 16'd162 : 16'd0;
+    let raw: u32 = is_fdi == 1 ? wide(12) : is_dcp == 1 ? (track_bytes * zext(kind[7:0], 32)) << 1 : zext(size, 32);
     low = listed == 1 ? disk[0x1B] != 0x20 : raw <= 737280;
     if is_fdi == 1 {
       shape_sectors = disk[20][5:0];
       shape_code = disk[17][2] == 1 ? 3'd3 : disk[17][1] == 1 ? 3'd2 : 3'd1;
       shape_sides = disk[24][1:0];
       shape_tracks = disk[28];
+    } else if is_dcp == 1 {
+      shape_sectors = kind[16:11];
+      shape_code = kind[10:8];
+      shape_sides = 2;
+      shape_tracks = kind[7:0];
     } else {
       let of512: u1 = raw == 1228800 || raw == 1474560 || raw == 737280 || raw == 655360;
       shape_sectors = raw == 1228800 ? 6'd15 : raw == 1474560 ? 6'd18 : raw == 737280 ? 6'd9 : 6'd8;
