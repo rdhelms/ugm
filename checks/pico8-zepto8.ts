@@ -19,7 +19,7 @@ import { numbers } from './wasm4-cards.ts';
 
 export const REVISION = 'b2929a4fe31e5765ef66d7794edd11086b9638b4';
 const FILES = [
-  'webassembly/float', 'lua/elementary', 'lua/library', 'lua/pico8', 'lua/lua', 'deflate/inflate', 'png/png', 'pico8/draw', 'pico8/fonts', 'pico8/cartridge',
+  'webassembly/float', 'lua/elementary', 'lua/library', 'lua/pico8', 'lua/luajit', 'lua/lua', 'deflate/inflate', 'png/png', 'pico8/draw', 'pico8/fonts', 'pico8/cartridge',
   'pico8/program', 'pico8/sound', 'pico8/pico8',
 ].map((f) => `machines/${f}.ugm`);
 export const design = async (env: Pick<CheckEnv, 'text'>, root = 'pico8'): Promise<Design> =>

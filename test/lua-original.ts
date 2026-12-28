@@ -1,9 +1,10 @@
 // The original Lua (https://www.lua.org, MIT), for the tests that compare UGM's checks with it: its source is fetched at
 // test time, never stored in this repository, and compiled by the host's C compiler.
 
+import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { untar, type Compiled } from '../checks/lua.ts';
 import { nodeEnv } from './corpus.ts';
 import { root } from './load.ts';
@@ -36,17 +37,38 @@ async function program(name: 'lua' | 'luac', parts: string[]): Promise<string | 
   return exe;
 }
 
-// What the original prints for a program, with its error's message if one ends it.
-export async function lua(): Promise<((text: string) => string) | null> {
-  const exe = await program('lua', [...CORE, ...LIBRARIES]);
-  return exe === null ? null : ((text) => {
+// What an original prints for a program, with its error's message if one ends it.
+export function printer(exe: string): (text: string) => string {
+  return (text) => {
     // A program of machines/lua has the name "program" in messages.
-    const cwd = join(FOLDER, String(process.pid));
+    const cwd = join(dirname(exe), String(process.pid));
     mkdirSync(cwd, { recursive: true });
     writeFileSync(join(cwd, 'program'), text, 'latin1');
     const run = spawnSync(exe, ['program'], { cwd, encoding: 'latin1', maxBuffer: 1 << 28 });
     return run.stdout + run.stderr;
-  });
+  };
+}
+export async function lua(): Promise<((text: string) => string) | null> {
+  const exe = await program('lua', [...CORE, ...LIBRARIES]);
+  return exe === null ? null : printer(exe);
+}
+
+// LuaJIT (https://luajit.org, MIT) of the version that LÖVE 11.5 has in it, fetched and built in the same way.
+const LUAJIT = 'https://codeload.github.com/LuaJIT/LuaJIT/tar.gz/43d0a19158ceabaa51b0462c1ebc97612b420a2e';
+const LUAJIT_SHA256 = '4fefa19bc5600928fb13c928bf5325eaa1c78f2c1738a8ac9552154ef178bb9a';
+export async function luajit(): Promise<((text: string) => string) | null> {
+  if (['cc', 'make', 'tar'].some((tool) => spawnSync(tool, ['--version']).status !== 0)) return null;
+  const folder = join(root, '.cache', 'lua', 'luajit-2.1.1700008891');
+  if (!existsSync(folder)) {
+    const archive = await nodeEnv.fetch(LUAJIT);
+    if (createHash('sha256').update(archive).digest('hex') !== LUAJIT_SHA256) throw new Error('the archive is not the one that this check was made with');
+    const partial = `${folder}.${process.pid}`;
+    mkdirSync(partial, { recursive: true });
+    execFileSync('tar', ['xz', '--strip-components=1'], { cwd: partial, input: archive });
+    execFileSync('make', ['-j4'], { cwd: partial, stdio: 'ignore' });
+    renameSync(partial, folder);
+  }
+  return printer(join(folder, 'src', 'luajit'));
 }
 
 // What the original's compiler gives for a program.

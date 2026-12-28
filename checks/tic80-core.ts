@@ -20,7 +20,7 @@ import { numbers } from './wasm4-cards.ts';
 
 export const REVISION = 'b3dbd597eecfe6742f64001c2fe5ba6c1afe55d9';
 export const FILES = [
-  'webassembly/float', 'lua/elementary', 'lua/library', 'lua/pico8', 'lua/lua', 'tic80/draw', 'tic80/sound', 'tic80/cartridge', 'tic80/fonts', 'tic80/program', 'tic80/tic80',
+  'webassembly/float', 'lua/elementary', 'lua/library', 'lua/pico8', 'lua/luajit', 'lua/lua', 'tic80/draw', 'tic80/sound', 'tic80/cartridge', 'tic80/fonts', 'tic80/program', 'tic80/tic80',
 ].map((f) => `machines/${f}.ugm`);
 export const FRAMES = 60;
 const TICKS = 131072; // in a frame
