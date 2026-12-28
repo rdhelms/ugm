@@ -1,0 +1,40 @@
+// A sound bank module that plays a score: numbers of 32 bits, each a message as the module takes it or, with bit 31 set, how
+// many blocks of 64 samples sound before the next.
+component sound_bank_bench(BANK: u32 = 4194304, CENT: u32 = 256, EFFECTS: u1 = 0, GAIN: u32 = 61) {
+  mem bank: u16[BANK];
+  reg size: u32;
+  mem said: u32[256];
+  reg said_to: u8;
+  mem port_l: u17[1];
+  mem port_r: u17[1];
+  reg task: u1;
+  reg left: u32;
+  reg right: u32;
+  inst module: sound_bank(BANK = BANK, CENT = CENT, EFFECTS = EFFECTS, GAIN = GAIN, bank = bank, size = size, said = said, said_to = said_to, port_l = port_l, port_r = port_r,
+    task = task, left = left, right = right);
+  mem score: u32[4096];
+  reg length: u32;
+  reg at: u32;
+  reg samples: u32;                          // to be heard before the next number of the score
+  reg begun: u1;
+  reg asked: u1;
+  wire heard: u1;
+  wire l: u32;
+  wire r: u32;
+  comb { heard = asked == 1 && task == 0; l = left; r = right; }
+  tick {
+    if begun == 0 { begun = 1; port_l[0] = 65536; port_r[0] = 65536; }
+    else if task == 0 {
+      asked = 0;
+      if samples != 0 { samples = samples - 1; task = 1; asked = 1; }
+      else if at < length {
+        if score[at][31] == 1 { samples = zext(score[at][30:0], 32) << 6; }
+        else { said[said_to] = score[at]; said_to = said_to + 1; }
+        at = at + 1;
+      }
+    }
+  }
+  host media bank(memory = bank, length = size);
+  host media score(memory = score, length = length);
+  host audio sound(samples = 44100, seconds = 1, strobe = heard, channels = [l, r]);
+}

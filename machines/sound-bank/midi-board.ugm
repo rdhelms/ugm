@@ -1,0 +1,82 @@
+// A board with a sound bank module on it that is sent MIDI one byte at a time, as the boards that sat on a sound card's
+// MIDI connector were, and that sounds all the time, 44,100 samples a second. TICKS is how many ticks there are in a second:
+// at least 100,000, or some samples of 64 voices come late.
+component midi_board(TICKS: u32 = 33000000, NOTES: u32 = 64, BANK: u32 = 4194304) {
+  in midi: u8;             // a byte, in the tick that `sent` is 1
+  in sent: u1;
+  out left: u16;           // two's complement
+  out right: u16;
+  out sample: u1;          // 1 in the ticks in which these two are the next of 44,100 a second
+
+  mem bank: u16[BANK];
+  reg size: u32;
+  mem said: u32[256];
+  reg said_to: u8;
+  mem port_l: u17[1];
+  mem port_r: u17[1];
+  reg task: u1;
+  reg now_l: u32;
+  reg now_r: u32;
+  wire works: u1;
+  inst module: sound_bank(NOTES = NOTES, BANK = BANK, bank = bank, size = size, said = said, said_to = said_to,
+    port_l = port_l, port_r = port_r, task = task, left = now_l, right = now_r) clock works;
+
+  reg part: u32;
+  reg due: u1;
+  reg out_l: u16;
+  reg out_r: u16;
+  reg begun: u1;
+
+  reg status: u8;          // of the message whose bytes come; 0: none
+  reg first: u8;           // its first byte of data,
+  reg have: u1;            // when it came
+  mem system: u8[16];      // the first bytes of a system exclusive message
+  reg length: u5;
+
+  comb { left = out_l; right = out_r; sample = due; works = module.works; }
+
+  proc say(message: u32) { said[said_to] = message; said_to = said_to + 1; }
+  proc loudness(v: u14) { port_l[0] = zext(v, 17) * 4 + zext(v == 0x3FFF, 17) * 4; port_r[0] = zext(v, 17) * 4 + zext(v == 0x3FFF, 17) * 4; }
+  // What the whole module is told: to be a General MIDI module (GM System On, level 1 or 2), or to begin again (Roland's
+  // GS Reset, Yamaha's XG System On); and how loud to be (Universal Master Volume).
+  proc told() {
+    if length == 5 && system[1] == 0x7E && system[3] == 0x09 && (system[4] == 0x01 || system[4] == 0x03) { say(0xFF0000); loudness(0x3FFF); }
+    if length == 10 && system[1] == 0x41 && system[3] == 0x42 && system[5] == 0x40 && system[6] == 0x00 && system[7] == 0x7F { say(0xFF0000); loudness(0x3FFF); }
+    if length == 8 && system[1] == 0x43 && system[3] == 0x4C && system[4] == 0x00 && system[5] == 0x00 && system[6] == 0x7E { say(0xFF0000); loudness(0x3FFF); }
+    if length == 7 && system[1] == 0x7F && system[3] == 0x04 && system[4] == 0x01 { loudness(cat(system[6][6:0], system[5][6:0])); }
+  }
+  proc byte(b: u8) {
+    if b >= 0xF8 { return; }                 // a message in real time, which may stand in another
+    if b[7] == 1 {
+      if b == 0xF7 && status == 0xF0 { told(); }
+      status = b < 0xF1 ? b : 0;
+      have = 0;
+      length = 1;
+      system[0] = b;
+      return;
+    }
+    if status == 0xF0 {
+      if length < 16 { system[length[3:0]] = b; }
+      if length < 31 { length = length + 1; }
+      return;
+    }
+    if status == 0 { return; }
+    if status[7:4] == 0xC || status[7:4] == 0xD { say(cat(8'h00, status, b, 8'h00)); }
+    else if have == 0 { first = b; have = 1; }
+    else { have = 0; say(cat(8'h00, status, first, b)); }
+  }
+
+  tick {
+    if begun == 0 { begun = 1; loudness(0x3FFF); }
+    if sent == 1 { byte(midi); }
+    due = 0;
+    part = part + 44100;
+    if part >= TICKS {
+      part = part - TICKS;
+      out_l = now_l[15:0];
+      out_r = now_r[15:0];
+      due = 1;
+      if size != 0 { task = 1; }
+    }
+  }
+}

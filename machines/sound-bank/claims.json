@@ -1,0 +1,52 @@
+{
+  "machine": "sound-bank",
+  "original": false,
+  "claims": [
+    {
+      "id": "sounds-as-fluidsynth",
+      "subject": "sound_bank",
+      "statement": "The sound bank module plays the 317 single notes (each of General MIDI's 128 instruments at key 60 and at key 38 or 81, and 61 drums) and the 13 short pieces (which use volume, side, the modulation wheel, pressure, the pedal, tuning, all notes and all sound off, a reset of the controllers, notes that end others, and chords on sixteen channels) of checks/sound-bank-fluidsynth.ts, with the bank TimGM6mb, so that at 32 places spread over each the difference from what FluidSynth 2.6.4 gives there has at most a fifth of the sound's amplitude (root mean square), and for half of them at most a hundredth, on the WebAssembly tier (src/wasm.ts), without reverberation and chorus. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts). FluidSynth is another reading of the format's specification and not a module that games were made for: this shows that the two read the bank alike, not how a certain module sounds. The bend of a pitch, reverberation and chorus are not compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "FluidSynth 2.6.4, run on UGM's notes in checks/sound-bank-fluidsynth.ts",
+        "url": "https://github.com/FluidSynth/fluidsynth",
+        "revision": "38a823746e55b19aa703efaecd5933e214bc2d6f",
+        "licence": "FluidSynth: LGPL-2.1-or-later; TimGM6mb, which is fetched and not stored: GPL-2.0; the notes and the numbers measured: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "FluidSynth at revision 38a8237, driven by test/sound-bank-oracle.cpp",
+          "url": "checks/sound-bank-fluidsynth.ts"
+        }
+      },
+      "check": "sound-bank-fluidsynth",
+      "expect": {
+        "unit": "note",
+        "total": 331,
+        "passing": 331
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "midi_board",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), the sound bank module (with its board and its bench) runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that it uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs it).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "sound-bank-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
