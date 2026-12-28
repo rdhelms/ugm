@@ -1,0 +1,14 @@
+name: probe
+on:
+  push:
+    branches: [claude/project-thread-033j00]
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node probe/probe.ts
