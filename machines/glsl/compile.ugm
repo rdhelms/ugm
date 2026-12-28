@@ -1,0 +1,1805 @@
+// The tokens become steps for run.ugm. Every value is held in registers of 32 bits, one for each of its parts. A function has no code of its own: where it is called,
+// its body is read again and its steps are put there, which GLSL allows because no function calls itself.
+
+extend glsl {
+  // ----- types: 0 void, 1 to 16 numbers and vectors of 1 to 4 parts (float, int, uint, bool), 17 to 25 matrices, 26 to 33 samplers, from 40 on structures and arrays
+
+  const FLOAT: u8 = 1; const INT: u8 = 5; const UINT: u8 = 9; const BOOL: u8 = 13; const MATRIX: u8 = 17; const SAMPLER: u8 = 26; const MORE: u8 = 40;
+  mem more_size: u16[256];       // how many parts it has
+  mem more_of: u8[256];          // an array: the type of its elements; a structure: 0
+  mem more_n: u16[256];          // how many elements or members
+  mem more_first: u16[256];      // a structure's first member
+  mem more_open: u1[256];        // an array whose number of elements its first value tells
+  reg types: u8;
+  mem member_name: u16[1024];
+  mem member_type: u8[1024];
+  mem member_at: u16[1024];
+  reg members: u16;
+  fn base_of(t: u8) -> u3 { return t >= FLOAT && t < MATRIX ? ((t - 1) >> 2)[2:0] : (t >= MATRIX && t < SAMPLER ? 0 : 4); }     // 0 float, 1 int, 2 uint, 3 bool, 4 none
+  fn is_vector(t: u8) -> u1 { return t >= FLOAT && t < MATRIX; }
+  fn is_matrix(t: u8) -> u1 { return t >= MATRIX && t < SAMPLER; }
+  fn columns(t: u8) -> u16 { return zext((t - MATRIX) / 3 + 2, 16); }
+  fn rows(t: u8) -> u16 { return zext((t - MATRIX) % 3 + 2, 16); }
+  fn matrix_of(wide: u16, high: u16) -> u8 { return MATRIX + (wide[7:0] - 2) * 3 + high[7:0] - 2; }
+  fn vector_of(b: u3, n: u16) -> u8 { return cat(3'd0, b, 2'd0) + n[7:0]; }
+  fn size_of(t: u8) -> u16 {
+    if t >= MORE { return more_size[t]; }
+    if t >= SAMPLER { return 1; }
+    if t >= MATRIX { return columns(t) * rows(t); }
+    return t == 0 ? 0 : zext((t - 1)[1:0], 16) + 1;
+  }
+  fn type_of_word(w: u32) -> u8 { return w >= W_MAT2 && w <= W_MAT4 ? MATRIX + (w - W_MAT2)[7:0] * 4 : (w <= W_SAMPLER1_D ? w[7:0] - 1 : 255); }
+  proc array_of(t: u8, n: u16) {           // its type goes to `got_type`
+    for i: u8 in 0..216 {
+      let k: u8 = MORE + i;
+      if k == types {
+        if types == 255 { fail(TOO_LONG); return; }
+        let whole: u32 = zext(size_of(t), 32) * zext(n, 32);
+        if whole > 8192 { fail(TOO_LONG); return; }
+        more_of[k] = t; more_n[k] = n; more_size[k] = whole[15:0]; more_open[k] = n == 0;
+        types = types + 1;
+        got_type = k;
+        return;
+      }
+      if more_of[k] == t && t != 0 && more_n[k] == n { got_type = k; return; }
+    }
+  }
+  reg got_type: u8;
+
+  // ----- names of variables, functions and structures
+
+  const SYMBOLS: u32 = 4096;
+  const VARIABLE: u8 = 1; const FUNCTION: u8 = 2; const STRUCTURE: u8 = 3;
+  mem symbol_name: u16[SYMBOLS];
+  mem symbol_what: u8[SYMBOLS];
+  mem symbol_type: u8[SYMBOLS];  // of the variable, or of what the function gives
+  mem symbol_at: u16[SYMBOLS];   // a variable's first register; a function's first in `take_type`
+  mem symbol_n: u8[SYMBOLS];     // how many values a function takes
+  mem symbol_body: u32[SYMBOLS]; // the token after the { of a function; 0 it has none yet
+  mem symbol_way: u8[SYMBOLS];   // CONSTANT to OUTPUT
+  mem symbol_used: u1[SYMBOLS];
+  mem symbol_frame: u16[SYMBOLS];          // the call of a function that it belongs to; 0 it can be seen by all
+  mem symbol_before: u16[SYMBOLS];         // the symbol of the same name that this one hides
+  const CONSTANT: u8 = 1; const UNIFORM: u8 = 2; const INPUT: u8 = 4; const OUTPUT: u8 = 8;
+  mem latest: u16[NAMES];
+  reg symbols: u16;
+  reg frame: u16;
+  reg frames: u16;
+  mem take_type: u8[2048];
+  mem take_name: u16[2048];
+  mem take_way: u2[2048];        // 1 in, 2 out, 3 both
+  reg takes: u16;
+  fn find_symbol(n: u32) -> u16 {
+    var s: u16 = latest[n];
+    for i: u32 in 0..256 {
+      if s == 0 || symbol_frame[s] == 0 || symbol_frame[s] == frame { return s; }
+      s = symbol_before[s];
+    }
+    return 0;
+  }
+  proc new_symbol(what: u8, n: u32, t: u8, at: u16, way: u8) {
+    if zext(symbols, 32) == SYMBOLS { fail(TOO_LONG); return; }
+    let s: u16 = symbols;
+    symbol_what[s] = what; symbol_name[s] = n[15:0]; symbol_type[s] = t; symbol_at[s] = at; symbol_way[s] = way; symbol_used[s] = 0; symbol_n[s] = 0; symbol_body[s] = 0;
+    symbol_frame[s] = frame;
+    symbol_before[s] = latest[n];
+    latest[n] = s;
+    symbols = s + 1;
+  }
+  proc forget_symbols(from: u16) {
+    for i: u16 in 0..4095 {
+      if symbols <= from { return; }
+      symbols = symbols - 1;
+      latest[symbol_name[symbols]] = symbol_before[symbols];
+    }
+  }
+
+  // ----- registers: below FIXED those that are the same for every dot, constants and uniforms; the others change
+
+  reg fixed_n: u16;
+  mem fixed_known: u1[FIXED];    // it is a constant
+  reg next: u16;                 // the next free register
+  reg most: u16;                 // more than any that is used
+  reg got: u16;
+  proc take(n: u16) {            // n registers one after the other, from `got` on
+    got = next;
+    if zext(next, 32) + zext(n, 32) > REGISTERS - 8 { fail(TOO_LONG); return; }
+    next = next + n;
+    if next > most { most = next; }
+  }
+  proc take_fixed(n: u16, is_constant: u1) {
+    got = fixed_n;
+    if zext(fixed_n, 32) + zext(n, 32) > FIXED { fail(TOO_LONG); return; }
+    for i: u16 in 0..1024 { if i < n { fixed_known[fixed_n + i] = is_constant; fixed[fixed_at + zext(fixed_n + i, 32)] = 0; } }
+    fixed_n = fixed_n + n;
+  }
+  proc number(v: u32) {          // the register of a constant
+    for i: u16 in 0..1024 {
+      if i == fixed_n { take_fixed(1, 1); fixed[fixed_at + zext(i, 32)] = v; got = i; return; }
+      if fixed_known[i] == 1 && fixed[fixed_at + zext(i, 32)] == v { got = i; return; }
+    }
+    fail(TOO_LONG);
+  }
+  fn is_known(a: u16) -> u1 { return zext(a, 32) < FIXED && fixed_known[a]; }
+  fn is_one(a: u16) -> u1 { return is_known(a) == 1 && known(a)[30:0] == 0x3F800000; }           // 1 or -1
+  fn known(a: u16) -> u32 { return fixed[fixed_at + zext(a, 32)]; }
+
+  // ----- steps
+
+  reg codes: u32;                // how many this program has
+  proc put(o: u8, d: u16, a: u16, b: u16, c: u16) {
+    if code_at + codes >= CODE { fail(TOO_LONG); return; }
+    code[code_at + codes] = cat(o, d[13:0], a[13:0], b[13:0], c[13:0]);
+    codes = codes + 1;
+  }
+  // A result in a new register, `got`; of constants, a constant.
+  proc calculate(o: u8, a: u16, b: u16, c: u16) {
+    if is_known(a) == 1 && is_known(b) == 1 && is_known(c) == 1 && o != O_DFDX && o != O_DFDY && o != O_FWIDTH {
+      let s: u32 = REGISTERS - 8;
+      r[(s + 1) * LANES] = known(a); r[(s + 2) * LANES] = known(b); r[(s + 3) * LANES] = known(c);
+      let before: u32 = lanes;
+      lanes = 1;
+      each(o, s, s + 1, s + 2, s + 3);
+      lanes = before;
+      number(r[s * LANES]);
+      return;
+    }
+    take(1);
+    put(o, got, a, b, c);
+  }
+  // Into a variable: only for the dots that are under way, unless all are.
+  reg straight: u1;
+  proc set(d: u16, a: u16) { put(straight == 1 ? O_MOVE : O_KEEP, d, a, 0, 0); }
+  // The registers `goal` are given the parts of value y. Steps that were just made for these parts alone put their results there themselves.
+  mem goal: u16[16];
+  proc settle(y: u9, n: u16) {
+    var own: u1 = straight == 1 && codes >= label + zext(n, 32);
+    if own == 1 {
+      for i: u16 in 0..16 {
+        if i < n {
+          let c: u64 = code[code_at + codes - zext(n, 32) + zext(i, 32)];
+          if of(y, i) < kept_below || cat(2'd0, c[55:42]) != of(y, i) || c[63:56] < O_ADD { own = 0; }
+          for j: u16 in 0..16 { if j < i && (cat(2'd0, c[41:28]) == goal[j] || cat(2'd0, c[27:14]) == goal[j] || cat(2'd0, c[13:0]) == goal[j]) { own = 0; } }
+        }
+      }
+    }
+    for i: u16 in 0..16 {
+      if i < n {
+        if own == 1 {
+          let at: u32 = code_at + codes - zext(n, 32) + zext(i, 32);
+          code[at] = cat(code[at][63:56], goal[i][13:0], code[at][41:0]);
+        } else if goal[i] != of(y, i) { set(goal[i], of(y, i)); }
+      }
+    }
+  }
+  reg label: u32;                // no step before this one may be changed
+  reg kept_below: u16;           // registers from here on are used only once: those of the statement under way
+
+  // ----- values on their way through an expression
+
+  mem value_type: u8[512];
+  mem value_at: u16[512];        // its first in `part`
+  mem value_moves: u16[512];     // the register that says how many registers further its parts are; 0 none
+  mem value_left: u1[512];       // it is a variable, or a part of one
+  mem value_target: u1[512];     // it is about to be given a value
+  reg values: u9;
+  mem part: u16[16384];          // the register of each part
+  reg parts: u16;
+  mem new_part: u16[64];
+  fn of(v: u9, i: u16) -> u16 { return part[value_at[v] + i]; }
+  proc push(t: u8) {             // its parts are to follow, or are there from `parts` on
+    if values == 511 || parts > 8000 { fail(TOO_LONG); return; }
+    value_type[values] = t; value_at[values] = parts; value_moves[values] = 0; value_left[values] = 0; value_target[values] = 0;
+    values = values + 1;
+    parts = parts + size_of(t);
+  }
+  proc push_run(t: u8, from: u16) {        // registers one after the other
+    for i: u16 in 0..8192 { if i < size_of(t) { part[parts + i] = from + i; } else { push(t); return; } }
+  }
+  proc push_new(t: u8) {         // `new_part`
+    for i: u16 in 0..64 { if i < size_of(t) { part[parts + i] = new_part[i]; } }
+    push(t);
+  }
+  proc drop(n: u9) {
+    values = values - n;
+    parts = value_at[values];
+  }
+  fn bottom() -> u9 { return values - 1; }
+  // Its parts are numbers that can be used at once.
+  proc load(v: u9) {
+    if value_moves[v] != 0 {
+      let m: u16 = value_moves[v];
+      for i: u16 in 0..8192 {
+        if i >= size_of(value_type[v]) { value_moves[v] = 0; value_left[v] = 0; return; }
+        take(1);
+        put(O_LOAD, got, of(v, i), m, 0);
+        part[value_at[v] + i] = got;
+      }
+    }
+  }
+  proc convert(a: u16, from: u3, to: u3) {
+    got = a;
+    if from == to || from == 4 || to == 4 { return; }
+    number(0);
+    let zero: u16 = got;
+    if to == 0 { calculate(from == 2 ? O_FROM_UINT : O_FROM_INT, a, zero, zero); }
+    else if to == 3 { calculate(from == 0 ? O_NE : O_INE, a, zero, zero); }
+    else if from == 0 { calculate(to == 2 ? O_TO_UINT : O_TO_INT, a, zero, zero); }
+    else { got = a; }
+  }
+  proc convert_all(v: u9, to: u3) {
+    load(v);
+    let t: u8 = value_type[v];
+    let from: u3 = base_of(t);
+    if from == to || from == 4 || is_matrix(t) == 1 { return; }
+    for i: u16 in 0..4 { if i < size_of(t) { convert(of(v, i), from, to); part[value_at[v] + i] = got; } }
+    value_type[v] = vector_of(to, size_of(t));
+    value_left[v] = 0;
+  }
+  proc single(o: u8, a: u16, b: u16) { number(0); let zero: u16 = got; calculate(o, a, b, zero); }
+
+  // ----- a op b
+
+  fn step_of_sign(s: u32, b: u3) -> u8 {
+    match s {
+      43 => { return b == 0 ? O_ADD : O_IADD; }
+      45 => { return b == 0 ? O_SUB : O_ISUB; }
+      42 => { return b == 0 ? O_MUL : O_IMUL; }
+      47 => { return b == 0 ? O_DIV : (b == 1 ? O_IDIV : O_UDIV); }
+      37 => { return b == 1 ? O_IMOD : O_UMOD; }
+      316 => { return O_SHL; }
+      318 => { return b == 1 ? O_SAR : O_SHR; }
+      38 => { return O_AND; }
+      94 | 350 => { return O_XOR; }
+      124 => { return O_OR; }
+      60 | 62 => { return b == 0 ? O_LT : (b == 1 ? O_ILT : O_ULT); }
+      188 | 190 => { return b == 0 ? O_LE : (b == 1 ? O_ILE : O_ULE); }
+      189 => { return b == 0 ? O_EQ : O_IEQ; }
+      161 => { return b == 0 ? O_NE : O_INE; }
+      _ => { return 0; }
+    }
+    return 0;
+  }
+  proc sum_of_products(x: u9, x0: u16, x_step: u16, y: u9, y0: u16, y_step: u16, n: u16, last_first: u1) {
+    var sum: u16 = 0;
+    for i: u16 in 0..4 {
+      if i < n {
+        let k: u16 = last_first == 1 ? n - 1 - i : i;
+        single(O_MUL, of(x, x0 + k * x_step), of(y, y0 + k * y_step));
+        if i != 0 { single(O_ADD, sum, got); }
+        sum = got;
+      }
+    }
+  }
+  proc binary(s: u32) {          // the two values on top become one
+    if values < 2 { fail(UNFINISHED); return; }
+    let x: u9 = values - 2;
+    let y: u9 = values - 1;
+    load(x);
+    load(y);
+    if s == 189 || s == 161 { same_or_other(x, y, s == 161); return; }
+    if s != 316 && s != 318 {
+      if base_of(value_type[x]) == 0 || base_of(value_type[y]) == 0 { convert_all(x, 0); convert_all(y, 0); }
+      else if base_of(value_type[x]) == 2 || base_of(value_type[y]) == 2 { convert_all(x, 2); convert_all(y, 2); }
+    }
+    let tx: u8 = value_type[x];
+    let ty: u8 = value_type[y];
+    let b: u3 = base_of(tx);
+    if b == 4 || base_of(ty) == 4 { fail(OTHER_TYPE); return; }
+    if s == 42 && (is_matrix(tx) == 1 || is_matrix(ty) == 1) && size_of(tx) != 1 && size_of(ty) != 1 {
+      var t: u8 = 0;
+      if is_matrix(tx) == 1 && is_matrix(ty) == 1 {
+        if columns(tx) != rows(ty) { fail(OTHER_TYPE); return; }
+        t = matrix_of(columns(ty), rows(tx));
+        for c: u16 in 0..4 { for w: u16 in 0..4 {
+          if c < columns(ty) && w < rows(tx) { sum_of_products(x, w, rows(tx), y, c * rows(ty), 1, columns(tx), 0); new_part[c * rows(tx) + w] = got; }
+        } }
+      } else if is_matrix(tx) == 1 {
+        if columns(tx) != size_of(ty) { fail(OTHER_TYPE); return; }
+        t = vector_of(0, rows(tx));
+        for w: u16 in 0..4 { if w < rows(tx) { sum_of_products(x, w, rows(tx), y, 0, 1, columns(tx), 0); new_part[w] = got; } }
+      } else {
+        if rows(ty) != size_of(tx) { fail(OTHER_TYPE); return; }
+        t = vector_of(0, columns(ty));
+        for c: u16 in 0..4 { if c < columns(ty) { sum_of_products(x, 0, 1, y, c * rows(ty), 1, rows(ty), 1); new_part[c] = got; } }
+      }
+      drop(2);
+      push_new(t);
+      return;
+    }
+    let nx: u16 = size_of(tx);
+    let ny: u16 = size_of(ty);
+    if nx != ny && nx != 1 && ny != 1 { fail(OTHER_TYPE); return; }
+    let n: u16 = nx > ny ? nx : ny;
+    let o: u8 = step_of_sign(s, b);
+    let turned: u1 = s == 62 || s == 190;  // a > b is b < a
+    for i: u16 in 0..16 {
+      if i < n {
+        let p: u16 = of(x, nx == 1 ? 0 : i);
+        let q: u16 = of(y, ny == 1 ? 0 : i);
+        single(o, turned == 1 ? q : p, turned == 1 ? p : q);
+        new_part[i] = got;
+      }
+    }
+    drop(2);
+    push_new(s == 60 || s == 62 || s == 188 || s == 190 ? BOOL : (nx >= ny ? tx : ty));
+  }
+  proc same_or_other(x: u9, y: u9, other: u1) {
+    if base_of(value_type[x]) != base_of(value_type[y]) { convert_all(x, 0); convert_all(y, 0); }
+    let t: u8 = value_type[x];
+    if size_of(t) != size_of(value_type[y]) || size_of(t) == 0 { fail(OTHER_TYPE); return; }
+    let floats: u1 = base_of(t) == 0 || (t >= MORE && (more_of[t] == 0 || base_of(more_of[t]) == 0));
+    single(floats == 1 ? O_EQ : O_IEQ, of(x, 0), of(y, 0));
+    var all: u16 = got;
+    for i: u16 in 1..256 {
+      if i < size_of(t) { single(floats == 1 ? O_EQ : O_IEQ, of(x, i), of(y, i)); single(O_AND, all, got); all = got; }
+    }
+    if other == 1 { number(1); single(O_XOR, all, got); all = got; }
+    drop(2);
+    push_run(BOOL, all);
+  }
+
+  // ----- giving a value to a variable
+
+  // The value on top goes to the one below it, which stays, as a value.
+  proc assign() {
+    let x: u9 = values - 2;
+    let y: u9 = values - 1;
+    load(y);
+    if value_left[x] == 0 { fail(NOT_A_VARIABLE); return; }
+    let t: u8 = value_type[x];
+    if base_of(t) != base_of(value_type[y]) && is_vector(t) == 1 { convert_all(y, base_of(t)); }
+    if value_type[y] != t && !(t >= MORE && size_of(t) == size_of(value_type[y])) { fail(OTHER_TYPE); return; }
+    move_value(x, y);
+    value_target[x] = 0;
+    value_left[x] = 0;
+    drop(1);
+  }
+  proc move_value(x: u9, y: u9) {
+    let n: u16 = size_of(value_type[x]);
+    let m: u16 = value_moves[x];
+    if m != 0 {
+      for i: u16 in 0..8192 { if i >= n { return; } put(O_STORE, of(x, i), of(y, i), m, 0); }
+      return;
+    }
+    // What is given may be made of the variable itself, as in a = a.yx, and so may other values that are waiting.
+    var crossed: u1 = 0;
+    for i: u16 in 0..16 { for j: u16 in 0..16 { if i < j && j < n && n <= 16 && of(x, i) == of(y, j) { crossed = 1; } } }
+    if crossed == 1 { for i: u16 in 0..16 { if i < n { take(1); put(O_MOVE, got, of(y, i), 0, 0); part[value_at[y] + i] = got; label = codes; } } }
+    save_waiting(x);
+    if n <= 16 { for i: u16 in 0..16 { if i < n { goal[i] = of(x, i); } } settle(y, n); return; }
+    for i: u16 in 0..8192 { if i >= n { return; } if of(x, i) != of(y, i) { set(of(x, i), of(y, i)); } }
+  }
+  proc save_waiting(x: u9) {
+    if waiting_from == x { return; }
+    let from: u16 = of(x, 0);
+    let n: u16 = size_of(value_type[x]);
+    for v: u9 in 0..511 {
+      if v >= waiting_from && v < x && value_target[v] == 0 && value_moves[v] == 0 && value_type[v] < SAMPLER {
+        for i: u16 in 0..16 {
+          if i < size_of(value_type[v]) && of(v, i) >= from && of(v, i) < from + n && of(v, i) >= FIXED[15:0] {
+            take(1);
+            put(O_MOVE, got, of(v, i), 0, 0);
+            label = codes;
+            part[value_at[v] + i] = got;
+          }
+        }
+      }
+    }
+  }
+  reg waiting_from: u9;          // the values of the statement under way
+
+  // ----- parts of a value
+
+  proc member() {                // after a dot
+    token_at = token_at + 1;
+    if token_kind(0) != NAME { fail(UNFINISHED); return; }
+    let n: u32 = token_value(0);
+    token_at = token_at + 1;
+    let v: u9 = bottom();
+    let t: u8 = value_type[v];
+    if t >= MORE {
+      if more_of[t] != 0 {
+        if n != W_LENGTH { fail(UNKNOWN_NAME); return; }
+        token_at = token_at + 2;
+        drop(1);
+        number(zext(more_n[t], 32));
+        push_run(INT, got);
+        return;
+      }
+      for i: u16 in 0..256 {
+        if i < more_n[t] {
+          let f: u16 = more_first[t] + i;
+          if zext(member_name[f], 32) == n {
+            shift_parts(v, member_at[f], size_of(member_type[f]));
+            value_type[v] = member_type[f];
+            return;
+          }
+        }
+      }
+      fail(UNKNOWN_NAME);
+      return;
+    }
+    if is_vector(t) == 0 || name_n[n] > 4 { fail(UNKNOWN_NAME); return; }
+    var twice: u1 = 0;
+    var seen: u4 = 0;
+    for i: u16 in 0..4 {
+      if i < zext(name_n[n], 16) {
+        let c: u8 = letter(name_at[n] + zext(i, 32));
+        let k: u16 = c == 120 || c == 114 || c == 115 ? 0 : (c == 121 || c == 103 || c == 116 ? 1 : (c == 122 || c == 98 || c == 112 ? 2 : (c == 119 || c == 97 || c == 113 ? 3 : 9)));
+        if k >= size_of(t) { fail(UNKNOWN_NAME); return; }
+        new_part[i] = of(v, k);
+        if (seen >> k[1:0])[0] == 1 { twice = 1; }
+        seen = seen | (4'd1 << k[1:0]);
+      }
+    }
+    for i: u16 in 0..4 { if i < zext(name_n[n], 16) { part[value_at[v] + i] = new_part[i]; } }
+    value_type[v] = vector_of(base_of(t), zext(name_n[n], 16));
+    if twice == 1 { value_left[v] = 0; }
+    parts = value_at[v] + zext(name_n[n], 16);
+  }
+  fn in_a_row(v: u9) -> u1 {
+    for j: u16 in 1..8192 { if j >= size_of(value_type[v]) { return 1; } if of(v, j) != of(v, 0) + j { return 0; } }
+    return 1;
+  }
+  proc shift_parts(v: u9, from: u16, n: u16) {
+    for i: u16 in 0..8192 { if i >= n { parts = value_at[v] + n; return; } part[value_at[v] + i] = of(v, from + i); }
+  }
+  proc index() {                 // a value and a number on top
+    let v: u9 = values - 2;
+    let k: u9 = values - 1;
+    let t: u8 = value_type[v];
+    if size_of(value_type[k]) != 1 { fail(OTHER_TYPE); return; }
+    convert_all(k, 1);
+    var u: u8 = 0;
+    var n: u16 = 0;
+    if t >= MORE && more_of[t] != 0 { u = more_of[t]; n = more_n[t]; }
+    else if is_matrix(t) == 1 { u = vector_of(0, rows(t)); n = columns(t); }
+    else if is_vector(t) == 1 && size_of(t) > 1 { u = vector_of(base_of(t), 1); n = size_of(t); }
+    else { fail(OTHER_TYPE); return; }
+    let each_n: u16 = size_of(u);
+    if is_known(of(k, 0)) == 1 {
+      let i: u32 = known(of(k, 0));
+      if i >= zext(n, 32) { fail(OUTSIDE); return; }
+      drop(1);
+      shift_parts(v, i[15:0] * each_n, each_n);
+      value_type[v] = u;
+      return;
+    }
+    // Which one is known only when the program runs: a number beyond the last one stands for that, and one below 0 for the first.
+    number(zext(n - 1, 32));
+    let last: u16 = got;
+    number(0);
+    let zero: u16 = got;
+    calculate(O_IMAX, of(k, 0), zero, zero);
+    calculate(O_IMIN, got, last, zero);
+    let i: u16 = got;
+    number(zext(each_n, 32));
+    if each_n != 1 { calculate(O_IMUL, i, got, zero); } else { got = i; }
+    if value_moves[v] != 0 { calculate(O_IADD, got, value_moves[v], zero); }
+    let m: u16 = got;
+    drop(1);
+    if in_a_row(v) == 0 {
+      if value_moves[v] != 0 { fail(OTHER_TYPE); return; }
+      take(size_of(t));
+      let to: u16 = got;
+      for j: u16 in 0..8192 { if j < size_of(t) { put(O_MOVE, to + j, of(v, j), 0, 0); part[value_at[v] + j] = to + j; } }
+      value_left[v] = 0;
+    }
+    value_moves[v] = m;
+    value_type[v] = u;
+    parts = value_at[v] + each_n;
+  }
+
+  // ----- T(...): a value of a type made of others
+
+  proc construct(t: u8, from: u9) {
+    let n: u16 = size_of(t);
+    let given: u9 = values - from;
+    if given == 0 { fail(OTHER_NUMBER); return; }
+    for i: u9 in 0..511 { if i < given { load(from + i); } }
+    if t >= MORE {
+      // An array or a structure: each value becomes an element or a member.
+      if more_of[t] != 0 && more_open[t] == 1 { array_of(more_of[t], zext(given, 16)); construct_more(got_type, from); return; }
+      construct_more(t, from);
+      return;
+    }
+    let b: u3 = base_of(t);
+    let one: u8 = value_type[from];
+    if given == 1 && size_of(one) == 1 && n > 1 {
+      convert_all(from, b);
+      let a: u16 = of(from, 0);
+      number(0);
+      let zero: u16 = got;
+      for i: u16 in 0..16 { if i < n { new_part[i] = is_matrix(t) == 0 || i % (rows(t) + 1) == 0 ? a : zero; } }
+      drop(1);
+      push_new(t);
+      return;
+    }
+    if given == 1 && is_matrix(one) == 1 && is_matrix(t) == 1 {
+      for c: u16 in 0..4 { for w: u16 in 0..4 {
+        if c < columns(t) && w < rows(t) {
+          if c < columns(one) && w < rows(one) { got = of(from, c * rows(one) + w); } else { number(c == w ? 0x3F800000 : 0); }
+          new_part[c * rows(t) + w] = got;
+        }
+      } }
+      drop(1);
+      push_new(t);
+      return;
+    }
+    var at: u16 = 0;
+    for i: u9 in 0..16 { for j: u16 in 0..16 {
+      if from + i < values && j < size_of(value_type[from + i]) && at < n {
+        convert(of(from + i, j), base_of(value_type[from + i]), b);
+        new_part[at] = got;
+        at = at + 1;
+      }
+    } }
+    if at < n { fail(OTHER_NUMBER); return; }
+    drop(given);
+    push_new(t);
+  }
+  proc construct_more(t: u8, from: u9) {
+    let given: u9 = values - from;
+    if zext(given, 16) != more_n[t] { fail(OTHER_NUMBER); return; }
+    for i: u9 in 0..511 {
+      if i < given {
+        let want: u8 = more_of[t] != 0 ? more_of[t] : member_type[more_first[t] + zext(i, 16)];
+        if value_type[from + i] != want {
+          if is_vector(want) == 0 || is_vector(value_type[from + i]) == 0 || size_of(want) != size_of(value_type[from + i]) { fail(OTHER_TYPE); return; }
+          convert_all(from + i, base_of(want));
+        }
+      }
+    }
+    // Their parts are one after the other already.
+    let at: u16 = value_at[from];
+    values = from;
+    parts = at;
+    push(t);
+  }
+
+  // ----- functions of GLSL's own
+
+  proc native(w: u32, from: u9) {
+    let given: u9 = values - from;
+    if given == 0 { fail(OTHER_NUMBER); return; }
+    if w >= W_TEXTURE2_D && w <= W_TEXTURE_OFFSET { texture(w, from); return; }
+    for i: u9 in 0..4 { if i < given { load(from + i); } }
+    let x: u9 = from;
+    let y: u9 = from + 1;
+    let z: u9 = from + 2;
+    let t: u8 = value_type[x];
+    let n: u16 = size_of(t);
+    if w == W_ABS || w == W_SIGN || w == W_MIN || w == W_MAX || w == W_CLAMP {
+      // For whole numbers too.
+      var whole: u1 = base_of(t) != 0;
+      if given >= 2 { if base_of(value_type[y]) == 0 { whole = 0; } }
+      if given >= 3 { if base_of(value_type[z]) == 0 { whole = 0; } }
+      let b: u3 = base_of(t);
+      if whole == 0 { for i: u9 in 0..3 { if i < given { convert_all(from + i, 0); } } }
+      let least: u8 = whole == 0 ? O_MIN : (b == 2 ? O_UMIN : O_IMIN);
+      let greatest: u8 = whole == 0 ? O_MAX : (b == 2 ? O_UMAX : O_IMAX);
+      if given != (w == W_CLAMP ? 3 : (w == W_MIN || w == W_MAX ? 2 : 1)) { fail(OTHER_NUMBER); return; }
+      for i: u16 in 0..4 {
+        if i < n {
+          number(0);
+          if w == W_ABS || w == W_SIGN { calculate(w == W_ABS ? (whole == 1 ? O_IABS : O_ABS) : (whole == 1 ? O_ISIGN : O_SIGN), of(x, i), got, got); }
+          else if w == W_CLAMP { single(greatest, of(x, i), broad(y, i)); single(least, got, broad(z, i)); }
+          else { single(w == W_MIN ? least : greatest, broad(x, i), broad(y, i)); }
+          new_part[i] = got;
+        }
+      }
+      let u: u8 = value_type[x];
+      drop(given);
+      push_new(u);
+      return;
+    }
+    if w >= W_LESS_THAN && w <= W_NOT_EQUAL {
+      if given != 2 { fail(OTHER_NUMBER); return; }
+      if base_of(t) != base_of(value_type[y]) { convert_all(x, 0); convert_all(y, 0); }
+      let b: u3 = base_of(value_type[x]);
+      let s: u32 = w == W_LESS_THAN ? 60 : (w == W_LESS_THAN_EQUAL ? 188 : (w == W_GREATER_THAN ? 62 : (w == W_GREATER_THAN_EQUAL ? 190 : (w == W_EQUAL ? 189 : 161))));
+      for i: u16 in 0..4 {
+        if i < n { if s == 62 || s == 190 { single(step_of_sign(s, b), of(y, i), of(x, i)); } else { single(step_of_sign(s, b), of(x, i), of(y, i)); } new_part[i] = got; }
+      }
+      drop(2);
+      push_new(vector_of(3, n));
+      return;
+    }
+    if w == W_ANY || w == W_ALL {
+      var all: u16 = of(x, 0);
+      for i: u16 in 1..4 { if i < n { single(w == W_ANY ? O_OR : O_AND, all, of(x, i)); all = got; } }
+      drop(1);
+      push_run(BOOL, all);
+      return;
+    }
+    if w == W_NOT || (w >= W_FLOAT_BITS_TO_INT && w <= W_UINT_BITS_TO_FLOAT) {
+      for i: u16 in 0..4 { if i < n { new_part[i] = of(x, i); if w == W_NOT { number(1); single(O_XOR, of(x, i), got); new_part[i] = got; } } }
+      drop(1);
+      push_new(vector_of(w == W_NOT ? 3 : (w == W_FLOAT_BITS_TO_INT ? 1 : (w == W_FLOAT_BITS_TO_UINT ? 2 : 0)), n));
+      return;
+    }
+    if w == W_TRANSPOSE {
+      if is_matrix(t) == 0 { fail(OTHER_TYPE); return; }
+      for c: u16 in 0..4 { for v: u16 in 0..4 { if c < columns(t) && v < rows(t) { new_part[v * columns(t) + c] = of(x, c * rows(t) + v); } } }
+      drop(1);
+      push_new(matrix_of(rows(t), columns(t)));
+      return;
+    }
+    if w == W_MATRIX_COMP_MULT {
+      for i: u16 in 0..16 { if i < n { single(O_MUL, of(x, i), of(y, i)); new_part[i] = got; } }
+      drop(2);
+      push_new(t);
+      return;
+    }
+    if w == W_MIX && given == 3 && base_of(value_type[z]) == 3 {
+      for i: u16 in 0..4 { if i < n { calculate(O_CHOOSE, broad(z, i), of(y, i), of(x, i)); new_part[i] = got; } }
+      drop(3);
+      push_new(t);
+      return;
+    }
+    for i: u9 in 0..3 { if i < given { convert_all(from + i, 0); } }
+    let u: u8 = value_type[x];
+    if w == W_DOT || w == W_LENGTH || w == W_DISTANCE || w == W_NORMALIZE {
+      if w == W_DISTANCE { for i: u16 in 0..4 { if i < n { single(O_SUB, of(x, i), of(y, i)); part[value_at[x] + i] = got; } } }
+      sum_of_products(x, 0, 1, w == W_DOT ? y : x, 0, 1, n, 1);
+      if w == W_NORMALIZE {
+        single(O_INVERSESQRT, got, got);
+        let by: u16 = got;
+        for i: u16 in 0..4 { if i < n { single(O_MUL, of(x, i), by); new_part[i] = got; } }
+        drop(1);
+        push_new(u);
+        return;
+      }
+      if w != W_DOT { single(O_SQRT, got, got); }
+      let s: u16 = got;
+      drop(given);
+      push_run(FLOAT, s);
+      return;
+    }
+    if w == W_MIX || w == W_SMOOTHSTEP {
+      if given != 3 { fail(OTHER_NUMBER); return; }
+      let m: u16 = w == W_MIX ? n : size_of(value_type[z]);
+      number(0x3F800000);
+      let whole: u16 = got;
+      number(0);
+      let zero: u16 = got;
+      for i: u16 in 0..4 {
+        if i < m {
+          if w == W_MIX {
+            if is_known(broad(z, i)) == 1 || (is_known(of(x, i)) == 0 || is_known(of(y, i)) == 0) && (is_one(of(x, i)) == 1 || is_one(of(y, i)) == 1) {
+              single(O_SUB, whole, broad(z, i));
+              single(O_MUL, of(x, i), got);
+              let p: u16 = got;
+              single(O_MUL, of(y, i), broad(z, i));
+              single(O_ADD, p, got);
+            } else {
+              single(O_SUB, of(y, i), of(x, i));
+              single(O_MUL, broad(z, i), got);
+              single(O_ADD, of(x, i), got);
+            }
+          } else {
+            single(O_SUB, of(z, i), broad(x, i));
+            let p: u16 = got;
+            single(O_SUB, broad(y, i), broad(x, i));
+            single(O_DIV, p, got);
+            single(O_MAX, got, zero);
+            single(O_MIN, got, whole);
+            let k: u16 = got;
+            number(0x40000000);
+            single(O_MUL, k, got);
+            let twice: u16 = got;
+            number(0x40400000);
+            single(O_SUB, got, twice);
+            let q: u16 = got;
+            single(O_MUL, k, q);
+            single(O_MUL, k, got);
+          }
+          new_part[i] = got;
+        }
+      }
+      let v: u8 = w == W_MIX ? u : value_type[z];
+      drop(3);
+      push_new(v);
+      return;
+    }
+    if (w >= W_POW && w <= W_STEP) || (w == W_ATAN && given == 2) {
+      if given != 2 { fail(OTHER_NUMBER); return; }
+      let v: u8 = w == W_STEP ? value_type[y] : u;
+      for i: u16 in 0..4 {
+        if i < size_of(v) { single(w == W_ATAN ? O_ATAN2 : (w == W_POW ? O_POW : (w == W_MOD ? O_MOD : O_STEP)), broad(x, i), broad(y, i)); new_part[i] = got; }
+      }
+      drop(2);
+      push_new(v);
+      return;
+    }
+    if w >= W_SIN && w <= W_ISINF {
+      if given != 1 { fail(OTHER_NUMBER); return; }
+      for i: u16 in 0..4 { if i < n { single(O_SIN + (w - W_SIN)[7:0], of(x, i), 0); new_part[i] = got; } }
+      drop(1);
+      push_new(w >= W_ISNAN ? vector_of(3, n) : u);
+      return;
+    }
+    fail(NO_FUNCTION);
+  }
+  fn broad(v: u9, i: u16) -> u16 { return of(v, size_of(value_type[v]) == 1 ? 0 : i); }
+
+  // Looking into a texture: six registers for what is asked (which sampler, three numbers of the place, the level or what is added to it, how) and four for the colour.
+  const LEVEL_FOUND: u32 = 0; const LEVEL_MORE: u32 = 1; const LEVEL_GIVEN: u32 = 2; const ONE_DOT: u32 = 3; const ITS_SIZE: u32 = 4;
+  proc texture(w: u32, from: u9) {
+    let given: u9 = values - from;
+    let t: u8 = value_type[from];
+    if t < SAMPLER || t >= MORE || given < (w == W_TEXTURE_SIZE ? 1 : 2) { fail(OTHER_TYPE); return; }
+    for i: u9 in 0..5 { if i < given { load(from + i); } }
+    var how: u32 = LEVEL_FOUND;
+    let projects: u1 = w == W_TEXTURE2_DPROJ || w == W_TEXTURE_PROJ || w == W_TEXTURE2_DPROJ_LOD || w == W_TEXTURE_PROJ_LOD;
+    if w == W_TEXTURE2_DLOD || w == W_TEXTURE_LOD || w == W_TEXTURE2_DPROJ_LOD || w == W_TEXTURE_PROJ_LOD || w == W_TEXTURE3_DLOD || w == W_TEXTURE_CUBE_LOD || w == W_TEXTURE2_DARRAY_LOD { how = LEVEL_GIVEN; }
+    else if w == W_TEXEL_FETCH { how = ONE_DOT; }
+    else if w == W_TEXTURE_SIZE { how = ITS_SIZE; }
+    else if given >= 3 && w != W_TEXTURE_GRAD && w != W_TEXTURE_OFFSET { how = LEVEL_MORE; }
+    if w == W_TEXTURE_GRAD || w == W_TEXTURE_OFFSET { fail(UNKNOWN_NAME); return; }
+    take(10);
+    let to: u16 = got;
+    put(O_MOVE, to, of(from, 0), 0, 0);
+    number(0);
+    let zero: u16 = got;
+    if how != ITS_SIZE {
+      let place_v: u9 = from + 1;
+      convert_all(place_v, how == ONE_DOT ? 1 : 0);
+      let n: u16 = size_of(value_type[place_v]);
+      for i: u16 in 0..3 {
+        got = i < n && !(projects == 1 && i == n - 1) ? of(place_v, i) : zero;
+        if projects == 1 && i < n - 1 { single(O_DIV, of(place_v, i), of(place_v, n - 1)); }
+        put(O_MOVE, to + 1 + i, got, 0, 0);
+      }
+      if given >= 3 { convert_all(from + 2, how == ONE_DOT ? 1 : 0); put(O_MOVE, to + 4, of(from + 2, 0), 0, 0); } else { put(O_MOVE, to + 4, zero, 0, 0); }
+    }
+    number(how);
+    put(O_MOVE, to + 5, got, 0, 0);
+    put(O_TEXTURE, to + 6, to, 0, 0);
+    label = codes;
+    drop(given);
+    push_run(how == ITS_SIZE ? (t == SAMPLER + 1 || t == SAMPLER + 3 || t == SAMPLER + 5 ? INT + 2 : INT + 1) : (t >= SAMPLER + 4 && t < SAMPLER + 7 ? FLOAT : FLOAT + 3), to + 6);
+  }
+
+  // ----- an expression: values and signs wait until what follows them is known
+
+  mem sign: u32[512];
+  mem sign_x: u32[512];
+  mem sign_y: u32[512];
+  mem sign_z: u16[512];
+  reg signs: u9;
+  const UP: u32 = 1027; const DOWN: u32 = 1028;
+  const WHOLE: u32 = 2000; const ROUND: u32 = 2001; const CALL: u32 = 2002; const INDEX: u32 = 2003; const EITHER: u32 = 2004; const OR_ELSE: u32 = 2005;
+  proc wait(s: u32, x: u32, y: u32, z: u16) {
+    if signs == 511 { fail(TOO_LONG); return; }
+    sign[signs] = s; sign_x[signs] = x; sign_y[signs] = y; sign_z[signs] = z;
+    signs = signs + 1;
+  }
+  fn token_kind(i: u32) -> u8 { return token[token_at + i][39:32]; }
+  fn token_value(i: u32) -> u32 { return token[token_at + i][31:0]; }
+  fn is_sign(i: u32, s: u32) -> u1 { return token_kind(i) == SIGN && token_value(i) == s; }
+  proc begin_expression(then: u32) { wait(WHOLE, then, zext(values, 32), 0); doing = OPERAND; }
+  fn gives(s: u32) -> u1 { return s == 61 || s == 171 || s == 173 || s == 170 || s == 175 || s == 165 || s == 166 || s == 252 || s == 222 || s == 444 || s == 446; }
+  fn rank(s: u32) -> u5 { return gives(s) == 1 || s == OR_ELSE ? 1 : (s == UP || s == DOWN ? 13 : (s >= WHOLE ? 0 : strength(s))); }
+
+  const CALLS_TYPE: u16 = 0; const CALLS_NATIVE: u16 = 1; const CALLS_OWN: u16 = 2;
+  proc operand() {
+    let v: u32 = token_value(0);
+    match token_kind(0) {
+      INTEGER => { number(v); push_run(INT, got); }
+      NATURAL => { number(v); push_run(UINT, got); }
+      FLOATING => { number(v); push_run(FLOAT, got); }
+      NAME => { named(v); return; }
+      SIGN => {
+        token_at = token_at + 1;
+        match v {
+          40 => { wait(ROUND, 0, 0, 0); }
+          45 => { wait(NEGATIVE, 0, 0, 0); }
+          43 => { }
+          33 => { wait(NOT, 0, 0, 0); }
+          126 => { wait(INVERSE, 0, 0, 0); }
+          299 => { wait(UP, 0, 0, 0); }
+          301 => { wait(DOWN, 0, 0, 0); }
+          _ => { token_at = token_at - 1; fail(UNFINISHED); }
+        }
+        return;
+      }
+      _ => { fail(UNFINISHED); return; }
+    }
+    token_at = token_at + 1;
+    doing = OPERATOR;
+  }
+  proc named(w: u32) {
+    if w == W_TRUE || w == W_FALSE { number(w == W_TRUE ? 1 : 0); push_run(BOOL, got); token_at = token_at + 1; doing = OPERATOR; return; }
+    let s: u16 = find_symbol(w);
+    let what: u8 = s == 0 ? 0 : symbol_what[s];
+    if what == VARIABLE {
+      symbol_used[s] = 1;
+      push_run(symbol_type[s], symbol_at[s]);
+      value_left[values - 1] = (symbol_way[s] & (CONSTANT | UNIFORM)) == 0;
+      token_at = token_at + 1;
+      doing = OPERATOR;
+      return;
+    }
+    var t: u8 = what == STRUCTURE ? symbol_type[s] : type_of_word(w);
+    if t != 255 {
+      token_at = token_at + 1;
+      if is_sign(0, 91) == 1 {
+        if is_sign(1, 93) == 1 { array_of(t, 0); token_at = token_at + 2; }
+        else if token_kind(1) == INTEGER && is_sign(2, 93) == 1 { array_of(t, token_value(1)[15:0]); token_at = token_at + 3; }
+        else { fail(UNFINISHED); return; }
+        t = got_type;
+      }
+      wait(CALL, zext(t, 32), zext(values, 32), CALLS_TYPE);
+    } else {
+      token_at = token_at + 1;
+      wait(CALL, w, zext(values, 32), what == FUNCTION ? CALLS_OWN : CALLS_NATIVE);
+      if what != FUNCTION && w != W_LENGTH && (w < W_TEXTURE2_D || w > W_TRANSPOSE) {
+        token_at = token_at - 1;
+        if is_sign(1, 40) == 1 { no_function(w[15:0]); } else { fail(UNKNOWN_NAME); }
+        return;
+      }
+    }
+    if is_sign(0, 40) == 0 { fail(UNFINISHED); return; }
+    token_at = token_at + 1;
+    if is_sign(0, 41) == 1 { doing = OPERATOR; }
+    if token_kind(0) == NAME && token_value(0) == W_VOID { token_at = token_at + 1; doing = OPERATOR; }
+  }
+  proc operator() {
+    let s: u32 = token_kind(0) == SIGN ? token_value(0) : 0;
+    if s == 46 { member(); return; }
+    if s == 91 { wait(INDEX, 0, 0, 0); token_at = token_at + 1; doing = OPERAND; return; }
+    if s == 299 || s == 301 { token_at = token_at + 1; one_more(s == 299, 1); return; }
+    if signs == 0 { fail(UNFINISHED); return; }
+    let top: u32 = sign[signs - 1];
+    let mine: u5 = s == 63 ? 1 : rank(s);
+    if rank(top) != 0 && (rank(top) > mine || (rank(top) == mine && mine != 1)) { apply(top); return; }
+    if mine >= 2 || gives(s) == 1 || s == 63 {
+      token_at = token_at + 1;
+      doing = OPERAND;
+      if s == 294 || s == 380 || s == 63 { begin_part(s); return; }
+      if gives(s) == 1 {
+        if value_left[values - 1] == 0 { fail(NOT_A_VARIABLE); return; }
+        if s == 61 { value_target[values - 1] = 1; }
+      }
+      wait(s, 0, 0, 0);
+      return;
+    }
+    if s == 58 && top == EITHER { other_part(); return; }
+    if s == 44 && top == CALL { token_at = token_at + 1; doing = OPERAND; return; }
+    if s == 44 && (top == ROUND || (top == WHOLE && sign_x[signs - 1] != THEN_FIRST)) { drop(1); token_at = token_at + 1; doing = OPERAND; return; }
+    if s == 41 && top == ROUND { signs = signs - 1; token_at = token_at + 1; return; }
+    if s == 41 && top == CALL {
+      signs = signs - 1;
+      token_at = token_at + 1;
+      let from: u9 = sign_y[signs][8:0];
+      let x: u32 = sign_x[signs];
+      if sign_z[signs] == CALLS_TYPE { construct(x[7:0], from); }
+      else if sign_z[signs] == CALLS_NATIVE { native(x, from); }
+      else { choose_function(x, from); }
+      return;
+    }
+    if s == 93 && top == INDEX { signs = signs - 1; token_at = token_at + 1; index(); return; }
+    if top == WHOLE { signs = signs - 1; end_expression(sign_x[signs]); return; }
+    fail(UNFINISHED);
+  }
+  proc one_more(up: u1, after: u1) {       // ++ and --
+    let v: u9 = bottom();
+    let t: u8 = value_type[v];
+    if value_left[v] == 0 || is_vector(t) == 0 { fail(NOT_A_VARIABLE); return; }
+    copy_value(v);
+    if after == 1 {
+      // What it was is the result.
+      for i: u16 in 0..4 { if i < size_of(t) { take(1); put(O_MOVE, got, of(v + 1, i), 0, 0); part[value_at[v + 1] + i] = got; } }
+      label = codes;
+      copy_top();
+    }
+    number(base_of(t) == 0 ? 0x3F800000 : 1);
+    push_run(vector_of(base_of(t), 1), got);
+    binary(up == 1 ? 43 : 45);
+    if after == 1 {
+      // The variable, what it was, what it becomes.
+      let m: u16 = value_moves[v];
+      if m == 0 { save_waiting(v); }
+      for i: u16 in 0..4 { if i < size_of(t) { if m != 0 { put(O_STORE, of(v, i), of(v + 2, i), m, 0); } else { set(of(v, i), of(v + 2, i)); } } }
+      for i: u16 in 0..4 { if i < size_of(t) { part[value_at[v] + i] = of(v + 1, i); } }
+      value_left[v] = 0;
+      value_moves[v] = 0;
+      drop(2);
+      return;
+    }
+    assign();
+  }
+  proc copy_value(v: u9) {                 // a second one of it on top, loaded
+    for i: u16 in 0..8192 { if i < size_of(value_type[v]) { part[parts + i] = of(v, i); } else { push(value_type[v]); value_moves[values - 1] = value_moves[v]; load(values - 1); return; } }
+  }
+  proc copy_top() { copy_value(values - 1); }
+  proc apply(s: u32) {
+    signs = signs - 1;
+    let v: u9 = bottom();
+    if s == NEGATIVE || s == NOT || s == INVERSE {
+      load(v);
+      let t: u8 = value_type[v];
+      let b: u3 = base_of(t);
+      if b == 4 { fail(OTHER_TYPE); return; }
+      if s == NOT { convert_all(v, 3); }
+      number(s == NOT ? 1 : 0xFFFFFFFF);
+      let ones: u16 = got;
+      for i: u16 in 0..16 {
+        if i < size_of(t) {
+          if s == NEGATIVE { single(b == 0 ? O_NEG : O_INEG, of(v, i), 0); } else { single(O_XOR, of(v, i), ones); }
+          part[value_at[v] + i] = got;
+        }
+      }
+      value_left[v] = 0;
+      return;
+    }
+    if s == UP || s == DOWN { one_more(s == UP, 0); return; }
+    if values < 2 { fail(UNFINISHED); return; }
+    if s == 61 { assign(); return; }
+    if s == 294 || s == 380 {
+      // The first of the two decides alone unless it leaves the second to do so.
+      let to: u16 = sign_x[signs][15:0];
+      convert_all(v, 3);
+      put(O_KEEP, to, of(v, 0), 0, 0);
+      put(O_JOIN, sign_y[signs][15:0], 0, 0, 0);
+      label = codes;
+      straight = sign_z[signs][0];
+      drop(2);
+      push_run(BOOL, to);
+      return;
+    }
+    if s == OR_ELSE {
+      let x: u9 = values - 2;
+      load(v);
+      let to: u16 = of(x, 0);
+      var t: u8 = value_type[x];
+      if t != value_type[v] {
+        if base_of(t) != 0 && is_vector(value_type[v]) == 1 && base_of(value_type[v]) == 0 && is_vector(t) == 1 {
+          // 1 : 0.5 is a float.
+          put(O_JOIN, sign_y[signs][15:0], 0, 0, 0);
+          for i: u16 in 0..4 { if i < size_of(t) { put(base_of(t) == 2 ? O_FROM_UINT : O_FROM_INT, to + i, to + i, 0, 0); } }
+          put(O_ELSE, sign_y[signs][15:0], 0, 0, 0);
+          t = vector_of(0, size_of(t));
+        }
+        else if is_vector(t) == 1 && is_vector(value_type[v]) == 1 { convert_all(v, base_of(t)); }
+        if t != value_type[v] { fail(OTHER_TYPE); return; }
+      }
+      keep_all(to, v);
+      put(O_JOIN, sign_y[signs][15:0], 0, 0, 0);
+      label = codes;
+      straight = sign_z[signs][0];
+      drop(2);
+      push_run(t, to);
+      return;
+    }
+    if gives(s) == 1 {
+      // a += b: the variable, its value, the other value.
+      load(v);
+      let t: u8 = value_type[v];
+      let n: u16 = size_of(t);
+      if n > 16 { fail(OTHER_TYPE); return; }
+      for i: u16 in 0..16 { if i < n { new_part[32 + i] = of(v, i); } }
+      drop(1);
+      copy_top();
+      for i: u16 in 0..16 { if i < n { new_part[i] = new_part[32 + i]; } }
+      push_new(t);
+      binary(s - WITH_EQUALS);
+      assign();
+      return;
+    }
+    binary(s);
+  }
+  proc keep_all(to: u16, v: u9) { for i: u16 in 0..8192 { if i >= size_of(value_type[v]) { return; } put(O_KEEP, to + i, of(v, i), 0, 0); } }
+  // The second part of a && b, a || b and a ? b : c runs only for the dots for which it counts.
+  proc begin_part(s: u32) {
+    let v: u9 = bottom();
+    convert_all(v, 3);
+    let c: u16 = of(v, 0);
+    let m: u16 = masks_n;
+    masks_n = masks_n + 2;
+    if zext(masks_n, 32) >= MASKS { fail(TOO_LONG); return; }
+    if s == 63 {
+      put(O_IF, m, c, 0, 0);
+      drop(1);
+      wait(EITHER, 0, zext(m, 32), zext(straight, 16));
+    } else {
+      take(1);
+      put(O_MOVE, got, c, 0, 0);
+      let to: u16 = got;
+      put(s == 294 ? O_IF : O_UNLESS, m, c, 0, 0);
+      wait(s, zext(to, 32), zext(m, 32), zext(straight, 16));
+    }
+    label = codes;
+    straight = 0;
+  }
+  proc other_part() {
+    let v: u9 = bottom();
+    load(v);
+    let t: u8 = value_type[v];
+    take(size_of(t));
+    let to: u16 = got;
+    keep_all(to, v);
+    put(O_ELSE, sign_y[signs - 1][15:0], 0, 0, 0);
+    label = codes;
+    drop(1);
+    push_run(t, to);
+    sign[signs - 1] = OR_ELSE;
+    token_at = token_at + 1;
+    doing = OPERAND;
+  }
+
+  // ----- calling a function of the program
+
+  fn fits(s: u16, from: u9, exactly: u1) -> u1 {
+    if zext(symbol_n[s], 9) != values - from { return 0; }
+    for i: u16 in 0..32 {
+      if i < zext(symbol_n[s], 16) {
+        let want: u8 = take_type[symbol_at[s] + i];
+        let have: u8 = value_type[from + i[8:0]];
+        if want != have && (exactly == 1 || is_vector(want) == 0 || is_vector(have) == 0 || size_of(want) != size_of(have) || base_of(want) != 0) { return 0; }
+      }
+    }
+    return 1;
+  }
+  proc choose_function(n: u32, from: u9) {
+    var s: u16 = 0;
+    for way: u2 in 0..2 {
+      var k: u16 = latest[n];
+      for i: u32 in 0..256 {
+        if k != 0 && s == 0 {
+          if symbol_what[k] == FUNCTION && fits(k, from, way == 0) == 1 { s = k; }
+          k = symbol_before[k];
+        }
+      }
+    }
+    if s == 0 { if n >= W_TEXTURE2_D && n <= W_TRANSPOSE { native(n, from); if error != 0 { wrong = n[15:0]; } } else { no_function(n[15:0]); } return; }
+    if symbol_body[s] == 0 { no_function(n[15:0]); return; }
+    // What it gives, and what it takes, in registers of their own.
+    let t: u8 = symbol_type[s];
+    take(size_of(t));
+    let to: u16 = got;
+    let mark: u16 = symbols;
+    let first_of_all: u16 = symbol_at[s];
+    for i: u16 in 0..32 {
+      if i < zext(symbol_n[s], 16) {
+        let v: u9 = from + i[8:0];
+        let want: u8 = take_type[first_of_all + i];
+        if want >= SAMPLER && want < MORE { load(v); taken_at[i] = of(v, 0); }
+        else {
+          take(size_of(want));
+          taken_at[i] = got;
+          if take_way[first_of_all + i] != 2 {
+            // The variable that is given stays as it is until the function has ended.
+            let at: u16 = got;
+            copy_value(v);
+            if is_vector(want) == 1 { convert_all(values - 1, base_of(want)); }
+            for j: u16 in 0..8192 { if j < size_of(want) { put(O_MOVE, at + j, of(values - 1, j), 0, 0); } }
+            drop(1);
+          }
+        }
+      }
+    }
+    label = codes;
+    let m: u16 = masks_n;
+    begin_block(FUNCTION_BLOCK);
+    block_x[blocks - 1] = token_at;
+    block_y[blocks - 1] = zext(from, 32);
+    block_z[blocks - 1] = zext(to, 32);
+    block_symbol[blocks - 1] = s;
+    block_marks[blocks - 1] = mark;
+    block_frame[blocks - 1] = frame;
+    block_left[blocks - 1] = left;
+    masks_n = masks_n + 2;
+    if zext(masks_n, 32) >= MASKS { fail(TOO_LONG); return; }
+    put(O_MARK, m, 0, 0, 0);
+    left = 0;
+    frames = frames + 1;
+    frame = frames;
+    for i: u16 in 0..32 {
+      if i < zext(symbol_n[s], 16) { new_symbol(VARIABLE, zext(take_name[first_of_all + i], 32), take_type[first_of_all + i], taken_at[i], 0); }
+    }
+    kept_below = next;
+    waiting_from = values;
+    token_at = symbol_body[s];
+    doing = STATEMENT;
+  }
+  mem taken_at: u16[32];
+  proc end_function() {
+    let b: u8 = blocks - 1;
+    let s: u16 = block_symbol[b];
+    let from: u9 = block_y[b][8:0];
+    if left == 1 { put(O_JOIN, block_masks[b], block_masks[b] + 1, 0, 0); }
+    label = codes;
+    straight = block_straight[b];
+    left = block_left[b];
+    // What it gives back goes to the variables that were given.
+    for i: u16 in 0..32 {
+      if i < zext(symbol_n[s], 16) {
+        let k: u16 = symbol_at[s] + i;
+        if take_way[k][1] == 1 {
+          copy_as_it_is(from + i[8:0]);
+          push_run(take_type[k], symbol_at[block_marks[b] + i]);
+          assign();
+          drop(1);
+        }
+      }
+    }
+    forget_symbols(block_marks[b]);
+    frame = block_frame[b];
+    drop(values - from);
+    push_run(symbol_type[s], block_z[b][15:0]);
+    token_at = block_x[b];
+    next = block_z[b][15:0] + size_of(symbol_type[s]);
+    kept_below = block_kept[b];
+    waiting_from = block_waiting[b];
+    masks_n = block_masks[b];
+    blocks = b;
+    doing = OPERATOR;
+  }
+  proc copy_as_it_is(v: u9) {
+    for i: u16 in 0..8192 {
+      if i >= size_of(value_type[v]) {
+        push(value_type[v]);
+        value_moves[values - 1] = value_moves[v];
+        value_left[values - 1] = value_left[v];
+        return;
+      }
+      part[parts + i] = of(v, i);
+    }
+  }
+
+  // ----- statements
+
+  const BLOCK: u8 = 1; const FUNCTION_BLOCK: u8 = 2; const IF_BLOCK: u8 = 3; const ELSE_BLOCK: u8 = 4; const FOR_FIRST: u8 = 5; const FOR_BLOCK: u8 = 6; const WHILE_BLOCK: u8 = 7;
+  const DO_BLOCK: u8 = 8; const DECLARATION: u8 = 9; const SWITCH_BLOCK: u8 = 10;
+  mem block_what: u8[256];
+  mem block_x: u32[256];
+  mem block_y: u32[256];
+  mem block_z: u32[256];
+  mem block_symbol: u16[256];
+  mem block_symbols: u16[256];   // how many there were before it
+  mem block_marks: u16[256];
+  mem block_next: u16[256];      // registers, likewise
+  mem block_masks: u16[256];
+  mem block_kept: u16[256];
+  mem block_waiting: u9[256];
+  mem block_frame: u16[256];
+  mem block_straight: u1[256];
+  mem block_left: u1[256];
+  reg blocks: u8;
+  reg masks_n: u16;
+  reg left: u1;                  // a dot can have left the function already
+  proc begin_block(what: u8) {
+    if blocks == 255 { fail(TOO_LONG); return; }
+    let b: u8 = blocks;
+    block_what[b] = what; block_symbols[b] = symbols; block_next[b] = next; block_masks[b] = masks_n; block_straight[b] = straight; block_kept[b] = kept_below;
+    block_waiting[b] = waiting_from;
+    blocks = b + 1;
+  }
+  proc end_block() {
+    let b: u8 = blocks - 1;
+    forget_symbols(block_symbols[b]);
+    next = block_next[b];
+    kept_below = block_kept[b];
+    masks_n = block_masks[b];
+    straight = block_straight[b] && left == 0;
+    blocks = b;
+  }
+  const THEN_DROP: u32 = 0; const THEN_IF: u32 = 1; const THEN_FOR: u32 = 2; const THEN_NEXT: u32 = 3; const THEN_WHILE: u32 = 4; const THEN_AGAIN: u32 = 5; const THEN_RETURN: u32 = 6;
+  const THEN_FIRST: u32 = 7; const THEN_MAIN: u32 = 8; const THEN_SWITCH: u32 = 9; const THEN_CASE: u32 = 10;
+  proc no_function(n: u16) { fail(NO_FUNCTION); wrong = n; }
+  proc need_sign(s: u32) { if is_sign(0, s) == 0 { fail(UNFINISHED); } token_at = token_at + 1; }
+  proc end_statement() { next = kept_below; doing = ENDING; }
+
+  fn begins_declaration() -> u1 {
+    if token_kind(0) != NAME { return 0; }
+    let w: u32 = token_value(0);
+    if (w <= W_MAT4 && is_sign(1, 40) == 0 && is_sign(1, 91) == 0) || (w >= W_CONST && w <= W_STRUCT) { return 1; }
+    if w <= W_MAT4 && is_sign(1, 91) == 1 { return is_sign(3, 93) == 1 && token_kind(4) == NAME; }
+    let s: u16 = find_symbol(w);
+    return s != 0 && symbol_what[s] == STRUCTURE && is_sign(1, 40) == 0;
+  }
+  proc statement() {
+    let v: u32 = token_value(0);
+    if token_kind(0) == END { fail(UNFINISHED); return; }
+    if token_kind(0) == SIGN {
+      if v == 123 { token_at = token_at + 1; begin_block(BLOCK); return; }
+      if v == 125 {
+        token_at = token_at + 1;
+        if blocks == 0 { fail(UNFINISHED); return; }
+        if block_what[blocks - 1] == FUNCTION_BLOCK { end_function(); return; }
+        if block_what[blocks - 1] == SWITCH_BLOCK { end_switch(); return; }
+        if block_what[blocks - 1] != BLOCK { fail(UNFINISHED); return; }
+        end_block();
+        doing = ENDING;
+        return;
+      }
+      if v == 59 { token_at = token_at + 1; doing = ENDING; return; }
+    }
+    if begins_declaration() == 1 { declared_way = 0; declared_type = 255; doing = DECLARING; return; }
+    if token_kind(0) == NAME {
+      match v {
+        W_IF => { token_at = token_at + 1; need_sign(40); begin_block(IF_BLOCK); begin_expression(THEN_IF); return; }
+        W_FOR => { token_at = token_at + 1; need_sign(40); begin_block(FOR_FIRST); return; }
+        W_WHILE => {
+          token_at = token_at + 1;
+          need_sign(40);
+          begin_block(WHILE_BLOCK);
+          begin_loop();
+          begin_expression(THEN_WHILE);
+          return;
+        }
+        W_DO => { token_at = token_at + 1; begin_block(DO_BLOCK); begin_loop(); return; }
+        W_SWITCH => { token_at = token_at + 1; need_sign(40); begin_block(SWITCH_BLOCK); begin_expression(THEN_SWITCH); return; }
+        W_CASE => { token_at = token_at + 1; if in_switch() == 1 { begin_expression(THEN_CASE); } return; }
+        W_DEFAULT => {
+          token_at = token_at + 1;
+          need_sign(58);
+          if in_switch() == 1 { block_y[blocks - 1] = codes; label = codes; doing = STATEMENT; }
+          return;
+        }
+        W_RETURN => {
+          token_at = token_at + 1;
+          if is_sign(0, 59) == 1 { token_at = token_at + 1; leave_function(); doing = ENDING; } else { begin_expression(THEN_RETURN); }
+          return;
+        }
+        W_BREAK | W_CONTINUE => {
+          token_at = token_at + 1;
+          need_sign(59);
+          for i: u8 in 0..255 {
+            let b: u8 = blocks - 1 - i;
+            if i < blocks {
+              if block_what[b] == FUNCTION_BLOCK { fail(UNFINISHED); return; }
+              if block_what[b] == FOR_BLOCK || block_what[b] == WHILE_BLOCK || block_what[b] == DO_BLOCK || (block_what[b] == SWITCH_BLOCK && v == W_BREAK) { put(O_LEAVE, block_masks[b] + (v == W_BREAK ? 1 : 2), 0, 0, 0); doing = ENDING; return; }
+            }
+          }
+          fail(UNFINISHED);
+          return;
+        }
+        W_DISCARD => { token_at = token_at + 1; need_sign(59); put(O_DISCARD, 0, 0, 0, 0); label = codes; doing = ENDING; return; }
+        _ => { }
+      }
+    }
+    begin_expression(THEN_DROP);
+  }
+  fn in_switch() -> u1 { return blocks != 0 && block_what[blocks - 1] == SWITCH_BLOCK; }
+  // A switch has three sets of dots, as a loop does: those that came to it, those that have left it, and those that wait for the case with their number.
+  // The dots that still wait at its end go back to its default.
+  proc begin_switch(v: u9) {
+    let b: u8 = blocks - 1;
+    if value_type[v] != INT && value_type[v] != UINT { fail(OTHER_TYPE); return; }
+    let to: u16 = next;
+    block_x[b] = zext(to, 32);
+    block_y[b] = 0;
+    put(O_MOVE, to, of(v, 0), 0, 0);
+    drop(1);
+    kept_below = to + 1;
+    next = to + 1;
+    block_masks[b] = masks_n;
+    masks_n = masks_n + 3;
+    if zext(next, 32) >= REGISTERS || zext(masks_n, 32) >= MASKS { fail(TOO_LONG); return; }
+    put(O_MARK, block_masks[b], 0, 0, 0);
+    put(O_LEAVE, block_masks[b] + 2, 0, 0, 0);
+    label = codes;
+    straight = 0;
+    doing = STATEMENT;
+  }
+  proc end_switch() {
+    let b: u8 = blocks - 1;
+    if block_y[b] != 0 {
+      put(O_LEAVE, block_masks[b] + 1, 0, 0, 0);
+      put(O_JOIN, block_masks[b], block_masks[b] + 2, 0, 0);
+      let at: u32 = codes;
+      put(O_NONE, 0, 0, 0, 0);
+      jump(O_JUMP, block_y[b]);
+      patch(at);
+    }
+    put(O_JOIN, block_masks[b], block_masks[b] + 1, 0, 0);
+    put(O_JOIN, block_masks[b], block_masks[b] + 2, 0, 0);
+    label = codes;
+    end_block();
+    doing = ENDING;
+  }
+  proc begin_loop() {
+    let b: u8 = blocks - 1;
+    block_masks[b] = masks_n;
+    masks_n = masks_n + 3;
+    if zext(masks_n, 32) >= MASKS { fail(TOO_LONG); return; }
+    put(O_MARK, block_masks[b], 0, 0, 0);
+    block_y[b] = codes;
+    label = codes;
+    straight = 0;
+  }
+  // The function's end for the dots under way.
+  proc leave_function() {
+    for i: u8 in 0..255 {
+      let b: u8 = blocks - 1 - i;
+      if i < blocks && block_what[b] == FUNCTION_BLOCK {
+        if i == 0 && is_sign(0, 125) == 1 { return; }     // the function ends here in any case
+        put(O_LEAVE, block_masks[b] + 1, 0, 0, 0);
+        left = 1;
+        straight = 0;
+        label = codes;
+        return;
+      }
+    }
+    fail(UNFINISHED);
+  }
+  // What follows a statement: the next one, or what the statement that it is a part of has to do.
+  proc end_of_statement() {
+    if blocks == 0 { doing = DECLARING_ALL; return; }
+    let b: u8 = blocks - 1;
+    match block_what[b] {
+      IF_BLOCK => {
+        if token_kind(0) == NAME && token_value(0) == W_ELSE {
+          token_at = token_at + 1;
+          patch(block_x[b]);
+          put(O_ELSE, block_masks[b], 0, 0, 0);
+          block_x[b] = codes;
+          put(O_NONE, 0, 0, 0, 0);
+          label = codes;
+          block_what[b] = ELSE_BLOCK;
+          doing = STATEMENT;
+          return;
+        }
+        patch(block_x[b]);
+        put(O_JOIN, block_masks[b], 0, 0, 0);
+        label = codes;
+        end_block();
+      }
+      ELSE_BLOCK => {
+        patch(block_x[b]);
+        put(O_JOIN, block_masks[b], 0, 0, 0);
+        label = codes;
+        end_block();
+      }
+      FOR_FIRST => {
+        block_what[b] = FOR_BLOCK;
+        begin_loop();
+        if is_sign(0, 59) == 1 { block_x[b] = 0; after_test(); } else { begin_expression(THEN_FOR); }
+      }
+      FOR_BLOCK => {
+        put(O_JOIN, block_masks[b], block_masks[b] + 2, 0, 0);
+        label = codes;
+        block_z[b] = token_at;
+        token_at = block_step[b];
+        if is_sign(0, 41) == 1 { again(); } else { begin_expression(THEN_NEXT); }
+      }
+      WHILE_BLOCK => {
+        put(O_JOIN, block_masks[b], block_masks[b] + 2, 0, 0);
+        block_z[b] = token_at;
+        again();
+      }
+      DO_BLOCK => {
+        put(O_JOIN, block_masks[b], block_masks[b] + 2, 0, 0);
+        label = codes;
+        if token_value(0) != W_WHILE { fail(UNFINISHED); return; }
+        token_at = token_at + 1;
+        need_sign(40);
+        begin_expression(THEN_AGAIN);
+      }
+      _ => { doing = STATEMENT; }
+    }
+  }
+  mem block_step: u32[256];      // a for's third expression
+  proc patch(at: u32) { code[code_at + at] = cat(code[code_at + at][63:56], 24'd0, codes); }
+  proc jump(o: u8, to: u32) { put(o, 0, 0, 0, 0); code[code_at + codes - 1] = cat(o, 24'd0, to); label = codes; }
+  proc again() {                 // the end of a loop's body
+    let b: u8 = blocks - 1;
+    jump(O_JUMP, block_y[b]);
+    if block_x[b] != 0 { patch(block_x[b]); }
+    put(O_JOIN, block_masks[b], block_masks[b] + 1, 0, 0);
+    label = codes;
+    token_at = block_z[b];
+    end_block();
+    doing = ENDING;
+  }
+  proc after_test() {            // of a for: the third expression waits until the body has run
+    let b: u8 = blocks - 1;
+    need_sign(59);
+    block_step[b] = token_at;
+    skip_round = 0;
+    doing = SKIPPING;
+  }
+  reg skip_round: u16;
+  proc skip() {
+    if token_kind(0) == END { fail(UNFINISHED); return; }
+    if is_sign(0, 40) == 1 { skip_round = skip_round + 1; }
+    if is_sign(0, 41) == 1 {
+      if skip_round == 0 { token_at = token_at + 1; doing = STATEMENT; return; }
+      skip_round = skip_round - 1;
+    }
+    token_at = token_at + 1;
+  }
+  proc end_expression(then: u32) {
+    let v: u9 = bottom();
+    let b: u8 = blocks - 1;
+    match then {
+      THEN_DROP => { drop(1); need_sign(59); end_statement(); }
+      THEN_IF => {
+        need_sign(41);
+        convert_all(v, 3);
+        put(O_IF, block_masks[b], of(v, 0), 0, 0);
+        masks_n = masks_n + 2;
+        if zext(masks_n, 32) >= MASKS { fail(TOO_LONG); return; }
+        block_x[b] = codes;
+        put(O_NONE, 0, 0, 0, 0);
+        label = codes;
+        straight = 0;
+        drop(1);
+        next = kept_below;
+        doing = STATEMENT;
+      }
+      THEN_FOR => { test(v); after_test(); }
+      THEN_WHILE => { test(v); need_sign(41); doing = STATEMENT; }
+      THEN_NEXT => { drop(1); next = kept_below; again(); }
+      THEN_AGAIN => {
+        test(v);
+        need_sign(41);
+        need_sign(59);
+        block_z[b] = token_at;
+        again();
+      }
+      THEN_RETURN => {
+        need_sign(59);
+        for i: u8 in 0..255 {
+          let f: u8 = blocks - 1 - i;
+          if i < blocks && block_what[f] == FUNCTION_BLOCK {
+            let t: u8 = symbol_type[block_symbol[f]];
+            push_run(t, block_z[f][15:0]);
+            value_left[values - 1] = 1;
+            // The variable is to be below its value.
+            turn_top();
+            assign();
+            drop(1);
+            leave_function();
+            end_statement();
+            return;
+          }
+        }
+        fail(UNFINISHED);
+      }
+      THEN_SWITCH => { need_sign(41); need_sign(123); begin_switch(v); }
+      THEN_CASE => {
+        need_sign(58);
+        if value_type[v] != INT && value_type[v] != UINT { fail(OTHER_TYPE); return; }
+        single(O_IEQ, of(v, 0), block_x[b][15:0]);
+        put(O_CASE, block_masks[b] + 2, got, 0, 0);
+        label = codes;
+        drop(1);
+        next = kept_below;
+        doing = STATEMENT;
+      }
+      THEN_MAIN => { drop(1); put(O_END, 0, 0, 0, 0); doing = IDLE; }
+      _ => { end_first_value(); }
+    }
+  }
+  proc turn_top() {
+    let x: u9 = values - 2;
+    let y: u9 = values - 1;
+    let n: u16 = size_of(value_type[x]);
+    let t: u8 = value_type[x];
+    let m: u16 = value_moves[x];
+    let u: u8 = value_type[y];
+    let to: u16 = of(y, 0);
+    // The value's parts go above.
+    for i: u16 in 0..8192 {
+      if i < n { part[parts + i] = of(x, i); }
+      else {
+        let from: u16 = parts;
+        parts = value_at[x];
+        values = x;
+        returned_from = from;
+        push_run(u, to);
+        value_left[values - 1] = 1;
+        for j: u16 in 0..8192 {
+          if j < n { part[parts + j] = part[returned_from + j]; }
+          else { push(t); value_moves[values - 1] = m; return; }
+        }
+        return;
+      }
+    }
+  }
+  reg returned_from: u16;
+  proc test(v: u9) {
+    let b: u8 = blocks - 1;
+    convert_all(v, 3);
+    put(O_TEST, block_masks[b] + 1, of(v, 0), 0, 0);
+    block_x[b] = codes;
+    put(O_NONE, 0, 0, 0, 0);
+    label = codes;
+    drop(1);
+    next = kept_below;
+  }
+
+  // ----- declarations
+
+  reg declared_type: u8;         // 255 none yet
+  reg declared_way: u8;
+  reg declared_name: u32;
+  reg in_struct: u8;             // the structure whose members are read; 0 none
+  reg struct_name: u32;
+  reg struct_type: u8;           // what the structure's variables are given before it
+  reg struct_way: u8;
+  proc declare_all() {           // outside functions
+    if token_kind(0) == END { begin_main(); return; }
+    if is_sign(0, 59) == 1 { token_at = token_at + 1; return; }
+    waiting_from = 0; values = 0; parts = 0; signs = 0;
+    declared_way = 0;
+    declared_type = 255;
+    doing = DECLARING;
+  }
+  proc declare() {
+    // First what stands before the name: ways, and the type.
+    let w: u32 = token_value(0);
+    if declared_type == 255 {
+      if token_kind(0) != NAME { fail(UNFINISHED); return; }
+      token_at = token_at + 1;
+      match w {
+        W_CONST => { declared_way = declared_way | CONSTANT; return; }
+        W_UNIFORM => { declared_way = declared_way | UNIFORM; return; }
+        W_VARYING => { declared_way = declared_way | (is_vertex == 1 ? OUTPUT : INPUT); return; }
+        W_ATTRIBUTE | W_IN => { declared_way = declared_way | INPUT; return; }
+        W_OUT => { declared_way = declared_way | OUTPUT; return; }
+        W_INOUT | W_CENTROID | W_FLAT | W_SMOOTH | W_NOPERSPECTIVE | W_INVARIANT | W_HIGHP | W_MEDIUMP | W_LOWP => { return; }
+        W_PRECISION => { token_at = token_at + 3; doing = blocks == 0 ? DECLARING_ALL : STATEMENT; return; }
+        W_LAYOUT => { need_sign(40); skip_round = 0; doing = SKIPPING_LAYOUT; return; }
+        W_STRUCT => {
+          struct_name = 0;
+          if token_kind(0) == NAME { struct_name = token_value(0); token_at = token_at + 1; }
+          need_sign(123);
+          if types == 255 { fail(TOO_LONG); return; }
+          in_struct = types;
+          types = types + 1;
+          more_of[in_struct] = 0; more_n[in_struct] = 0; more_size[in_struct] = 0; more_first[in_struct] = members;
+          struct_way = declared_way;
+          return;
+        }
+        _ => { }
+      }
+      let s: u16 = find_symbol(w);
+      declared_type = s != 0 && symbol_what[s] == STRUCTURE ? symbol_type[s] : type_of_word(w);
+      if declared_type == 255 { token_at = token_at - 1; fail(UNKNOWN_NAME); return; }
+      if is_sign(0, 91) == 1 { array_size(declared_type); declared_type = got_type; }
+      return;
+    }
+    if in_struct != 0 { declare_member(); return; }
+    if is_sign(0, 59) == 1 { token_at = token_at + 1; end_declaration(); return; }
+    if token_kind(0) != NAME { fail(UNFINISHED); return; }
+    declared_name = w;
+    token_at = token_at + 1;
+    if is_sign(0, 40) == 1 && blocks == 0 { token_at = token_at + 1; declare_function(); return; }
+    var t: u8 = declared_type;
+    if is_sign(0, 91) == 1 { array_size(t); t = got_type; }
+    if is_sign(0, 61) == 1 {
+      token_at = token_at + 1;
+      begin_block(DECLARATION);
+      block_x[blocks - 1] = w;
+      block_y[blocks - 1] = zext(cat(declared_type, declared_way, t), 32);
+      block_z[blocks - 1] = 0;
+      if (declared_way & (CONSTANT | UNIFORM)) == 0 {
+        // Its registers come before those that its value needs.
+        if t >= MORE && more_open[t] == 1 { block_z[blocks - 1] = 0; }
+        else { next = kept_below; take(size_of(t)); block_z[blocks - 1] = zext(got, 32); kept_below = next; }
+      }
+      waiting_from = values;
+      begin_expression(THEN_FIRST);
+      return;
+    }
+    new_variable(w, t);
+    after_name();
+  }
+  proc new_variable(n: u32, t: u8) {
+    if (declared_way & UNIFORM) != 0 { take_fixed(size_of(t), 0); } else { next = kept_below; take(size_of(t)); kept_below = next; }
+    new_symbol(VARIABLE, n, t, got, declared_way);
+  }
+  proc after_name() {
+    if is_sign(0, 44) == 1 { token_at = token_at + 1; doing = DECLARING; return; }
+    if is_sign(0, 59) == 1 { token_at = token_at + 1; end_declaration(); return; }
+    fail(UNFINISHED);
+  }
+  proc end_declaration() { doing = blocks == 0 ? DECLARING_ALL : ENDING; }
+  // `[n]`, whose n is an expression of constants: a number, or a constant's name, alone or with one more after a sign.
+  proc array_size(t: u8) {
+    token_at = token_at + 1;
+    if is_sign(0, 93) == 1 { token_at = token_at + 1; array_of(t, 0); return; }
+    var n: u32 = 0;
+    var s: u32 = 43;
+    for i: u32 in 0..16 {
+      if s != 0 {
+        var k: u32 = token_value(0);
+        if token_kind(0) == NAME {
+          let v: u16 = find_symbol(k);
+          if v == 0 { fail(UNKNOWN_NAME); return; }
+          if is_known(symbol_at[v]) == 0 { fail(OTHER_TYPE); return; }
+          k = known(symbol_at[v]);
+        } else if token_kind(0) != INTEGER && token_kind(0) != NATURAL { fail(UNFINISHED); return; }
+        n = s == 43 ? n + k : (s == 45 ? n - k : (s == 42 ? n * k : (s == 47 && k != 0 ? n / k : 0)));
+        token_at = token_at + 1;
+        s = token_value(0);
+        token_at = token_at + 1;
+        if s == 93 { s = 0; }
+      }
+    }
+    if s != 0 || n == 0 || n > 8192 { fail(OTHER_NUMBER); return; }
+    // float a[2][3] has two elements of three.
+    if is_sign(0, 91) == 1 && token_kind(1) == INTEGER && is_sign(2, 93) == 1 { array_of(t, token_value(1)[15:0]); token_at = token_at + 3; array_of(got_type, n[15:0]); return; }
+    array_of(t, n[15:0]);
+  }
+  proc declare_member() {
+    if token_kind(0) == NAME {
+      let n: u32 = token_value(0);
+      token_at = token_at + 1;
+      var t: u8 = declared_type;
+      if is_sign(0, 91) == 1 { array_size(t); t = got_type; }
+      if members == 1023 { fail(TOO_LONG); return; }
+      member_name[members] = n[15:0];
+      member_type[members] = t;
+      member_at[members] = more_size[in_struct];
+      members = members + 1;
+      more_n[in_struct] = more_n[in_struct] + 1;
+      more_size[in_struct] = more_size[in_struct] + size_of(t);
+      if is_sign(0, 44) == 1 { token_at = token_at + 1; return; }
+      need_sign(59);
+      if is_sign(0, 125) == 1 {
+        token_at = token_at + 1;
+        declared_type = in_struct;
+        declared_way = struct_way;
+        if struct_name != 0 { new_symbol(STRUCTURE, struct_name, in_struct, 0, 0); }
+        in_struct = 0;
+        return;
+      }
+      declared_type = 255;
+      return;
+    }
+    fail(UNFINISHED);
+  }
+  proc end_first_value() {
+    let b: u8 = blocks - 1;
+    let n: u32 = block_x[b];
+    var t: u8 = block_y[b][7:0];
+    let way: u8 = block_y[b][15:8];
+    let v: u9 = bottom();
+    load(v);
+    if t >= MORE && more_open[t] == 1 { t = value_type[v]; }
+    if value_type[v] != t {
+      if is_vector(t) == 0 || size_of(value_type[v]) != size_of(t) || is_vector(value_type[v]) == 0 { fail(OTHER_TYPE); return; }
+      convert_all(v, base_of(t));
+    }
+    var to: u16 = block_z[b][15:0];
+    if (way & (CONSTANT | UNIFORM)) != 0 {
+      var all: u1 = 1;
+      for i: u16 in 0..8192 { if i < size_of(t) { if is_known(of(v, i)) == 0 { all = 0; } } }
+      if all == 1 {
+        take_fixed(size_of(t), way == CONSTANT);
+        to = got;
+        for i: u16 in 0..1024 { if i < size_of(t) { fixed[fixed_at + zext(to + i, 32)] = known(of(v, i)); } }
+      } else {
+        if (way & UNIFORM) != 0 { fail(OTHER_TYPE); return; }
+        give_register(v, t);
+        to = got;
+      }
+    } else if to == 0 { give_register(v, t); to = got; }
+    else { first_value(to, v, size_of(t)); }
+    let stays: u16 = kept_below;
+    let before: u9 = block_waiting[b];
+    declared_type = block_y[b][23:16];
+    declared_way = way;
+    straight = block_straight[b];
+    masks_n = block_masks[b];
+    waiting_from = before;
+    blocks = b;
+    drop(1);
+    kept_below = stays;
+    next = stays;
+    new_symbol(VARIABLE, n, t, to, way);
+    after_name();
+  }
+  // A variable's first value is there for all dots at once: those that are not under way never look at it.
+  proc first_value(d: u16, v: u9, n: u16) {
+    let s: u1 = straight;
+    straight = 1;
+    if n <= 16 { for i: u16 in 0..16 { if i < n { goal[i] = d + i; } } settle(v, n); }
+    else { for i: u16 in 0..8192 { if i < n { set(d + i, of(v, i)); } } }
+    straight = s;
+  }
+  proc give_register(v: u9, t: u8) {
+    // The registers of the value may be in the way of those of the variable: they are moved above both first.
+    let n: u16 = size_of(t);
+    take(n);
+    let above: u16 = got;
+    label = codes;
+    for i: u16 in 0..8192 { if i < n { put(O_MOVE, above + i, of(v, i), 0, 0); } }
+    next = kept_below;
+    take(n);
+    kept_below = next;
+    for i: u16 in 0..8192 { if i < n { put(O_MOVE, got + i, above + i, 0, 0); } }
+  }
+  proc declare_function() {
+    new_symbol(FUNCTION, declared_name, declared_type, takes, 0);
+    let s: u16 = symbols - 1;
+    // The values that it takes: way, type, name, with commas between them.
+    var way: u2 = 1;
+    var t: u8 = 255;
+    var n: u8 = 0;
+    var name: u32 = 0;
+    for i: u32 in 0..512 {
+      let w: u32 = token_value(0);
+      let k: u8 = token_kind(0);
+      token_at = token_at + 1;
+      if k == NAME {
+        if w == W_OUT { way = 2; } else if w == W_INOUT { way = 3; }
+        else if w == W_IN || w == W_CONST || w == W_HIGHP || w == W_MEDIUMP || w == W_LOWP { }
+        else if t == 255 {
+          let c: u16 = find_symbol(w);
+          t = c != 0 && symbol_what[c] == STRUCTURE ? symbol_type[c] : type_of_word(w);
+          if t == 255 { token_at = token_at - 1; fail(UNKNOWN_NAME); return; }
+        } else { name = w; }
+      } else if k == SIGN && w == 91 { token_at = token_at - 1; array_size(t); t = got_type; }
+      else if k == SIGN && (w == 44 || w == 41) {
+        if t != 255 && t != 0 {
+          if takes == 2047 || n == 32 { fail(TOO_LONG); return; }
+          take_type[takes] = t; take_name[takes] = name[15:0]; take_way[takes] = way;
+          takes = takes + 1;
+          n = n + 1;
+        }
+        way = 1; t = 255; name = 0;
+        if w == 41 {
+          symbol_n[s] = n;
+          if is_sign(0, 59) == 1 { token_at = token_at + 1; doing = DECLARING_ALL; return; }
+          need_sign(123);
+          symbol_body[s] = token_at;
+          // The body is read where the function is called. A declaration before it now has it, too.
+          let before: u16 = symbol_before[s];
+          tell_body(s);
+          skip_round = 0;
+          doing = SKIPPING_BODY;
+          return;
+        }
+      } else { fail(UNFINISHED); return; }
+    }
+    fail(TOO_LONG);
+  }
+  proc tell_body(s: u16) {
+    var k: u16 = symbol_before[s];
+    for i: u32 in 0..256 {
+      if k != 0 {
+        var same: u1 = symbol_what[k] == FUNCTION && symbol_n[k] == symbol_n[s];
+        for j: u16 in 0..32 { if j < zext(symbol_n[s], 16) { if take_type[symbol_at[k] + j] != take_type[symbol_at[s] + j] { same = 0; } } }
+        if same == 1 {
+          symbol_body[k] = symbol_body[s];
+          for j: u16 in 0..32 { if j < zext(symbol_n[s], 16) { take_name[symbol_at[k] + j] = take_name[symbol_at[s] + j]; } }
+        }
+        k = symbol_before[k];
+      }
+    }
+  }
+  proc skip_body() {
+    for i: u32 in 0..64 {
+      let k: u8 = token_kind(0);
+      let v: u32 = token_value(0);
+      if k == END { fail(UNFINISHED); return; }
+      token_at = token_at + 1;
+      if k == SIGN && v == 123 { skip_round = skip_round + 1; }
+      if k == SIGN && v == 125 { if skip_round == 0 { doing = DECLARING_ALL; return; } skip_round = skip_round - 1; }
+    }
+  }
+
+  // ----- the beginning and the end
+
+  reg token_at: u32;
+  proc begin_program() {
+    types = MORE; members = 0; symbols = 1; frame = 0; frames = 0; takes = 0; fixed_n = 0; next = FIXED[15:0]; most = next; codes = 0; label = 0; straight = 1;
+    values = 0; parts = 0; signs = 0; blocks = 0; masks_n = 1; left = 0; kept_below = next; waiting_from = 0; in_struct = 0;
+    number(0);                   // register 0 is 0
+  }
+  proc begin_main() {
+    let s: u16 = latest[W_MAIN];
+    if s == 0 { fail(NO_FUNCTION); return; }
+    // As if main() stood here.
+    wait(WHOLE, THEN_MAIN, 0, 0);
+    choose_function(W_MAIN, 0);
+  }
+}

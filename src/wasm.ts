@@ -1641,6 +1641,20 @@ class Generator {
     });
   }
 
+  // An operand of an instruction on floating-point numbers, as such a number. What another such instruction gives needs
+  // no step through its bits: only which bits a number has that is no number would be lost, and no instruction asks.
+  private number(e: I.Expr, w: I.Width): void {
+    const same = e.k === 'call' ? this.d.fns[e.fn].sameAs : undefined;
+    const { params, result, code } = same ? INSTRUCTIONS.get(same)! : { params: [], result: 1, code: 0 };
+    if (result === 32 || result === 64) {
+      (e as I.Expr & { k: 'call' }).args.forEach((x, i) => this.number(x, params[i]));
+      this.b.op(code);
+      return;
+    }
+    this.exprAs(e, kindOf(w));
+    this.b.op(w === 32 ? 0xbe : 0xbf);
+  }
+
   // What an instruction gives for its operands; one on floating-point numbers, for their bits, as bits.
   private instruction({ params, result, code }: Instruction, args: I.Expr[]): void {
     const b = this.b;
@@ -1650,10 +1664,7 @@ class Generator {
       this.convert(kindOf(params[0]), 'i32');
       return;
     }
-    args.forEach((x, i) => {
-      this.exprAs(x, kindOf(params[i]));
-      b.op(params[i] === 32 ? 0xbe : 0xbf);
-    });
+    args.forEach((x, i) => this.number(x, params[i]));
     b.op(code);
     if (result === 1) return;
     const number = b.local(result === 32 ? T_F32 : T_F64);

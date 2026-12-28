@@ -82,6 +82,7 @@ export const MACHINES = [
   'gba',
   'genesis',
   'glass',
+  'glsl',
   'gp9001',
   'gridlee',
   'gsu',

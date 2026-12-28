@@ -12,9 +12,11 @@
 //
 // Not described. A game that asks for one of these gets an error, as from a LÖVE without the module: love.physics, films (newVideo), fonts of the format
 // OpenType whose letters are in its table CFF, pictures that are compressed for a graphics card, and sounds in other formats than WAV, MP3 and Ogg Vorbis
-// (LÖVE also has FLAC and the formats of music trackers). These are accepted and change nothing: shaders, the
+// (LÖVE also has FLAC and the formats of music trackers). These are accepted and change nothing: the
 // smoothing of edges by samples (msaa), the effects and filters of sounds, the shape of the mouse's pointer, whether it is seen, and its relative mode.
-// Letters with the setting light of a font are those of its setting normal, and those with mono differ from the original's in some dots at their edges.
+// Letters with the setting light of a font are those of its setting normal, and those with mono differ from the original's in some dots at their edges. A smooth picture whose edges are mirrored (mirroredrepeat) or clear (clampzero) can differ by up to 2 of 255 from the original's where no shader draws it.
+// In shaders, not described: textures that are arrays; own attributes of a Mesh; TransformMatrix and its like in a pixel program, which are there those that change nothing;
+// and VertexColor alone where neither a Mesh nor a SpriteBatch nor a ParticleSystem is drawn, which has there the colour that is set.
 
 // The keys: the place of each on a keyboard, as USB numbers them. The library knows what each is called, in this order.
 const LOVE_KEYS: u32 = 104;
@@ -37,6 +39,7 @@ const LOVE_SHIFTED: u8[LOVE_KEYS] = [
 
 component love(
   STEPS: u32 = 32,               // of Lua in a tick, at most
+  SHADERS: u32 = 1,              // 0: a game's own shaders are taken and change nothing, which is faster
   MIB: u32 = 4                   // half the most that the file of a game has, in units of 1,048,576 bytes; what it can hold in memory grows with it. 64 is enough for nearly every game
 ) {
   in keys: u104;
@@ -280,7 +283,7 @@ component love(
     to = pic_to, wide = got_wide, high = got_high);
   inst jpegs: jpeg(FROM = BYTES, TO = DOTS, source = bytes, target = dots, task = jpeg_task, from = pic_from, limit = pic_limit, to = pic_to,
     wide = got_wide, high = got_high);
-  fn working() -> u1 { return inflate_task | inner_task | png_task | jpeg_task | (tt_task != 0); }
+  fn working() -> u1 { return inflate_task | inner_task | png_task | jpeg_task | (tt_task != 0) | (gl_task != 0); }
   fn long_at(a: u32) -> u32 { return cat(file[a + 3], file[a + 2], file[a + 1], file[a]); }
   mem said: u8[65536];           // what programs print
   reg said_n: u32;
@@ -307,7 +310,7 @@ component love(
   proc serve() {
     let f: u8 = val[call_at][7:0];
     given = top - call_at - 1;
-    if f < 30 { file_call(f); } else if f < 70 { draw_call(f); } else if f < 80 { letter_call(f); } else if f < 90 { number_call(f); } else { sound_call(f); }
+    if f < 30 { file_call(f); } else if f < 70 { draw_call(f); } else if f < 80 { letter_call(f); } else if f < 90 { number_call(f); } else if f < 110 { sound_call(f); } else { shader_call(f); }
     if doing != lua.HOST { second = 0; so_far = 0; }
   }
   proc file_call(f: u8) {
@@ -882,6 +885,7 @@ component love(
     } else { to_frame = to_frame - 1; }
     look();
     if resting != 0 { resting = resting - 1; }
+    else if pieces != 0 { spent = 0; shade(); }
     else if doing == lua.HOST && working() == 0 && sound_works() == 0 {
       spent = 0;
       serve();

@@ -1,7 +1,7 @@
 // A part of the program in Lua that gives a game LÖVE's functions: love.graphics, love.image and the Transform of love.math.
 // Derived from LÖVE 11.5 (Zlib, revision in about.json), whose functions in C++ and Lua it follows; it is no part of LÖVE.
 
-const LOVE_GRAPHICS_BYTES: u32 = 48504;
+const LOVE_GRAPHICS_BYTES: u32 = 48597;
 const LOVE_GRAPHICS: u8[LOVE_GRAPHICS_BYTES] = [
   "local png_rows, sums = host(29), host(63)", 10,
   "local G, FILTERS, ALIGNS, set_point, pop_matrix, get_matrix, get_colour, window, S, states, screen_stencil, screen_owner, first_state, mix,", 10,
@@ -73,6 +73,7 @@ const LOVE_GRAPHICS: u8[LOVE_GRAPHICS_BYTES] = [
   "  if c then set_target(c[2], c[3], c[4]) else set_target() end", 10,
   "  tell_scissor()", 10,
   "  tell_stencil()", 10,
+  "  if window.told then window.told() end", 10,
   "end", 10,
   10,
   "G.setColor = host(30, function(r, g, b, a)", 10,
@@ -697,7 +698,7 @@ const LOVE_GRAPHICS: u8[LOVE_GRAPHICS_BYTES] = [
   "  set_point(S.point)", 10,
   "  tell_target()", 10,
   "  if S.font ~= font then G.setFont(S.font) end", 10,
-  "  if G._use_shader then G._use_shader(S.shader) end", 10,
+  "  window.use_shader(S.shader)", 10,
   "end", 10,
   "local clear_dots = host(47)", 10,
   "function G.clear(...)", 10,
@@ -804,7 +805,10 @@ const LOVE_GRAPHICS: u8[LOVE_GRAPHICS_BYTES] = [
   "    pop_matrix(true)", 10,
   "    return", 10,
   "  end", 10,
-  "  thing:_draw(its_matrix(2, a, ...))", 10,
+  "  local m = {its_matrix(2, a, ...)}", 10,
+  "  window.keep(unpack(m))", 10,
+  "  thing:_draw(unpack(m))", 10,
+  "  window.keep()", 10,
   "end", 10,
   "draw_native = host(48, draw)", 10,
   "G.draw = draw_native", 10,
@@ -823,7 +827,7 @@ const LOVE_GRAPHICS: u8[LOVE_GRAPHICS_BYTES] = [
   "local batch_add", 10,
   "batch_add, batch_draw, get_raw, set_raw = host(58), host(59), host(24), host(25)", 10,
   "function packed_colour(r, g, b, a)", 10,
-  "  local function part(v) return floor(max(0, min(1, v)) * 255 + 0.5) end", 10,
+  "  local function part(v) return floor(single(single(max(0, min(1, v))) * 255)) end", 10,
   "  return part(a or 1) * 16777216 + part(r) * 65536 + part(g) * 256 + part(b)", 10,
   "end", 10,
   "function sprite(self, index, quad, ...)", 10,

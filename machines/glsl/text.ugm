@@ -1,0 +1,506 @@
+// GLSL's text becomes tokens: names, numbers and signs, once comments are taken out, the lines that begin with # are followed, and macros are replaced.
+
+extend glsl {
+  // ----- the text: UGM's words and declarations, and then the program
+
+  const OWN: u32 = GLSL_WORDS_BYTES + GLSL_DECLARATIONS_BYTES;
+  fn letter(at: u32) -> u8 {
+    if at < GLSL_WORDS_BYTES { return GLSL_WORDS[at]; }
+    if at < OWN { return GLSL_DECLARATIONS[at - GLSL_WORDS_BYTES]; }
+    return at - OWN < text_n ? text[at - OWN] : 0;
+  }
+  reg place: u32;                // of the next letter
+  reg line: u16;
+  reg own_line: u1;              // the line's end ends the tokens: a line that begins with #
+  reg fresh: u1;                 // no token of the line was read
+
+  // ----- names: a number for each
+
+  mem name_at: u32[NAMES];
+  mem name_n: u8[NAMES];
+  mem name_slot: u16[8192];
+  reg names: u16;
+  proc intern(at: u32, n: u32, hash: u32) {
+    for i: u32 in 0..8192 {
+      let s: u32 = (hash + i) & 8191;
+      let k: u16 = name_slot[s];
+      if k == 0 {
+        if zext(names, 32) == NAMES { fail(TOO_LONG); return; }
+        name_slot[s] = names;
+        name_at[names] = at;
+        name_n[names] = n[7:0];
+        latest[names] = 0;
+        macro_of[names] = 0;
+        value = zext(names, 32);
+        names = names + 1;
+        return;
+      }
+      if zext(name_n[k], 32) == n && same_letters(name_at[k], at, n) == 1 {
+        value = zext(k, 32);
+        if name_at[k] < OWN { name_at[k] = at; }         // so that a name of the program is found in its text
+        return;
+      }
+    }
+  }
+  fn same_letters(a: u32, b: u32, n: u32) -> u1 {
+    for i: u32 in 0..256 { if i >= n { return 1; } if letter(a + i) != letter(b + i) { return 0; } }
+    return 1;
+  }
+
+  // ----- one token of the text
+
+  const END: u8 = 0; const NAME: u8 = 1; const INTEGER: u8 = 2; const FLOATING: u8 = 3; const NATURAL: u8 = 4; const SIGN: u8 = 5; const PARAMETER: u8 = 6;
+  const WITH_EQUALS: u32 = 128; const TWICE: u32 = 256;     // beside a sign's letter: <= is '<' + WITH_EQUALS, << is '<' + TWICE, <<= has both
+  reg kind: u8;
+  reg value: u32;                // the name's number, the number's bits, the sign
+  reg first: u1;                 // it is the first of its line
+  fn is_letter(c: u8) -> u1 { return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95; }
+  fn is_digit(c: u8) -> u1 { return c >= 48 && c <= 57; }
+  proc lex() {
+    var passing: u2 = 0;         // 1 a comment to the line's end, 2 one between /* and */
+    for i: u32 in 0..65536 {
+      let c: u8 = letter(place);
+      let d: u8 = letter(place + 1);
+      if place >= OWN + text_n { kind = END; first = 0; return; }
+      if place == OWN { line = 1; }
+      if c == 10 && (passing != 2 && own_line == 1) { kind = END; first = 0; return; }
+      if c == 92 && d == 10 { place = place + 2; line = line + 1; }
+      else if c == 92 && d == 13 { place = place + 3; line = line + 1; }
+      else if c == 10 { place = place + 1; line = place == OWN ? 1 : line + 1; if passing == 1 { passing = 0; } if passing == 0 { fresh = 1; } }
+      else if passing == 2 { if c == 42 && d == 47 { passing = 0; place = place + 2; } else { place = place + 1; } }
+      else if passing == 1 || c <= 32 { place = place + 1; }
+      else if c == 47 && d == 47 { passing = 1; }
+      else if c == 47 && d == 42 { passing = 2; place = place + 2; }
+      else {
+        first = fresh;
+        fresh = 0;
+        if is_letter(c) == 1 || c >= 128 { lex_name(); }
+        else if is_digit(c) == 1 || (c == 46 && is_digit(d) == 1) { lex_number(); }
+        else { lex_sign(c, d); }
+        return;
+      }
+    }
+    fail(TOO_LONG);
+  }
+  proc lex_name() {
+    kind = NAME;
+    var hash: u32 = 2166136261;
+    for i: u32 in 0..256 {
+      let c: u8 = letter(place + i);
+      if is_letter(c) == 0 && is_digit(c) == 0 && c < 128 {
+        intern(place, i, hash);
+        place = place + i;
+        return;
+      }
+      hash = (hash ^ zext(c, 32)) * 16777619;
+      hash = hash ^ (hash >> 15);
+    }
+    fail(TOO_LONG);
+  }
+  proc lex_sign(c: u8, d: u8) {
+    kind = SIGN;
+    let two: u1 = c == d && (c == 43 || c == 45 || c == 38 || c == 124 || c == 94 || c == 60 || c == 62);
+    let e: u8 = two == 1 ? letter(place + 2) : d;
+    let equals: u1 = e == 61 && (c == 61 || c == 33 || c == 43 || c == 45 || c == 42 || c == 47 || c == 37 || c == 38 || c == 124 || c == 94 || c == 60 || c == 62)
+      && (two == 0 || c == 60 || c == 62);
+    value = zext(c, 32) + (two == 1 ? TWICE : 0) + (equals == 1 ? WITH_EQUALS : 0);
+    place = place + 1 + zext(two, 32) + zext(equals, 32);
+  }
+  fn digit_of(c: u8) -> u8 { return is_digit(c) == 1 ? c - 48 : ((c | 32) >= 97 && (c | 32) <= 102 ? (c | 32) - 87 : 255); }
+  proc lex_number() {
+    kind = INTEGER;
+    var ten: u32 = 0;            // the power of ten that the digits are multiplied by
+    var digits: u64 = 0;
+    var dot: u1 = 0;
+    var base: u8 = letter(place) == 48 && is_digit(letter(place + 1)) == 1 ? 8 : 10;
+    if letter(place) == 48 && (letter(place + 1) | 32) == 120 { base = 16; place = place + 2; }
+    var power: u2 = 0;           // 1 its sign can come, 2 its digits
+    var minus: u1 = 0;
+    var written: u32 = 0;
+    for i: u32 in 0..256 {
+      let c: u8 = letter(place);
+      let d: u8 = digit_of(c);
+      if power == 0 && c == 46 && base != 16 { dot = 1; base = 10; kind = FLOATING; }
+      else if power == 0 && (c | 32) == 101 && base != 16 { power = 1; kind = FLOATING; }
+      else if power == 1 && (c == 43 || c == 45) { minus = c == 45; power = 2; }
+      else if power != 0 && is_digit(c) == 1 { power = 2; written = written < 1000 ? written * 10 + zext(d, 32) : written; }
+      else if power == 0 && d < (base == 8 ? 10 : base) {
+        // (Digits after a leading 0 are also those of a number with a dot, such as 00.5.)
+        if digits < 1000000000000000000 { digits = digits * zext(base, 64) + zext(d, 64); if dot == 1 { ten = ten - 1; } } else if dot == 0 { ten = ten + 1; }
+      }
+      else {
+        if (c | 32) == 117 { kind = NATURAL; place = place + 1; }
+        else if (c | 32) == 102 { kind = FLOATING; place = place + 1; }
+        else if (c | 32) == 108 && (letter(place + 1) | 32) == 102 { kind = FLOATING; place = place + 2; }
+        value = kind == FLOATING ? decimal(digits, ten + (minus == 1 ? 0 - written : written)) : digits[31:0];
+        return;
+      }
+      place = place + 1;
+    }
+    fail(TOO_LONG);
+  }
+  // digits * 10^ten, the nearest binary32 number.
+  fn decimal(digits: u64, ten: u32) -> u32 {
+    var v: u64 = f64_from_int(0, digits);
+    var n: u32 = ten[31] == 1 ? 0 - ten : ten;
+    var p: u64 = 0x4024000000000000;
+    var by: u64 = 0x3FF0000000000000;
+    if n > 400 { return digits == 0 || ten[31] == 1 ? 0 : INF32; }
+    for i: u32 in 0..9 {
+      if n[0] == 1 { by = f64_mul(by, p); }
+      n = n >> 1;
+      p = f64_mul(p, p);
+    }
+    return f32_from_f64(ten[31] == 1 ? f64_div(v, by) : f64_mul(v, by));
+  }
+
+  // ----- macros
+
+  const KEPT: u32 = 16384;
+  mem kept: u64[KEPT];           // the tokens of macros, and above them those given to the macros under way: 63..48 where it is from, 47..32 its line, 39..32 its kind
+  mem kept_from: u16[KEPT];      // for a token given to a macro: the macros it came from (`from_macro`); ITS_OWN for one of a macro
+  const ITS_OWN: u16 = 65535;
+  reg kept_n: u32;
+  reg macros_end: u32;           // the end of those of macros
+  mem macro_of: u16[NAMES];      // 0 none
+  mem macro_at: u32[2048];
+  mem macro_end: u32[2048];
+  mem macro_takes: u8[2048];     // how many tokens it takes in brackets; 255 it has none
+  reg macros: u16;
+  // What tokens are read from besides the text: macros, and what was given to them.
+  mem from_at: u32[128];
+  mem from_end: u32[128];
+  mem from_link: u16[128];
+  mem from_given: u16[128];      // its first in `given_at`
+  reg deep: u7;
+  mem given_at: u32[1024];
+  mem given_end: u32[1024];
+  reg given_n: u16;
+  // The macros that a token came from: a macro is not replaced again in its own tokens.
+  mem link_macro: u16[4096];
+  mem link_outer: u16[4096];
+  reg links: u16;
+  reg chain: u16;                 // of the token read
+  fn within(m: u16, l: u16) -> u1 {
+    var at: u16 = l;
+    for i: u32 in 0..128 {
+      if at == 0 { return 0; }
+      if link_macro[at] == m { return 1; }
+      at = link_outer[at];
+    }
+    return 1;
+  }
+  reg back: u1;                  // the token read last is read again
+  proc raw() {
+    if back == 1 { back = 0; return; }
+    for i: u32 in 0..256 {
+      if deep == 0 { lex(); chain = 0; return; }
+      let s: u7 = deep - 1;
+      let at: u32 = from_at[s];
+      if at == from_end[s] { deep = s; }
+      else {
+        let t: u64 = kept[at];
+        from_at[s] = at + 1;
+        if t[39:32] == PARAMETER {
+          let g: u16 = from_given[s] + t[15:0];
+          if deep == 127 { fail(TOO_LONG); return; }
+          from_at[deep] = given_at[g];
+          from_end[deep] = given_end[g];
+          deep = deep + 1;
+        } else {
+          kind = t[39:32];
+          value = t[31:0];
+          first = 0;
+          chain = kept_from[at] == ITS_OWN ? from_link[s] : kept_from[at];
+          return;
+        }
+      }
+    }
+    fail(TOO_LONG);
+  }
+  proc keep(v: u64, l: u16) {
+    if kept_n == KEPT { fail(TOO_LONG); return; }
+    kept[kept_n] = v;
+    kept_from[kept_n] = l;
+    kept_n = kept_n + 1;
+  }
+  proc replace(m: u16, outer: u16, given: u16) {
+    if deep == 127 || links == 4095 { fail(TOO_LONG); return; }
+    link_macro[links] = m;
+    link_outer[links] = outer;
+    from_at[deep] = macro_at[m];
+    from_end[deep] = macro_end[m];
+    from_link[deep] = links;
+    from_given[deep] = given;
+    links = links + 1;
+    deep = deep + 1;
+  }
+
+  // ----- the tokens of the program
+
+  mem token: u64[TOKENS];        // 55..40 its line, 39..32 its kind, 31..0 its value
+  reg tokens: u32;
+  proc put_token(k: u8, v: u32) {
+    if tokens == TOKENS { fail(TOO_LONG); return; }
+    token[tokens] = cat(8'd0, line, k, v);
+    tokens = tokens + 1;
+  }
+
+  reg reading: u4;
+  const WORDS: u4 = 0; const PLAIN: u4 = 1; const BRACKET: u4 = 2; const GIVEN: u4 = 3; const HASH: u4 = 4; const TAKES: u4 = 5; const BODY: u4 = 6;
+  const REST: u4 = 7; const LEFT_OUT: u4 = 8; const IF_DEFINED: u4 = 9; const JUDGE: u4 = 10;
+  reg called: u32;               // the macro's name, whose bracket may follow
+  reg called_link: u16;
+  reg brackets: u16;
+  reg new_macro: u16;
+  reg new_name: u32;
+  reg judging: u1;               // the tokens are those of #if
+  reg judged_from: u32;
+  reg defined_bracket: u1;
+  mem group_taken: u1[64];       // of the groups between #if and #endif one was read already
+  reg groups: u6;
+  reg nested: u16;               // of those that are left out
+  reg version: u32;
+  reg is_es: u1;
+  proc begin_reading() {
+    for i: u32 in 0..8192 { name_slot[i] = 0; }
+    names = 1; macros = 1; macros_end = 0; kept_n = 0; deep = 0; links = 1; given_n = 0; back = 0; place = 0; line = 1; own_line = 0; fresh = 1; tokens = 0;
+    groups = 0; judging = 0; version = 110; is_es = 0;
+    reading = WORDS;
+  }
+  // `reading` DONE is told by doing.
+  proc read_token() {
+    match reading {
+      WORDS => {
+        lex();
+        if place >= GLSL_WORDS_BYTES - 1 { reading = PLAIN; }
+      }
+      PLAIN => {
+        if deep == 0 && back == 0 { kept_n = macros_end; links = 1; given_n = 0; }
+        raw();
+        if kind == SIGN && value == 35 && first == 1 { own_line = 1; reading = HASH; }
+        else if kind == END {
+          if judging == 1 { reading = JUDGE; judge_at = judged_from; judge_values = 0; judge_signs = 0; judge_operand = 1; }
+          else if groups != 0 { fail(UNFINISHED); }
+          else { put_token(END, 0); put_token(END, 0); token_at = 0; doing = DECLARING_ALL; }
+        }
+        else if kind == NAME && judging == 1 && value == W_DEFINED { reading = IF_DEFINED; defined_bracket = 0; }
+        else if kind == NAME && value == W_VERSION { put_token(INTEGER, version); }
+        else if kind == NAME && value == W_LINE { put_token(INTEGER, zext(line, 32)); }
+        else if kind == NAME && macro_of[value] != 0 && within(macro_of[value], chain) == 0 {
+          let m: u16 = macro_of[value];
+          if macro_takes[m] == 255 { replace(m, chain, 0); } else { called = value; called_link = chain; reading = BRACKET; }
+        }
+        else { put_token(kind, value); }
+      }
+      BRACKET => {
+        raw();
+        if kind == SIGN && value == 40 { reading = GIVEN; brackets = 0; given_at[given_n] = kept_n; new_macro = given_n; }
+        else { put_token(NAME, called); back = 1; reading = PLAIN; }
+      }
+      GIVEN => {
+        raw();
+        if kind == END { fail(UNFINISHED); }
+        else if kind == SIGN && ((value == 44 && brackets == 0) || (value == 41 && brackets == 0)) {
+          if given_n >= 1022 { fail(TOO_LONG); return; }
+          given_end[given_n] = kept_n;
+          given_at[given_n + 1] = kept_n;
+          given_n = given_n + 1;
+          if value == 41 {
+            let m: u16 = macro_of[called];
+            let n: u16 = given_n - new_macro;
+            if n != zext(macro_takes[m], 16) && !(n == 1 && macro_takes[m] == 0) { fail(OTHER_NUMBER); return; }
+            replace(m, called_link, new_macro);
+            reading = PLAIN;
+          }
+        } else {
+          if kind == SIGN && value == 40 { brackets = brackets + 1; }
+          if kind == SIGN && value == 41 { brackets = brackets - 1; }
+          keep(cat(24'd0, kind, value), chain);
+        }
+      }
+      HASH => { lex(); after_hash(); }
+      TAKES => {
+        // The names that a macro takes: until the body is read, kept_n on holds them.
+        lex();
+        if kind == NAME { given_at[macro_takes[new_macro]] = value; macro_takes[new_macro] = macro_takes[new_macro] + 1; }
+        else if kind == SIGN && value == 41 { reading = BODY; }
+        else if kind == END { fail(UNFINISHED); }
+      }
+      BODY => {
+        lex();
+        if kind == END { macro_end[new_macro] = kept_n; macros_end = kept_n; macro_of[new_name] = new_macro; own_line = 0; reading = PLAIN; }
+        else {
+          var v: u64 = cat(24'd0, kind, value);
+          if kind == NAME && macro_takes[new_macro] != 255 {
+            for i: u8 in 0..64 { if i < macro_takes[new_macro] && given_at[i] == value { v = cat(24'd0, PARAMETER, 24'd0, i); } }
+          }
+          keep(v, ITS_OWN);
+        }
+      }
+      REST => { lex(); if kind == END { own_line = 0; reading = PLAIN; } }
+      LEFT_OUT => {
+        if own_line == 1 { lex(); if kind == END { own_line = 0; } }
+        else {
+          lex();
+          if kind == END { fail(UNFINISHED); return; }
+          if kind == SIGN && value == 35 && first == 1 {
+            own_line = 1;
+            lex();
+            if kind == NAME {
+              if value == W_IF || value == W_IFDEF || value == W_IFNDEF { nested = nested + 1; }
+              else if value == W_ENDIF { if nested == 0 { groups = groups - 1; reading = REST; } else { nested = nested - 1; } }
+              else if value == W_ELSE && nested == 0 && group_taken[groups - 1] == 0 { group_taken[groups - 1] = 1; reading = REST; }
+              else if value == W_ELIF && nested == 0 && group_taken[groups - 1] == 0 { begin_judging(); }
+            }
+          }
+        }
+      }
+      IF_DEFINED => {
+        lex();
+        if kind == SIGN && value == 40 { defined_bracket = 1; }
+        else if kind == NAME { put_token(INTEGER, macro_of[value] != 0 || (value == W_VERSION) || (value == W_GL_ES && is_es == 1) ? 1 : 0); if defined_bracket == 0 { reading = PLAIN; } }
+        else if kind == SIGN && value == 41 { reading = PLAIN; }
+        else { fail(UNFINISHED); }
+      }
+      _ => { judge(); }
+    }
+  }
+  proc begin_judging() { judging = 1; judged_from = tokens; reading = PLAIN; }
+  proc open_group(yes: u1) {
+    if groups == 63 { fail(TOO_LONG); return; }
+    group_taken[groups] = yes;
+    groups = groups + 1;
+    nested = 0;
+    reading = yes == 1 ? REST : LEFT_OUT;
+  }
+  proc after_hash() {
+    reading = REST;
+    if kind == END { own_line = 0; reading = PLAIN; return; }
+    if kind != NAME { return; }
+    if value == W_DEFINE {
+      lex();
+      if kind != NAME { fail(UNFINISHED); return; }
+      if macros == 2047 { fail(TOO_LONG); return; }
+      new_name = value;
+      new_macro = macros;
+      macros = macros + 1;
+      kept_n = macros_end;
+      macro_at[new_macro] = kept_n;
+      if letter(place) == 40 { macro_takes[new_macro] = 0; place = place + 1; reading = TAKES; } else { macro_takes[new_macro] = 255; reading = BODY; }
+    }
+    else if value == W_UNDEF { lex(); if kind == NAME { macro_of[value] = 0; } }
+    else if value == W_IFDEF || value == W_IFNDEF {
+      let no: u1 = value == W_IFNDEF;
+      lex();
+      open_group((macro_of[value] != 0 || value == W_VERSION || (value == W_GL_ES && is_es == 1)) ^ no);
+    }
+    else if value == W_IF { open_group(0); begin_judging(); }
+    else if value == W_ELSE || value == W_ELIF { if groups == 0 { fail(UNFINISHED); return; } nested = 0; reading = LEFT_OUT; }
+    else if value == W_ENDIF { if groups == 0 { fail(UNFINISHED); return; } groups = groups - 1; }
+    else if value == W_THIS_VERSION { lex(); version = value; lex(); if kind == NAME && value == W_ES { is_es = 1; } if kind == END { own_line = 0; reading = PLAIN; } }
+    else if value == W_LINE_IS { lex(); if kind == INTEGER { line = value[15:0] - (version >= 330 || is_es == 1 ? 1 : 0); } }
+    else if value == W_ERROR { fail(ITS_ERROR); }
+  }
+
+  // ----- what #if says
+
+  mem judge_value: u32[64];
+  mem judge_sign: u32[64];
+  reg judge_at: u32;
+  reg judge_values: u6;
+  reg judge_signs: u6;
+  reg judge_operand: u1;         // a number comes next
+  const NEGATIVE: u32 = 1024; const NOT: u32 = 1025; const INVERSE: u32 = 1026;
+  fn strength(s: u32) -> u5 {    // how closely a sign binds; 0 none that stands between two
+    match s {
+      42 | 47 | 37 => { return 12; }
+      43 | 45 => { return 11; }
+      316 | 318 => { return 10; }
+      60 | 62 | 188 | 190 => { return 9; }
+      189 | 161 => { return 8; }
+      38 => { return 7; }
+      94 => { return 6; }
+      124 => { return 5; }
+      294 => { return 4; }
+      350 => { return 3; }
+      380 => { return 2; }
+      NEGATIVE | NOT | INVERSE => { return 13; }
+      _ => { return 0; }
+    }
+    return 0;
+  }
+  proc judge() {
+    if judge_at < tokens {
+      let t: u64 = token[judge_at];
+      let v: u32 = t[31:0];
+      if judge_operand == 1 {
+        judge_at = judge_at + 1;
+        if t[39:32] == SIGN {
+          if judge_signs == 63 { fail(TOO_LONG); return; }
+          judge_sign[judge_signs] = v == 45 ? NEGATIVE : (v == 33 ? NOT : (v == 126 ? INVERSE : v));
+          if v != 43 { judge_signs = judge_signs + 1; }
+        } else {
+          if judge_values == 63 { fail(TOO_LONG); return; }
+          judge_value[judge_values] = t[39:32] == NAME ? 0 : v;
+          judge_values = judge_values + 1;
+          judge_operand = 0;
+        }
+        return;
+      }
+      if judge_signs != 0 && judge_sign[judge_signs - 1] != 40 && strength(judge_sign[judge_signs - 1]) >= strength(v) { judge_one(); return; }
+      judge_at = judge_at + 1;
+      if v == 41 { if judge_signs == 0 { fail(UNFINISHED); return; } judge_signs = judge_signs - 1; return; }
+      if strength(v) == 0 || judge_signs == 63 { fail(UNFINISHED); return; }
+      judge_sign[judge_signs] = v;
+      judge_signs = judge_signs + 1;
+      judge_operand = 1;
+      return;
+    }
+    if judge_signs != 0 { judge_one(); return; }
+    let yes: u1 = judge_value[0] != 0 && judge_values != 0;
+    tokens = judged_from;
+    judging = 0;
+    nested = 0;
+    group_taken[groups - 1] = yes;
+    own_line = 0;
+    reading = yes == 1 ? PLAIN : LEFT_OUT;
+  }
+  proc judge_one() {
+    let s: u32 = judge_sign[judge_signs - 1];
+    judge_signs = judge_signs - 1;
+    if judge_values == 0 { fail(UNFINISHED); return; }
+    let b: u32 = judge_value[judge_values - 1];
+    if s >= NEGATIVE { judge_value[judge_values - 1] = s == NEGATIVE ? 0 - b : (s == NOT ? (b == 0 ? 1 : 0) : ~b); return; }
+    if judge_values == 1 { fail(UNFINISHED); return; }
+    let a: u32 = judge_value[judge_values - 2];
+    judge_values = judge_values - 1;
+    var v: u32 = 0;
+    match s {
+      42 => { v = a * b; }
+      47 => { v = b == 0 ? 0 : quotient(a, b); }
+      37 => { v = b == 0 ? 0 : a - quotient(a, b) * b; }
+      43 => { v = a + b; }
+      45 => { v = a - b; }
+      316 => { v = a << b[4:0]; }
+      318 => { v = sar(a, b[4:0]); }
+      60 => { v = zext(slt(a, b), 32); }
+      62 => { v = zext(sgt(a, b), 32); }
+      188 => { v = zext(sgt(a, b) == 0, 32); }
+      190 => { v = zext(slt(a, b) == 0, 32); }
+      189 => { v = zext(a == b, 32); }
+      161 => { v = zext(a != b, 32); }
+      38 => { v = a & b; }
+      94 => { v = a ^ b; }
+      124 => { v = a | b; }
+      294 => { v = zext(a != 0 && b != 0, 32); }
+      350 => { v = zext((a != 0) ^ (b != 0), 32); }
+      _ => { v = zext(a != 0 || b != 0, 32); }
+    }
+    judge_value[judge_values - 1] = v;
+  }
+  fn quotient(a: u32, b: u32) -> u32 {      // towards 0
+    let q: u32 = (a[31] == 1 ? 0 - a : a) / (b[31] == 1 ? 0 - b : b);
+    return a[31] != b[31] ? 0 - q : q;
+  }
+}

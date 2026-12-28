@@ -1,0 +1,444 @@
+// Drawing with a game's own programs in GLSL (Shader), which machines/glsl compiles and runs. What is drawn waits as pieces, triangles and parallelograms, until the call of
+// the function that draws is done with its step; then the vertex program moves their corners, if there is one, and the pixel program gives the colours of their dots.
+//
+// OpenGL counts the rows of the screen from below, and those of a canvas, as LÖVE uses it, from above: a row that is counted so is called a line here.
+
+extend love {
+  const GL_TEXT: u32 = 131072;
+  const GL_CODE: u32 = 262144;
+  const GL_FIXED: u32 = 131072;
+  const LANES: u32 = 256;
+  const GL_UNITS: u32 = 32;
+  mem gl_text: u8[GL_TEXT];
+  reg gl_text_n: u32;
+  reg gl_task: u2;
+  reg gl_error: u4;
+  reg gl_line: u16;
+  reg gl_wrong: u16;
+  reg gl_vertex: u1;
+  mem gl_code: u64[GL_CODE];
+  reg gl_code_at: u32;
+  reg gl_codes: u32;
+  mem gl_fixed: u32[GL_FIXED];
+  reg gl_fixed_at: u32;
+  reg gl_fixed_n: u16;
+  reg gl_fetch_n: u32;
+  mem gl_r: u32[4096 * LANES];
+  reg gl_lanes: u32;
+  mem gl_given_up: u1[LANES];
+  mem gl_unit_at: u32[GL_UNITS];
+  mem gl_unit_wide: u32[GL_UNITS];
+  mem gl_unit_high: u32[GL_UNITS];
+  mem gl_unit_ways: u8[GL_UNITS];
+  reg gl_symbols: u16;
+  mem gl_symbol_name: u16[4096];
+  mem gl_symbol_what: u8[4096];
+  mem gl_symbol_type: u8[4096];
+  mem gl_symbol_at: u16[4096];
+  mem gl_symbol_way: u8[4096];
+  mem gl_symbol_used: u1[4096];
+  mem gl_name_at: u32[4096];
+  mem gl_name_n: u8[4096];
+  mem gl_more_of: u8[256];
+  mem gl_more_n: u16[256];
+  mem gl_more_first: u16[256];
+  mem gl_member_name: u16[1024];
+  mem gl_member_type: u8[1024];
+  mem gl_member_at: u16[1024];
+  inst gl: glsl(TEXT = GL_TEXT, TOKENS = 65536, CODE = GL_CODE, FIXED_WORDS = GL_FIXED, LANES = LANES, UNITS = GL_UNITS, TEXELS = DOTS, text = gl_text, text_n = gl_text_n, task = gl_task,
+    error = gl_error, line = gl_line, wrong = gl_wrong, is_vertex = gl_vertex, code = gl_code, code_at = gl_code_at, codes = gl_codes, fixed = gl_fixed, fixed_at = gl_fixed_at, fixed_n = gl_fixed_n,
+    fetch_n = gl_fetch_n, r = gl_r, lanes = gl_lanes, given_up = gl_given_up, unit_at = gl_unit_at, unit_wide = gl_unit_wide, unit_high = gl_unit_high, unit_ways = gl_unit_ways,
+    texels = dots, symbols = gl_symbols, symbol_name = gl_symbol_name, symbol_what = gl_symbol_what, symbol_type = gl_symbol_type, symbol_at = gl_symbol_at, symbol_way = gl_symbol_way,
+    symbol_used = gl_symbol_used, name_at = gl_name_at, name_n = gl_name_n, more_of = gl_more_of, more_n = gl_more_n, more_first = gl_more_first, member_name = gl_member_name,
+    member_type = gl_member_type, member_at = gl_member_at);
+
+  // ----- the programs in use. The library knows the registers of their variables.
+
+  reg shading: u1;
+  reg moving: u1;                // there is a vertex program
+  mem stage_code: u32[2];        // of the pixel program, and of the vertex program
+  mem stage_fixed: u32[2];
+  mem stage_fixed_n: u32[2];
+  reg fetched: u2;               // whose constants and uniforms are in the registers: 1 the pixel program's, 2 the vertex program's, 0 neither's
+  reg colour_to: u32;            // where the pixel program leaves its colour, and further ones for further canvases
+  const VARYING: u32 = 64;
+  reg links: u32;                // how many numbers go from the corners to the dots:
+  mem link_from: u16[VARYING];   // where the vertex program leaves each
+  mem link_to: u16[VARYING];     // where the pixel program finds it
+  mem corner_to: u16[4];         // where the vertex program finds the place, the place in the texture, the corner's colour and the colour that is set; 0 it does not ask
+  mem more_target: u32[8];       // further canvases that are drawn into at once
+  reg more_targets: u32;
+
+  // ----- the pieces that wait
+
+  const PIECES: u32 = 16384;
+  const PIECE: u32 = 32;
+  mem piece: u64[PIECES * PIECE];
+  reg pieces: u32;
+  reg piece_at: u32;
+  fn corner_part(i: u32, k: u32) -> u32 { return many == 1 ? pc[i * 4 + k] : ink[k]; }
+  proc keep_piece(n: u32, a: u32, b: u32, c: u32, d: u32) {
+    if pieces == PIECES { return; }
+    let p: u32 = pieces * PIECE;
+    for i: u32 in 0..4 {
+      let k: u32 = i == 0 ? a : (i == 1 ? b : (i == 2 ? c : d));
+      let q: u32 = p + i * 6;
+      piece[q] = px[k];
+      piece[q + 1] = py[k];
+      piece[q + 2] = tex_on == 1 ? f64_div(pu[k], real(tex_w)) : 0;
+      piece[q + 3] = tex_on == 1 ? f64_div(pv[k], real(tex_h)) : 0;
+      piece[q + 4] = cat(corner_part(k, 2), corner_part(k, 1));
+      piece[q + 5] = cat(corner_part(k, 3), corner_part(k, 0));
+    }
+    piece[p + 24] = zext(n, 64);
+    piece[p + 25] = tex_on == 1 ? cat(tex_at, tex_w) : cat(white_at, 32'd1);
+    piece[p + 26] = tex_on == 1 ? cat(24'd0, tex_ways, tex_h) : 1;
+    piece[p + 27] = zext(own_kept, 64);
+    pieces = pieces + 1;
+  }
+  // What is drawn of a Mesh, a SpriteBatch, a ParticleSystem or a Text is given to a vertex program before the matrix, and the matrix with it; all else after the matrix, and one that
+  // changes nothing with it. Of each matrix: its six numbers, and those of the one that undoes it.
+  const KEPT: u32 = 4096;
+  mem kept: u64[KEPT * 12];
+  reg kept_n: u32;
+  reg own_kept: u32;             // the matrix of what is drawn; 0 when it is one that changes nothing
+  mem matrix_to: u16[3];         // where the vertex program has the matrix, that of the picture times it, and that of directions; 0xFFFF it does not ask
+  fn kept_number(k: u32, i: u32) -> u64 { return k == 0 ? (i == 0 || i == 3 || i == 6 || i == 9 ? F_ONE : 0) : kept[k * 12 + i]; }
+  proc keep_matrix() {
+    kept_n = kept_n == KEPT - 1 ? 1 : kept_n + 1;
+    own_kept = kept_n;
+    let k: u32 = (kept_n) * 12;
+    let a: u64 = sum(mat(0), num(0), mat(2), num(1)); let b: u64 = sum(mat(1), num(0), mat(3), num(1));
+    let c: u64 = sum(mat(0), num(2), mat(2), num(3)); let d: u64 = sum(mat(1), num(2), mat(3), num(3));
+    let e: u64 = map_x(num(4), num(5)); let f: u64 = map_y(num(4), num(5));
+    let det: u64 = f64_sub(f64_mul(a, d), f64_mul(b, c));
+    kept[k] = a; kept[k + 1] = b; kept[k + 2] = c; kept[k + 3] = d; kept[k + 4] = e; kept[k + 5] = f;
+    kept[k + 6] = f64_div(d, det); kept[k + 7] = f64_neg(f64_div(b, det)); kept[k + 8] = f64_neg(f64_div(c, det)); kept[k + 9] = f64_div(a, det);
+    kept[k + 10] = f64_div(f64_sub(f64_mul(c, f), f64_mul(d, e)), det); kept[k + 11] = f64_div(f64_sub(f64_mul(b, e), f64_mul(a, f)), det);
+  }
+  proc set_number(m: u32, i: u32, lane: u32, v: u64) { gl_r[(zext(matrix_to[m], 32) + i) * LANES + lane] = f32_from_f64(v); }
+  fn picture_number(i: u32) -> u64 { return f64_from_f32(gl_fixed[stage_fixed[1] + zext(matrix_to[1], 32) + i]); }
+  proc give_matrix(k: u32, lane: u32) {
+    if matrix_to[0] != 0xFFFF { for i: u32 in 0..6 { set_number(0, (i & 1) + (i < 4 ? (i >> 1) * 4 : 12), lane, kept_number(k, i)); } }
+    if matrix_to[1] != 0xFFFF {
+      for i: u32 in 0..6 {
+        let v: u64 = f64_mul(kept_number(k, i), picture_number(i[0] == 0 ? 0 : 5));
+        set_number(1, (i & 1) + (i < 4 ? (i >> 1) * 4 : 12), lane, i < 4 ? v : f64_add(v, picture_number(8 + i)));
+      }
+    }
+    if matrix_to[2] != 0xFFFF {
+      set_number(2, 0, lane, kept_number(k, 6)); set_number(2, 1, lane, kept_number(k, 8)); set_number(2, 3, lane, kept_number(k, 7)); set_number(2, 4, lane, kept_number(k, 9));
+    }
+  }
+  reg white_at: u32;             // a white dot, the texture of what has none
+
+  // ----- pieces become dots
+
+  // What the corners of up to 64 pieces give to their dots, in binary32; and where they are.
+  const GROUP: u32 = LANES / 4;
+  mem given_to: u32[LANES * VARYING];
+  mem group_x: u64[LANES];
+  mem group_y: u64[LANES];
+  mem group_w: u64[LANES];       // 1, or what everything was divided by
+  reg group_from: u32;
+  reg group_to: u32;
+  reg part_done: u2;             // of the group: 0 nothing, 1 the vertex program runs, 2 the corners are known
+  reg open: u1;                  // the planes of the piece are known
+  reg shaded: u1;                // a run of the pixel program is done, or under way
+  reg lines_at: u32;              // the first line of the two that are next
+  reg column: u32;               // where they go on
+  reg lines_end: u32;
+  reg bent: u1;                  // the corners are not all equally far
+  mem level_of: u1[VARYING];     // the number is the same for all corners
+  mem dot_place: u32[LANES];     // in the target, or all ones: a dot that is computed only for its neighbours' sake
+  fn row_of(l: u32) -> u32 { return to_screen == 1 ? target_h - 1 - l : l; }
+  fn ink_number(v: u32) -> u32 { return f32_mul(f32_from_int(0, zext(v, 64)), 0x33800000); }        // 2^-24
+
+  proc shade() {
+    if gl_task != 0 { return; }
+    if shaded == 1 { shaded = 0; if gl_error == 0 { lay_dots(); } }
+    if part_done == 0 {
+      if piece_at == pieces { pieces = 0; piece_at = 0; return; }
+      group_from = piece_at;
+      group_to = pieces - piece_at < GROUP ? pieces : piece_at + GROUP;
+      if moving == 0 { take_corners(); part_done = 2; return; }
+      if fetched != 2 { fetch(1); return; }
+      give_corners();
+      gl_code_at = stage_code[1];
+      gl_lanes = LANES;
+      gl_task = glsl.RUN;
+      part_done = 1;
+      return;
+    }
+    if part_done == 1 { moved_corners(); part_done = 2; }
+    if fetched != 1 { fetch(0); return; }
+    gl_lanes = 0;
+    for n: u32 in 0..4096 { if part_done == 2 && gl_lanes < LANES { next_dots(); } }
+    if gl_lanes == 0 { return; }
+    gl_code_at = stage_code[0];
+    gl_task = glsl.RUN;
+    shaded = 1;
+    spent = spent + gl_lanes;
+  }
+  proc fetch(stage: u32) {
+    gl_fixed_at = stage_fixed[stage];
+    gl_fetch_n = stage_fixed_n[stage];
+    gl_task = glsl.FETCH;
+    fetched = stage == 1 ? 2 : 1;
+  }
+  fn corner_number(q: u32, k: u32) -> u32 {        // the place in the texture, and the colour: four numbers each
+    match k {
+      0 => { return f32_from_f64(piece[q + 2]); } 1 => { return f32_from_f64(piece[q + 3]); } 2 => { return 0; }
+      4 => { return ink_number(piece[q + 4][31:0]); } 5 => { return ink_number(piece[q + 4][63:32]); }
+      6 => { return ink_number(piece[q + 5][31:0]); } 7 => { return ink_number(piece[q + 5][63:32]); }
+      _ => { return 0x3F800000; }
+    }
+    return 0x3F800000;
+  }
+  proc take_corners() {          // no program moves them: link_from says which number of the corner is meant
+    for i: u32 in 0..LANES {
+      let p: u32 = group_from + (i >> 2);
+      if p < group_to {
+        let q: u32 = p * PIECE + zext(i[1:0], 32) * 6;
+        group_x[i] = piece[q]; group_y[i] = piece[q + 1]; group_w[i] = F_ONE;
+        for k: u32 in 0..VARYING { if k < links { given_to[i * VARYING + k] = corner_number(q, zext(link_from[k], 32)); } }
+      }
+    }
+  }
+  proc give_corners() {
+    for i: u32 in 0..LANES {
+      let p: u32 = group_from + (i >> 2);
+      if p < group_to {
+        let q: u32 = p * PIECE + zext(i[1:0], 32) * 6;
+        let m: u32 = piece[p * PIECE + 27][31:0];
+        give_matrix(m, i);
+        for k: u32 in 0..4 {
+          if corner_to[0] != 0 {
+            let v: u64 = f64_add(sum(kept_number(m, 6 + k), piece[q], kept_number(m, 8 + k), piece[q + 1]), kept_number(m, 10 + k));
+            gl_r[(zext(corner_to[0], 32) + k) * LANES + i] = k < 2 ? f32_from_f64(v) : (k == 3 ? 0x3F800000 : 0);
+          }
+          if corner_to[1] != 0 { gl_r[(zext(corner_to[1], 32) + k) * LANES + i] = corner_number(q, k); }
+          if corner_to[2] != 0 { gl_r[(zext(corner_to[2], 32) + k) * LANES + i] = corner_number(q, 4 + k); }
+          if corner_to[3] != 0 { gl_r[(zext(corner_to[3], 32) + k) * LANES + i] = 0x3F800000; }
+        }
+      }
+    }
+  }
+  proc moved_corners() {
+    for i: u32 in 0..LANES {
+      let w: u64 = f64_from_f32(gl_r[(glsl.PLACED + 3) * LANES + i]);
+      let x: u64 = f64_div(f64_from_f32(gl_r[glsl.PLACED * LANES + i]), w);
+      let y: u64 = f64_div(f64_from_f32(gl_r[(glsl.PLACED + 1) * LANES + i]), w);
+      group_w[i] = w;
+      group_x[i] = f64_mul(f64_mul(f64_add(x, F_ONE), F_HALF), real(target_w));
+      let line_y: u64 = f64_mul(f64_mul(f64_add(y, F_ONE), F_HALF), real(target_h));
+      group_y[i] = to_screen == 1 ? f64_sub(real(target_h), line_y) : line_y;
+      for k: u32 in 0..VARYING { if k < links { given_to[i * VARYING + k] = gl_r[zext(link_from[k], 32) * LANES + i]; } }
+    }
+  }
+  proc open_piece() {
+    let g: u32 = (piece_at - group_from) * 4;
+    let q: u32 = piece_at * PIECE;
+    if gl_unit_at[0] != piece[q + 25][63:32] || gl_unit_wide[0] != piece[q + 25][31:0] || gl_unit_ways[0] != piece[q + 26][39:32] {
+      if gl_lanes != 0 { part_done = 3; return; }  // the dots before it are drawn first
+      gl_unit_at[0] = piece[q + 25][63:32]; gl_unit_wide[0] = piece[q + 25][31:0]; gl_unit_high[0] = piece[q + 26][31:0]; gl_unit_ways[0] = piece[q + 26][39:32];
+    }
+    bent = 0;
+    var behind: u1 = 0;
+    for i: u32 in 0..4 {
+      px[i] = group_x[g + i]; py[i] = group_y[g + i];
+      if group_w[g + i] != F_ONE { bent = 1; }
+      if f64_lt(0, group_w[g + i]) == 0 { behind = 1; }
+    }
+    round_corners(4);
+    for k: u32 in 0..VARYING {
+      if k < links {
+        let a: u32 = given_to[g * VARYING + k]; let b: u32 = given_to[(g + 1) * VARYING + k]; let c: u32 = given_to[(g + 2) * VARYING + k];
+        level_of[k] = a == b && a == c;
+        plane(k, over_w(a, g), over_w(b, g + 1), over_w(c, g + 2), 0, 1, 2);
+      }
+    }
+    if bent == 1 { plane(VARYING, f64_div(F_ONE, group_w[g]), f64_div(F_ONE, group_w[g + 1]), f64_div(F_ONE, group_w[g + 2]), 0, 1, 2); }
+    // Its corners in the order that `edge` asks for, and its rows.
+    piece_n = piece[q + 24][31:0];
+    let area: u64 = (sx[1] - sx[0]) * (sy[2] - sy[0]) - (sy[1] - sy[0]) * (sx[2] - sx[0]);
+    backwards = area[63];
+    var upper: u64 = sy[0];
+    var lower: u64 = sy[0];
+    for i: u32 in 1..4 { if i < piece_n { if slt(sy[i], upper) == 1 { upper = sy[i]; } if slt(lower, sy[i]) == 1 { lower = sy[i]; } } }
+    row_first = slt(upper, zext(clip_t, 64) << 8) == 1 ? clip_t : (sgt(upper >> 8, zext(clip_b, 64)) == 1 ? clip_b : (upper >> 8)[31:0]);
+    row_end = slt(zext(clip_b, 64) << 8, lower) == 1 ? clip_b : (lower[63] == 1 ? 0 : (lower >> 8)[31:0] + 1);
+    if row_end > clip_b { row_end = clip_b; }
+    if area == 0 || behind == 1 || row_first >= row_end { piece_at = piece_at + 1; if piece_at == group_to { part_done = 0; } return; }
+    lines_at = (to_screen == 1 ? target_h - row_end : row_first) & 0xFFFFFFFE;
+    lines_end = to_screen == 1 ? target_h - row_first : row_end;
+    column = 0;
+    open = 1;
+  }
+  reg piece_n: u32;
+  reg backwards: u1;
+  reg row_first: u32;
+  reg row_end: u32;
+  fn over_w(v: u32, i: u32) -> u64 { return bent == 1 ? f64_div(f64_from_f32(v), group_w[i]) : f64_from_f32(v); }
+  proc side(i: u32, j: u32, middle: u64) { if backwards == 1 { edge(j, i, middle); } else { edge(i, j, middle); } }
+  // The part of a line that the piece covers: from span_l to before span_r.
+  proc cover(l: u32) {
+    let y: u32 = row_of(l);
+    span_l = clip_l;
+    span_r = clip_r;
+    if l >= target_h || y < row_first || y >= row_end { span_r = 0; return; }
+    let middle: u64 = cat(24'd0, y, 8'd128);
+    side(0, 1, middle);
+    side(1, 2, middle);
+    if piece_n == 4 { side(2, 3, middle); side(3, 0, middle); } else { side(2, 0, middle); }
+    if span_l >= span_r { span_l = 0; span_r = 0; }
+  }
+  // The next dots of two lines, in squares of two by two.
+  proc next_dots() {
+    if open == 0 { open_piece(); return; }
+    if lines_at >= lines_end { open = 0; piece_at = piece_at + 1; if piece_at == group_to { part_done = 0; } return; }
+    cover(lines_at);
+    let l0: u32 = span_l; let r0: u32 = span_r;
+    cover(lines_at + 1);
+    let l1: u32 = span_l; let r1: u32 = span_r;
+    let from: u32 = (r0 == 0 ? l1 : (r1 == 0 || l0 < l1 ? l0 : l1)) & 0xFFFFFFFE;
+    let to: u32 = r0 > r1 ? r0 : r1;
+    if column < from { column = from; }
+    for n: u32 in 0..LANES / 4 {
+      if column >= to { lines_at = lines_at + 2; column = 0; return; }
+      if gl_lanes == LANES { return; }
+      for i: u32 in 0..4 {
+        let x: u32 = column + zext(i[0], 32);
+        let l: u32 = lines_at + zext(i[1], 32);
+        dot_place[gl_lanes + i] = (i[1] == 0 ? x >= l0 && x < r0 : x >= l1 && x < r1) ? row_of(l) * target_w + x : 0xFFFFFFFF;
+        dot_numbers(gl_lanes + i, x, l);
+      }
+      gl_lanes = gl_lanes + 4;
+      column = column + 2;
+    }
+  }
+  proc dot_numbers(at: u32, x: u32, l: u32) {
+    let y: u32 = row_of(l);
+    gl_r[glsl.DOT_PLACE * LANES + at] = f32_add(f32_from_int(0, zext(x, 64)), 0x3F000000);
+    gl_r[(glsl.DOT_PLACE + 1) * LANES + at] = f32_add(f32_from_int(0, zext(l, 64)), 0x3F000000);
+    gl_r[(glsl.DOT_PLACE + 2) * LANES + at] = 0x3F000000;
+    gl_r[(glsl.DOT_PLACE + 3) * LANES + at] = 0x3F800000;
+    let w: u64 = bent == 1 ? f64_div(F_ONE, there_of(VARYING, x, y)) : F_ONE;
+    for k: u32 in 0..VARYING {
+      if k >= links { return; }
+      gl_r[zext(link_to[k], 32) * LANES + at] = level_of[k] == 1 ? given_to[(piece_at - group_from) * 4 * VARYING + k]
+        : f32_from_f64(bent == 1 ? f64_mul(there_of(k, x, y), w) : there_of(k, x, y));
+    }
+  }
+  fn as_byte(v: u32) -> u64 { return zext(f32_add(f32_mul(f32_lt(0, v) == 0 ? 0 : f32_min(v, 0x3F800000), 0x3F7F0000), 0x47000000)[7:0], 64); }
+  proc lay_dots() {
+    if part_done == 3 { part_done = 2; }
+    lay_colour(colour_to);
+    if more_targets != 0 {
+      let first: u32 = target_at;
+      for t: u32 in 0..8 { if t < more_targets { target_at = more_target[t]; lay_colour(colour_to + 4 + 4 * t); } }
+      target_at = first;
+    }
+  }
+  proc lay_colour(from: u32) {
+    let k: u32 = from * LANES;
+    for i: u32 in 0..LANES {
+      if i >= gl_lanes { return; }
+      if dot_place[i] != 0xFFFFFFFF && gl_given_up[i] == 0 {
+        put(dot_place[i], as_byte(gl_r[k + 2 * LANES + i]) | (as_byte(gl_r[k + i]) << 16) | (as_byte(gl_r[k + LANES + i]) << 32) | (as_byte(gl_r[k + 3 * LANES + i]) << 48));
+      }
+    }
+  }
+
+  // ----- what the library asks for
+
+  proc shader_call(f: u8) {
+    match f {
+      110 => {                   // (text, whether it is a vertex program): the error, its line and where the name that is wrong is in the text, or 0, where its steps, its constants and uniforms are, how many those are, how many names it has
+        if second == 0 {
+          let s: u32 = row(0);
+          if text_n(s) > GL_TEXT || gl_code_free == GL_CODE || gl_fixed_free + glsl.FIXED > GL_FIXED { answer_int(0, 1); answer_int(1, 0); give(2); return; }
+          for i: u32 in 0..GL_TEXT { if i < text_n(s) { gl_text[i] = text_byte(s, i); } }
+          gl_text_n = text_n(s);
+          gl_vertex = yes(1);
+          gl_code_at = gl_code_free;
+          gl_fixed_at = gl_fixed_free;
+          gl_task = glsl.COMPILE;
+          fetched = 0;
+          second = 1;
+          return;
+        }
+        answer_int(0, zext(gl_error, 32));
+        if gl_error != 0 { answer_int(1, zext(gl_line, 32)); answer_int(2, gl_name_at[gl_wrong] - glsl.OWN); answer_int(3, zext(gl_name_n[gl_wrong], 32)); give(4); return; }
+        answer_int(1, gl_code_at); answer_int(2, gl_fixed_at); answer_int(3, zext(gl_fixed_n, 32)); answer_int(4, zext(gl_symbols, 32));
+        gl_code_free = gl_code_free + gl_codes;
+        gl_fixed_free = gl_fixed_free + zext(gl_fixed_n, 32);
+        give(5);
+      }
+      111 => {                   // (number): of a name: what it is, its type, its register, its ways, whether it is used, where it is in the text, how long it is
+        let s: u32 = int(0);
+        let n: u32 = zext(gl_symbol_name[s], 32);
+        answer_int(0, zext(gl_symbol_what[s], 32)); answer_int(1, zext(gl_symbol_type[s], 32)); answer_int(2, zext(gl_symbol_at[s], 32)); answer_int(3, zext(gl_symbol_way[s], 32));
+        answer_int(4, zext(gl_symbol_used[s], 32)); answer_int(5, gl_name_at[n] - glsl.OWN); answer_int(6, zext(gl_name_n[n], 32));
+        give(7);
+      }
+      112 => {                   // (number): of an array's type: 1, that of an element, how many there are; of a structure's: 0, its first member, how many there are
+        let t: u32 = int(0);
+        answer_int(0, zext(gl_more_of[t] != 0, 32));
+        answer_int(1, gl_more_of[t] != 0 ? zext(gl_more_of[t], 32) : zext(gl_more_first[t], 32));
+        answer_int(2, zext(gl_more_n[t], 32));
+        give(3);
+      }
+      113 => {                   // (number): of a structure's member: its type, its first register from the structure's on, where its name is in the text, how long it is
+        let m: u32 = int(0);
+        let n: u32 = zext(gl_member_name[m], 32);
+        answer_int(0, zext(gl_member_type[m], 32)); answer_int(1, zext(gl_member_at[m], 32)); answer_int(2, gl_name_at[n] - glsl.OWN); answer_int(3, zext(gl_name_n[n], 32));
+        give(4);
+      }
+      114 => {                   // (where, whether they are whole numbers, up to 16 numbers): to a uniform
+        for i: u32 in 0..16 { if i + 2 < given { gl_fixed[int(0) + i] = yes(1) == 1 ? int(2 + i) : f32_from_f64(num(2 + i)); } }
+        fetched = 0;
+        nothing();
+      }
+      115 => {                   // (from, how many): the same constants and uniforms once more
+        if gl_fixed_free + int(1) > GL_FIXED { answer_int(0, 0); give(1); return; }
+        for i: u32 in 0..1024 { if i < int(1) { gl_fixed[gl_fixed_free + i] = gl_fixed[int(0) + i]; } }
+        answer_int(0, gl_fixed_free);
+        gl_fixed_free = gl_fixed_free + int(1);
+        give(1);
+      }
+      116 => {                   // (steps, constants and uniforms, how many, where the colour is, a white dot; the first three of the vertex program or nil): the programs in use, or none
+        shading = given != 0 && SHADERS != 0;
+        fetched = 0;
+        links = 0;
+        if given != 0 {
+          moving = tag_of(5) != lua.NIL;
+          for i: u32 in 0..2 { stage_code[i] = int(i * 5); stage_fixed[i] = int(i * 5 + 1); stage_fixed_n[i] = int(i * 5 + 2); }
+          colour_to = int(3);
+          white_at = int(4);
+        }
+        nothing();
+      }
+      117 => {                   // (from, to, how many): numbers that go from the corners to the dots
+        for i: u32 in 0..16 { if i < int(2) && links < VARYING { link_from[links] = int(0)[15:0] + i[15:0]; link_to[links] = int(1)[15:0] + i[15:0]; links = links + 1; } }
+        nothing();
+      }
+      118 => { for i: u32 in 0..4 { corner_to[i] = int(i)[15:0]; } nothing(); }
+      119 => {                   // (number, texture): sampler
+        let k: u32 = int(0) & (GL_UNITS - 1);
+        let t: u32 = row(1);
+        gl_unit_at[k] = part_int(t, 2); gl_unit_wide[k] = part_int(t, 3); gl_unit_high[k] = part_int(t, 4); gl_unit_ways[k] = part_int(t, 5)[7:0];
+        nothing();
+      }
+      121 => { for i: u32 in 0..3 { matrix_to[i] = int(i)[15:0]; } nothing(); }
+      122 => { if given == 0 { own_kept = 0; } else { keep_matrix(); } nothing(); }      // (six numbers, or nothing): the matrix of what is drawn next
+      _ => {                     // (where each is): further canvases
+        more_targets = given;
+        for i: u32 in 0..8 { more_target[i] = int(i); }
+        nothing();
+      }
+    }
+  }
+  reg gl_code_free: u32;
+  reg gl_fixed_free: u32;
+}

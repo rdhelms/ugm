@@ -28,7 +28,7 @@
     {
       "id": "functions-answer-as-the-original",
       "subject": "love",
-      "statement": "On the WebAssembly tier (src/wasm.ts), 10 programs print on love the lines that they print on LÖVE 11.5, but for 22 of the 697: 18 lines say how letters look with the settings light and mono of a font, and 4 are messages of errors that name another argument than the original does. The programs print what LÖVE's functions answer and the errors that they raise: those of its modules audio, data, event, filesystem, font, graphics, image, keyboard, math, mouse, sound, system, thread, timer and window. The first 48 bits of the SHA-256 of each line are compared.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), 11 programs print on love the lines that they print on LÖVE 11.5, but for 28 of the 767: 18 lines say how letters look with the settings light and mono of a font, 7 are messages of errors that say something else than the original's, and 3 say that a faulty shader is taken which the original refuses. The programs print what LÖVE's functions answer and the errors that they raise: those of its modules audio, data, event, filesystem, font, graphics, image, keyboard, math, mouse, sound, system, thread, timer and window. The first 48 bits of the SHA-256 of each line are compared.",
       "evidence": "trace",
       "source": {
         "name": "What LÖVE 11.5 prints for the programs ANSWERS of checks/love-programs.ts, recorded by test/love.test.ts, which runs it",
@@ -43,14 +43,14 @@
       "check": "love-answers",
       "expect": {
         "unit": "line",
-        "total": 697,
-        "passing": 675
+        "total": 767,
+        "passing": 739
       }
     },
     {
       "id": "test-pictures-as-the-original",
       "subject": "love",
-      "statement": "On the WebAssembly tier (src/wasm.ts), the third pictures that 4 programs draw on love have the same colour as on LÖVE 11.5 at every dot in 1,026 of 1,200 squares of 40 by 40 dots. The programs draw shapes and lines, text, pictures and canvases, and particles, turned, stretched, cut and mixed in LÖVE's ways. LÖVE drew with Mesa 25.2.8 (llvmpipe), without a graphics card; which colours a dot gets at the edge of a shape or in a stretched picture is the graphics card's choice, so other computers show other colours there. The first 48 bits of the SHA-256 of each square's colours are compared.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the third pictures that 9 programs draw on love have the same colour as on LÖVE 11.5 at every dot in 2,468 of 2,700 squares of 40 by 40 dots. The programs draw shapes and lines, text, pictures and canvases, and particles, turned, stretched, cut and mixed in LÖVE's ways, and four of them draw with 25 shaders. LÖVE drew with Mesa 25.2.8 (llvmpipe), without a graphics card; which colours a dot gets at the edge of a shape or in a stretched picture is the graphics card's choice, so other computers show other colours there. The first 48 bits of the SHA-256 of each square's colours are compared.",
       "evidence": "trace",
       "source": {
         "name": "What LÖVE 11.5 draws for the programs SCENES of checks/love-programs.ts, recorded by test/love.test.ts, which runs it",
@@ -65,8 +65,8 @@
       "check": "love-scenes",
       "expect": {
         "unit": "40-by-40-dot square",
-        "total": 1200,
-        "passing": 1026
+        "total": 2700,
+        "passing": 2468
       }
     },
     {
