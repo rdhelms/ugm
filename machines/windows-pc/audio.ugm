@@ -28,6 +28,17 @@ extend windows_pc {
   mem so_whom: u32[VOICES];
   mem so_value: u32[VOICES];
   mem so_paused: u1[VOICES];
+  // What DirectMusic plays (music.ugm):
+  mem so_of: u32[VOICES];              // the segment, or 0,
+  mem so_state: u32[VOICES];           // the object that tells of it, or 0,
+  mem so_tune: u4[VOICES];             // 1 more than the number of the tune, or 0 for a wave,
+  mem so_turns: u32[VOICES];           // how often it is still played after this time; NEVER: it does not end
+  mem so_first: u1[VOICES];            // and whether another one ends it.
+  mem so_bus: u32[VOICES];             // the voice of the path that it takes, or NEVER
+  mem so_more: u32[VOICES];            // of a path: how loud it is, besides
+  // And with files and packed sound (media.ugm):
+  mem so_media: u32[VOICES];           // the file that it plays, plus 1, or 0
+  mem so_feed: u32[VOICES];            // the feed that unpacks what it plays, plus 1, or 0
   // Those that sound.
   mem sn: u32[VOICES];
   reg sn_n: u32;
@@ -52,10 +63,19 @@ extend windows_pc {
     return v >> h[20:16];
   }
   proc voice_volume(v: u32) {
-    let quiet: u32 = 0 - so_db[v];
-    let pan: u32 = so_pan[v];
+    set_volume(v);
+    if so_bus[v] == NEVER && so_of[v] == 0 { for i: u32 in 0..VOICES { if so_bus[i] == v && so_of[i] != 0 { set_volume(i); } } }
+  }
+  proc set_volume(v: u32) {
+    var quiet: u32 = 0 - so_db[v];
+    var pan: u32 = so_pan[v];
+    let b: u32 = so_bus[v];
+    if b != NEVER { quiet = quiet - so_db[b] - so_more[b]; pan = pan + so_pan[b]; }
+    if so_of[v] != 0 { quiet = quiet - music_db; }
+    if quiet[31] == 1 { quiet = 0; }
     so_l[v] = quieter(quiet + (pan[31] == 0 ? pan : 0));
     so_r[v] = quieter(quiet + (pan[31] == 1 ? 0 - pan : 0));
+    if so_tune[v] != 0 { port_l[zext(so_tune[v], 32) - 1] = so_l[v][16:0]; port_r[zext(so_tune[v], 32) - 1] = so_r[v][16:0]; }
   }
   proc voice_rate(v: u32, hz: u32) {
     so_rate[v] = hz;
@@ -84,6 +104,14 @@ extend windows_pc {
     so_head[v] = 0;
     so_done[v] = 0;
     so_paused[v] = 0;
+    so_of[v] = 0;
+    so_state[v] = 0;
+    so_tune[v] = 0;
+    so_bus[v] = NEVER;
+    so_more[v] = 0;
+    so_turns[v] = 0;
+    so_media[v] = 0;
+    so_feed[v] = 0;
   }
   proc voice_form(v: u32, p: u32) {    // the form (WAVEFORMATEX) at p
     so_two[v] = g16(p + 2) > 1;
@@ -98,10 +126,14 @@ extend windows_pc {
   proc sound_tick() {
     // 3,200,000 ticks for 44,100 moments.
     sounded = 0;
+    if tunes_n != 0 { song_tick(); }
+    if feeds_n != 0 || jb_on != 0 { feed_tick(); }
     if sound_t + 441 >= TICKS_MS * 10 {
       sound_t = sound_t + 441 - TICKS_MS * 10;
-      heard_l = loud(sum_l);
-      heard_r = loud(sum_r);
+      heard_l = loud(sum_l + notes_l);
+      heard_r = loud(sum_r + notes_r);
+      notes_next = 1;
+      if tunes_n != 0 { song_moment(); }
       sounded = 1;
       sum_l = 0;
       sum_r = 0;
@@ -117,9 +149,9 @@ extend windows_pc {
     let n: u32 = so_n[v] >> unit[4:0];
     if so_on[v] == 0 { return; }
     let i: u32 = so_place[v];
-    if i >= n { voice_ends(v); return; }
+    if i >= n { if so_feed[v] != 0 { so_place[v] = i - n; } voice_ends(v); return; }
     var j: u32 = i + 1;
-    if j >= n { j = so_loops[v] == 1 ? 0 : i; }
+    if j >= n { j = so_loops[v] == 1 || (so_of[v] != 0 && so_turns[v] != 0) ? 0 : i; }
     let f: u32 = zext(so_part[v][15:4], 32);
     let l0: u32 = sample(v, i, 0);
     let l1: u32 = sample(v, j, 0);
@@ -144,6 +176,23 @@ extend windows_pc {
   }
   proc set_event(h: u32) { if kind_of(h) == H_EVENT { h_a[h >> 2] = 1; look = 1; turn_due = 1; } }
   proc voice_ends(v: u32) {
+    if so_feed[v] != 0 {
+      turn_feed(v);
+      if got == 1 { return; }
+      so_place[v] = 0;
+      so_loops[v] = 0;
+      so_turns[v] = 0;
+    }
+    if so_media[v] != 0 {
+      if so_loops[v] == 0 { media_ends(so_media[v] - 1); return; }
+      if so_tune[v] != 0 { rewind_song(zext(so_tune[v], 32) - 1, 0); return; }
+    }
+    if so_of[v] != 0 {
+      if so_turns[v] == 0 { end_playing(v); return; }
+      if so_turns[v] != NEVER { so_turns[v] = so_turns[v] - 1; }
+      if so_tune[v] != 0 { rewind_song(zext(so_tune[v], 32) - 1, 0); } else if so_place[v] >= so_n[v] >> voice_unit(v)[4:0] { so_place[v] = 0; }
+      return;
+    }
     if so_wave[v] == 1 {
       // The next piece that waits.
       let p: u32 = so_head[v];
@@ -162,6 +211,7 @@ extend windows_pc {
     if v == ps_voice && ps_made != 0 { free_block_at(ps_made); ps_made = 0; }
   }
   proc sound_ms() {
+    if md_n_used != 0 { media_ms(); }
     for i: u32 in 0..CLOCKS_N { if ck_on[i] == 1 { if ck_at[i] == ms {
       if ck_kind[i][5:4] == 1 { set_event(ck_f[i]); }
       else if ck_kind[i][5:4] == 2 { set_event(ck_f[i]); }
@@ -229,6 +279,8 @@ extend windows_pc {
     if n == 0 { free_block_at(a - 16); }
   }
   proc hear_call() {
+    if call >= Graph_AddFilter { graph_call(); return; }
+    if call >= MLoad_GetObject { music_call(); return; }
     let c: u32 = arg(0);
     let v: u32 = g32(c + C_A) & (VOICES - 1);
     match call {
@@ -444,9 +496,9 @@ extend windows_pc {
         p32(h + RI_NEXT, place + n);
         give(n);
       }
-      mmioSeek => {
-        let to: u32 = arg(1) + (arg(2) == 0 ? 0 : (arg(2) == 1 ? place - first : last - first));
-        if to > last - first { give(NEVER); return; }
+      mmioSeek => {                    // from the start, from where it is, or so far before the end
+        let to: u32 = arg(2) == 0 ? arg(1) : (arg(2) == 1 ? place - first + arg(1) : last - first - arg(1));
+        if to[31] == 1 { give(NEVER); return; }
         p32(h + RI_NEXT, first + to);
         give(to);
       }
@@ -612,15 +664,18 @@ extend windows_pc {
       waveOutGetVolume => { p32(arg(1), good == 1 ? (min(so_r[v], 65535) << 16) | min(so_l[v], 65535) : NEVER); give(0); }
       waveOutGetErrorText | mciGetErrorString => { if arg(2) != 0 { p16(arg(1), 0); } give(0); }
       waveOutMessage => { give(8); }
-      waveInGetNumDevs | midiOutGetNumDevs | midiInGetNumDevs | mixerGetNumDevs | auxGetNumDevs | joyGetNumDevs => { give(0); }
+      waveInGetNumDevs | midiInGetNumDevs | mixerGetNumDevs | auxGetNumDevs | joyGetNumDevs => { give(0); }
       joyGetPos | joyGetPosEx | joyGetDevCaps | joySetCapture | joySetThreshold | joyReleaseCapture => { give(167); }
-      midiOutGetDevCaps | midiOutOpen | mixerOpen | mixerGetDevCaps | mixerGetID => { give(2); }
-      mixerGetLineInfo | mixerGetLineControls | mixerGetControlDetails | mixerSetControlDetails | mixerMessage => { give(5); }
-      midiOutClose | midiOutShortMsg | midiOutLongMsg | midiOutReset | midiOutPrepareHeader | midiOutUnprepareHeader | midiOutSetVolume | midiOutGetVolume | mixerClose => { give(5); }
-      mciSendCommand | mciSendString => { give(266); }
+      midiOutGetNumDevs | midiOutGetDevCaps | midiOutOpen | midiOutClose | midiOutShortMsg | midiOutLongMsg | midiOutReset | midiOutPrepareHeader | midiOutUnprepareHeader | midiOutSetVolume
+        | midiOutGetVolume | midiOutGetErrorText => { notes_call(); }
+      mixerOpen | mixerGetDevCaps | mixerGetID | waveInOpen | waveInGetDevCaps => { give(2); }
+      mixerGetLineInfo | mixerGetLineControls | mixerGetControlDetails | mixerSetControlDetails | mixerMessage | waveInClose | waveInPrepareHeader | waveInUnprepareHeader
+        | waveInAddBuffer | waveInStart | waveInStop | waveInReset | waveInGetPosition => { give(5); }
+      mixerClose => { give(5); }
+      mciSendCommand | mciSendString => { mci_call(); }
       PlaySound | sndPlaySound => { play_sound(); }
       mmioOpen | mmioClose | mmioRead | mmioSeek | mmioDescend | mmioAscend | mmioGetInfo | mmioSetInfo | mmioAdvance => { riff_call(); }
-      mmioStringToFOURCC => { load_text(0, h, wide); for i: u32 in 0..4 { if tn[0] < 4 { add_char(0, 32); } } give(cat(t[3][7:0], t[2][7:0], t[1][7:0], t[0][7:0])); }
+      mmioStringToFOURCC => { load_text(0, h, wide); for i: u32 in 0..4 { if tn[0] < 4 { add_char(0, 32); } if arg(1)[4] == 1 { t[i] = upper(t[i]); } } give(cat(t[3][7:0], t[2][7:0], t[1][7:0], t[0][7:0])); }
       _ => { no_call(); }
     }
   }
@@ -632,6 +687,7 @@ extend windows_pc {
         if ps_voice == NEVER { take_voice(); if got == VOICES { give(0); return; } ps_voice = got; }
         if so_on[ps_voice] == 1 && how[4] == 1 { give(0); return; }
         so_on[ps_voice] = 0;
+        leave_feed(ps_voice);
         list_voices();
         if ps_made != 0 { free_block_at(ps_made); ps_made = 0; }
         if arg(0) == 0 { give(1); return; }
@@ -665,22 +721,11 @@ extend windows_pc {
       }
       2 => { step = 3; }
       3 => {
-        // The parts of a .wav file: its form, and the sound.
-        let p: u32 = k[0];
-        if g32(p) != 0x46464952 { give(0); return; }
-        var a: u32 = p + 12;
-        let e: u32 = p + 8 + g32(p + 4);
-        so_n[ps_voice] = 0;
-        for i: u32 in 0..32 {
-          if a < e {
-            if g32(a) == 0x20746D66 { voice_form(ps_voice, a + 8); if g16(a + 8) != 1 { give(0); return; } }
-            if g32(a) == 0x61746164 { so_at[ps_voice] = a + 8; so_n[ps_voice] = min(g32(a + 4), e - a - 8); }
-            a = a + 8 + ((g32(a + 4) + 1) & 0xFFFFFFFE);
-          }
-        }
-        so_place[ps_voice] = 0;
-        so_part[ps_voice] = 0;
+        read_riff(k[0], k[0] + 8 + g32(k[0] + 4));
+        if riff_form == 0 { give(0); return; }
         so_loops[ps_voice] = how[3];
+        put_wave(ps_voice, riff_form, riff_at, riff_n, 0);
+        if got == 0 { give(0); return; }
         so_on[ps_voice] = 1;
         list_voices();
         if how[0] == 1 { give(1); return; }

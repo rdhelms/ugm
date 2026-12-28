@@ -100,17 +100,17 @@ extend windows_pc {
           give(k[0] == 0 ? NEVER : k[0]);
         }
       }
-      ReadFile | _lread => {
+      ReadFile | _lread | _hread => {
         if step == 0 {
           let h: u32 = arg(0);
           if kind_of(h) != H_FILE {
             if call == ReadFile { p32_if(arg(3), 0); }
-            fail(call == _lread ? NEVER : (kind_of(h) == H_CONSOLE ? 1 : 0), ERR_HANDLE);
+            fail(call != ReadFile ? NEVER : (kind_of(h) == H_CONSOLE ? 1 : 0), ERR_HANDLE);
             return;
           }
           if h_c[h >> 2][31] == 0 && h_c[h >> 2][28] == 0 {
             if call == ReadFile { p32_if(arg(3), 0); }
-            fail(call == _lread ? NEVER : 0, ERR_DENIED);
+            fail(call != ReadFile ? NEVER : 0, ERR_DENIED);
             return;
           }
           if call == ReadFile && arg(4) != 0 { h_b[h >> 2] = g32(arg(4) + 8); }
@@ -124,7 +124,7 @@ extend windows_pc {
           give(k[0]);
         }
       }
-      WriteFile | _lwrite => {
+      WriteFile | _lwrite | _hwrite => {
         let h: u32 = arg(0);
         match step {
           0 => {

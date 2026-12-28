@@ -1,0 +1,517 @@
+// Packed sound, and files of sound and music. A piece of packed sound is a block of ADPCM (machines/adpcm) or a frame of MP3
+// (machines/mp3). A job turns the pieces between two places of the program's memory into samples of 16 bits at a third. A voice
+// that plays packed sound has a feed: two halves of memory that jobs fill in turn while the other half is heard.
+// A file that is played as a whole (.wav, .mp3, .mid) is one of MEDIA, by whichever functions a program asks for it: those of mci…
+// (winmm), or the objects of DirectShow.
+//
+// Left out: discs of music and pictures that move, the filters of DirectShow one by one, and packing sound.
+
+extend windows_pc {
+  // ----- jobs -------------------------------------------------------------------------------------------------------
+
+  const TAG_PLAIN: u32 = 1;            // the forms of samples that a WAVEFORMATEX names: as they are,
+  const TAG_MICROSOFT: u32 = 2;        // ADPCM of Microsoft's and of the IMA,
+  const TAG_IMA: u32 = 17;
+  const TAG_LAYER_3: u32 = 85;         // and MP3
+  fn form_tag(p: u32) -> u32 { let n: u32 = g16(p); return n == 0xFFFE ? g16(p + 24) : n; }
+  fn is_packed(tag: u32) -> u1 { return tag == TAG_MICROSOFT || tag == TAG_IMA || tag == TAG_LAYER_3; }
+  // How many moments a piece of `size` bytes has.
+  fn piece_moments(p: u32, size: u32) -> u32 {
+    let both: u1 = g16(p + 2) > 1;
+    let tag: u32 = form_tag(p);
+    if tag == TAG_LAYER_3 { return g32(p + 4) >= 32000 ? 1152 : 576; }
+    if size < 14 { return 0; }
+    return tag == TAG_IMA ? (both == 1 ? size - 7 : size * 2 - 7) : (both == 1 ? size - 12 : size * 2 - 12);
+  }
+
+  const JB_FIND: u3 = 1;
+  const JB_TAKE: u3 = 2;
+  const JB_MAKE: u3 = 3;
+  const JB_PUT: u3 = 4;
+  reg jb_on: u3;                       // 0: there is none
+  reg jb_for: u32;                     // the feed that it is for, plus 1, or 0: a call
+  reg jb_asked: u1;                    // a call waits to begin one
+  reg jb_form: u32;
+  reg jb_tag: u32;
+  reg jb_two: u1;
+  reg jb_whole: u1;                    // a last piece that is not whole is left
+  reg jb_from: u32;                    // the next piece, and where the pieces end
+  reg jb_end: u32;
+  reg jb_to: u32;                      // where the next samples go, and where there is no more room
+  reg jb_most: u32;
+  reg jb_slot: u32;                    // which of the sounds of MP3 it is
+  reg jb_fresh: u1;                    // it begins
+  reg jb_skip: u32;                    // so many pieces first are not turned into samples
+  reg jb_seen: u32;                    // how many pieces were found
+  reg jb_head: u32;                    // the head of the first frame of MP3
+  reg jb_sure: u1;                     // the frame before was one
+  reg jb_n: u32;
+  reg jb_i: u32;
+
+  mem coded: u8[8192];
+  mem bl_near: u32[256];
+  mem bl_far: u32[256];
+  mem bl_made: u16[16384];
+  reg bl_task: u1;
+  reg bl_made_n: u32;
+  reg bl_microsoft: u1;
+  inst blocks: adpcm(FROM = 8192, source = coded, task = bl_task, size = jb_n, two = jb_two, microsoft = bl_microsoft, near = bl_near, far = bl_far, made = bl_made, made_n = bl_made_n) clock block_works;
+  mem fr_made: u16[2304];
+  reg fr_task: u1;
+  reg fr_from: u32;
+  reg fr_fresh: u1;
+  reg fr_made_n: u32;
+  inst layer_3: mp3(FROM = 8192, VOICES = FEEDS, source = coded, task = fr_task, from = fr_from, limit = jb_n, voice = jb_slot, fresh = fr_fresh, made = fr_made, made_n = fr_made_n) clock frame_works;
+
+  proc begin_unpacking(form: u32, from: u32, end: u32, to: u32, most: u32, slot: u32, fresh: u1) {
+    jb_on = JB_FIND;
+    jb_form = form;
+    jb_tag = form == 0 ? TAG_LAYER_3 : form_tag(form);
+    jb_two = form == 0 ? 0 : g16(form + 2) > 1;
+    jb_from = from;
+    jb_end = end;
+    jb_to = to;
+    jb_most = most;
+    jb_slot = slot;
+    jb_fresh = fresh;
+    jb_whole = 0;
+    jb_skip = 0;
+    jb_seen = 0;
+    jb_head = 0;
+    jb_sure = 0;
+  }
+  proc end_unpacking() {
+    jb_on = 0;
+    if jb_for != 0 { feed_got(jb_for - 1); }
+  }
+  proc find_frame() {
+    if jb_from + 4 > jb_end { end_unpacking(); return; }
+    let h: u32 = be32(jb_from);
+    if h[31:8] == 0x494433 {           // ID3: words about the file, before its sound
+      jb_from = jb_from + 10 + (g8(jb_from + 6) << 21) + (g8(jb_from + 7) << 14) + (g8(jb_from + 8) << 7) + g8(jb_from + 9);
+      return;
+    }
+    let n: u32 = mp3_frame_size(h);
+    // The first frame counts as one only when another follows it.
+    if n == 0 || (jb_sure == 0 && jb_from + n + 4 <= jb_end && mp3_frame_size(be32(jb_from + n)) == 0) { jb_from = jb_from + 1; jb_sure = 0; return; }
+    if jb_from + n > jb_end { end_unpacking(); return; }
+    jb_sure = 1;
+    if jb_seen == 0 { jb_head = h; }
+    if jb_skip != 0 { jb_skip = jb_skip - 1; jb_seen = jb_seen + 1; jb_from = jb_from + n; return; }
+    take_piece(n, mp3_frame_rate(h) >= 32000 ? 1152 : 576);
+  }
+  proc find_block() {
+    let whole: u32 = g16(jb_form + 12);
+    let n: u32 = min(whole, jb_end - jb_from);
+    if n < 14 || n > 8192 || (jb_whole == 1 && n < whole) { end_unpacking(); return; }
+    if jb_tag != TAG_MICROSOFT && n < whole { jb_from = jb_end; end_unpacking(); return; }      // Windows leaves out what is no whole block
+    if jb_skip != 0 { jb_skip = jb_skip - 1; jb_seen = jb_seen + 1; jb_from = jb_from + n; return; }
+    take_piece(n, piece_moments(jb_form, n));
+  }
+  proc take_piece(n: u32, moments: u32) {
+    if jb_to + (moments << (jb_two == 1 ? 5'd2 : 5'd1)) > jb_most { end_unpacking(); return; }
+    jb_seen = jb_seen + 1;
+    jb_n = n;
+    jb_i = 0;
+    jb_on = JB_TAKE;
+  }
+  proc unpack_tick() {
+    match jb_on {
+      JB_FIND => {
+        if bl_task == 1 || fr_task == 1 { return; }    // with a piece of a job that was given up
+        for i: u32 in 0..8 { if jb_on == JB_FIND { if jb_tag == TAG_LAYER_3 { find_frame(); } else { find_block(); } } }
+      }
+      JB_TAKE => {
+        for i: u32 in 0..16 {
+          if jb_i < jb_n {
+            var w: u32 = g32(jb_from + jb_i);
+            for j: u32 in 0..4 { coded[jb_i + j] = w[7:0]; w = w >> 8; }
+            jb_i = jb_i + 4;
+          }
+        }
+        if jb_i < jb_n { return; }
+        jb_on = JB_MAKE;
+        if jb_tag == TAG_LAYER_3 {
+          fr_from = 0;
+          fr_fresh = jb_fresh;
+          fr_task = 1;
+        } else {
+          bl_microsoft = jb_tag == TAG_MICROSOFT;
+          if jb_tag == TAG_MICROSOFT {
+            for i: u32 in 0..32 { if i < g16(jb_form + 20) { bl_near[i] = s16(jb_form + 22 + (i << 2)); bl_far[i] = s16(jb_form + 24 + (i << 2)); } }
+          }
+          bl_task = 1;
+        }
+        jb_fresh = 0;
+      }
+      JB_MAKE => { if bl_task == 0 && fr_task == 0 { jb_on = JB_PUT; jb_i = 0; } }
+      _ => {
+        let moments: u32 = jb_tag == TAG_LAYER_3 ? fr_made_n : bl_made_n;
+        for i: u32 in 0..16 {
+          if jb_i < moments {
+            if jb_two == 1 {
+              if jb_tag == TAG_LAYER_3 { p32(jb_to, cat(fr_made[jb_i * 2 + 1], fr_made[jb_i * 2])); } else { p32(jb_to, cat(bl_made[jb_i * 2 + 1], bl_made[jb_i * 2])); }
+              jb_to = jb_to + 4;
+            } else {
+              p16(jb_to, jb_tag == TAG_LAYER_3 ? zext(fr_made[jb_i * 2], 32) : zext(bl_made[jb_i], 32));
+              jb_to = jb_to + 2;
+            }
+            jb_i = jb_i + 1;
+          }
+        }
+        if jb_i >= moments { jb_from = jb_from + jb_n; jb_on = JB_FIND; }
+      }
+    }
+  }
+
+  // ----- feeds ------------------------------------------------------------------------------------------------------
+
+  const FEEDS: u32 = 16;
+  const FEED_HALF: u32 = 36864;             // the bytes of a half: 8 frames of MP3
+  mem fe_used: u1[FEEDS];
+  mem fe_form: u32[FEEDS];
+  mem fe_first: u32[FEEDS];            // the packed sound, where its next piece is, and its end
+  mem fe_next: u32[FEEDS];
+  mem fe_end: u32[FEEDS];
+  mem fe_skip: u32[FEEDS];
+  mem fe_ring: u32[FEEDS];             // the two halves
+  mem fe_made: u32[FEEDS];             // how many halves were filled, and how many began to be heard
+  mem fe_heard: u32[FEEDS];
+  mem fe_len: u32[FEEDS * 2];          // the bytes in each
+  mem fe_again: u1[FEEDS * 2];         // it begins the sound again
+  mem fe_lap: u1[FEEDS];               // so does the half that is filled next
+  mem fe_fresh: u1[FEEDS];
+  mem fe_over: u1[FEEDS];              // no more comes
+  mem fe_turns: u32[FEEDS];            // how often the sound still begins again
+  mem fe_done: u32[FEEDS];             // the moments of the sound before the half that is heard
+  reg feeds_n: u32;
+  reg feed_i: u32;
+
+  proc feed_tick() {
+    if jb_on != 0 { unpack_tick(); return; }
+    if jb_asked == 1 { return; }
+    let f: u32 = feed_i;
+    feed_i = (feed_i + 1) % FEEDS;
+    if fe_used[f] == 0 || fe_over[f] == 1 || fe_made[f] >= (fe_heard[f] == 0 ? 2 : fe_heard[f] + 1) { return; }
+    let to: u32 = fe_ring[f] + (fe_made[f][0] == 1 ? FEED_HALF : 0);
+    begin_unpacking(fe_form[f], fe_next[f], fe_end[f], to, to + FEED_HALF, f, fe_fresh[f]);
+    jb_skip = fe_skip[f];
+    jb_for = f + 1;
+  }
+  proc feed_got(f: u32) {
+    let h: u32 = f * 2 + (fe_made[f] & 1);
+    let n: u32 = jb_to - (jb_most - FEED_HALF);
+    fe_next[f] = jb_from;
+    fe_skip[f] = 0;
+    if n != 0 {
+      fe_len[h] = n;
+      fe_again[h] = fe_lap[f];
+      fe_lap[f] = 0;
+      fe_fresh[f] = 0;
+      fe_made[f] = fe_made[f] + 1;
+    } else if fe_turns[f] == 0 || fe_lap[f] == 1 || fe_made[f] == 0 {
+      fe_over[f] = 1;
+    } else {
+      if fe_turns[f] != NEVER { fe_turns[f] = fe_turns[f] - 1; }
+      fe_next[f] = fe_first[f];
+      fe_fresh[f] = 1;
+      fe_lap[f] = 1;
+    }
+  }
+  // Voice v plays the n bytes of sound at `bytes_at`, whose form is told at `form`, from a moment on. got: 1, or 0 if it cannot.
+  proc put_wave(v: u32, form: u32, bytes_at: u32, n: u32, moment: u32) {
+    let tag: u32 = form_tag(form);
+    leave_feed(v);
+    so_part[v] = 0;
+    so_place[v] = moment;
+    got = 1;
+    if tag == TAG_PLAIN { voice_form(v, form); so_at[v] = bytes_at; so_n[v] = n; return; }
+    let each: u32 = piece_moments(form, g16(form + 12));
+    var f: u32 = FEEDS;
+    for i: u32 in 0..FEEDS { if f == FEEDS && fe_used[i] == 0 { f = i; } }
+    if is_packed(tag) == 0 || each == 0 || f == FEEDS { got = 0; return; }
+    take_block(FEED_HALF * 2);
+    if got == 0 { return; }
+    let ring: u32 = got;
+    got = 1;
+    voice_form(v, form);
+    so_deep[v] = 1;
+    so_at[v] = ring;
+    so_n[v] = 0;
+    so_place[v] = moment % each;
+    so_feed[v] = f + 1;
+    feeds_n = feeds_n + 1;
+    fe_used[f] = 1;
+    fe_form[f] = form;
+    fe_first[f] = bytes_at;
+    fe_next[f] = bytes_at;
+    fe_end[f] = bytes_at + n;
+    fe_skip[f] = moment / each;
+    fe_done[f] = moment - moment % each;
+    fe_ring[f] = ring;
+    fe_made[f] = 0;
+    fe_heard[f] = 0;
+    fe_lap[f] = 0;
+    fe_fresh[f] = 1;
+    fe_over[f] = 0;
+    fe_turns[f] = so_loops[v] == 1 ? NEVER : so_turns[v];
+  }
+  proc leave_feed(v: u32) {
+    if so_feed[v] == 0 { return; }
+    let f: u32 = so_feed[v] - 1;
+    if jb_on != 0 && jb_for == f + 1 { jb_on = 0; }
+    so_feed[v] = 0;
+    so_n[v] = 0;
+    fe_used[f] = 0;
+    feeds_n = feeds_n - 1;
+    free_block_at(fe_ring[f]);
+  }
+  // What voice v heard of its feed has ended: the other half comes next. got: 0 if there is no more.
+  proc turn_feed(v: u32) {
+    let f: u32 = so_feed[v] - 1;
+    fe_done[f] = fe_done[f] + (so_n[v] >> voice_unit(v)[4:0]);
+    so_n[v] = 0;
+    got = 1;
+    if fe_made[f] == fe_heard[f] { got = fe_over[f] == 1 ? 0 : 1; return; }
+    let h: u32 = fe_heard[f] & 1;
+    fe_heard[f] = fe_heard[f] + 1;
+    so_at[v] = fe_ring[f] + h * FEED_HALF;
+    so_n[v] = fe_len[f * 2 + h];
+    if fe_again[f * 2 + h] == 1 {
+      fe_done[f] = 0;
+      if so_turns[v] != NEVER && so_turns[v] != 0 { so_turns[v] = so_turns[v] - 1; }
+    }
+  }
+  fn moments_heard(v: u32) -> u32 { return (so_feed[v] == 0 ? 0 : fe_done[so_feed[v] - 1]) + so_place[v]; }
+
+  // ----- files ------------------------------------------------------------------------------------------------------
+
+  const MEDIA: u32 = 16;
+  mem md_used: u1[MEDIA];
+  mem md_voice: u32[MEDIA];
+  mem md_block: u32[MEDIA];            // the file, behind 64 bytes for a form
+  mem md_form: u32[MEDIA];             // 0: it is a MIDI file
+  mem md_at: u32[MEDIA];               // its samples or its notes
+  mem md_n: u32[MEDIA];
+  mem md_ms: u32[MEDIA];               // its length
+  mem md_state: u2[MEDIA];
+  const MD_STILL: u2 = 0;
+  const MD_PLAYS: u2 = 1;
+  const MD_WAITS: u2 = 2;
+  mem md_place: u32[MEDIA];            // where it stands while it does not play
+  mem md_until: u32[MEDIA];            // where it stops, or NEVER
+  mem md_pace: u32[MEDIA];             // 65536: as fast as the file says
+  mem md_graph: u32[MEDIA];            // the graph of DirectShow that is told of its end, or 0,
+  mem md_window: u32[MEDIA];           // and the window that mci… tells
+  reg md_n_used: u32;
+
+  const NOT_THERE: u32 = 0xFFFFFFFE;
+  // The file that text 0 names is read, in steps from 100 on (open_step), and then the call goes on with step `then`.
+  // k[12]: its number in MEDIA, or NOT_THERE, or NEVER when it is none that can be played. k[10]: the block, k[11]: the file.
+  proc open_media(then: u8) {
+    k[13] = zext(then, 32);
+    k[12] = NOT_THERE;
+    make_path(0);
+    let f: u32 = find_path(path_n);
+    if f == FILES_N { step = then; return; }
+    k[11] = f;
+    step = 100;
+    bring(f);
+  }
+  proc open_fails() {
+    let m: u32 = k[12];
+    if m < MEDIA { close_media(m); } else { free_block_at(k[10]); }
+    k[12] = NEVER;
+    step = k[13][7:0];
+  }
+  proc open_step() {
+    let m: u32 = k[12];
+    match step {
+      100 => {
+        k[12] = NEVER;
+        take_block(f_size[k[11]] + 64);
+        if got == 0 { step = k[13][7:0]; return; }
+        k[10] = got;
+        step = 101;
+        carry(READ, got + 64, f_at[k[11]], f_size[k[11]]);
+      }
+      101 => {
+        var n: u32 = MEDIA;
+        for i: u32 in 0..MEDIA { if n == MEDIA && md_used[i] == 0 { n = i; } }
+        if n == MEDIA { open_fails(); return; }
+        take_voice();
+        if got == VOICES { open_fails(); return; }
+        so_media[got] = n + 1;
+        k[12] = n;
+        md_used[n] = 1;
+        md_n_used = md_n_used + 1;
+        md_voice[n] = got;
+        md_block[n] = k[10];
+        md_state[n] = MD_STILL;
+        md_place[n] = 0;
+        md_until[n] = NEVER;
+        md_pace[n] = 65536;
+        md_graph[n] = 0;
+        md_window[n] = 0;
+        md_ms[n] = 0;
+        let p: u32 = k[10] + 64;
+        let e: u32 = p + f_size[k[11]];
+        read_riff(p, e);
+        md_form[n] = riff_form;
+        md_at[n] = riff_at;
+        md_n[n] = riff_n;
+        if riff_form == 0 && riff_notes == 0 { md_at[n] = p; md_n[n] = e - p; }
+        step = riff_notes == 1 ? 102 : (riff_form != 0 && form_tag(riff_form) != TAG_LAYER_3 ? 105 : 103);
+      }
+      102 => {                         // how long the notes last
+        begin_song(md_voice[m], md_at[m], md_n[m], 0);
+        if got == TUNES { return; }
+        tu_until[got] = NEVER;
+        tu_measured[got] = 1;
+        k[14] = got;
+        step = 104;
+      }
+      103 => {                         // how many frames there are
+        jb_asked = 1;
+        if jb_on != 0 { return; }
+        jb_asked = 0;
+        begin_unpacking(0, md_at[m], md_at[m] + md_n[m], 0, 0, 0, 1);
+        jb_for = 0;
+        jb_skip = NEVER;
+        k[14] = NEVER;
+        step = 104;
+      }
+      104 => {
+        if k[14] != NEVER {
+          if tu_on[k[14]] == 1 { return; }
+          md_ms[m] = moments_ms(tu_moments[k[14]]);
+        } else {
+          if jb_on != 0 { return; }
+          if jb_seen == 0 { open_fails(); return; }
+          let hz: u32 = mp3_frame_rate(jb_head);
+          let p: u32 = md_block[m];
+          if md_form[m] == 0 {
+            p16(p, TAG_LAYER_3);
+            p16(p + 2, jb_head[7:6] == 3 ? 1 : 2);
+            p32(p + 4, hz);
+            p32(p + 8, 16000);
+            p16(p + 12, 1);
+            p32(p + 14, 0);
+            md_form[m] = p;
+          }
+          md_ms[m] = ((zext(jb_seen, 64) * (hz >= 32000 ? 1152000 : 576000)) / zext(hz, 64))[31:0];
+        }
+        step = k[13][7:0];
+      }
+      _ => {
+        let p: u32 = md_form[m];
+        let tag: u32 = form_tag(p);
+        let size: u32 = max(g16(p + 12), 1);
+        if tag != TAG_PLAIN && is_packed(tag) == 0 { open_fails(); return; }
+        let moments: u32 = tag == TAG_PLAIN ? md_n[m] / size : (md_n[m] / size) * piece_moments(p, size) + piece_moments(p, md_n[m] % size);
+        md_ms[m] = ((zext(moments, 64) * 1000) / zext(max(g32(p + 4), 1), 64))[31:0];
+        step = k[13][7:0];
+      }
+    }
+  }
+  // The parts of a file of the kind RIFF, or a MIDI file: where its samples or its notes lie, and the form of the samples.
+  reg riff_form: u32;
+  reg riff_at: u32;
+  reg riff_n: u32;
+  reg riff_notes: u1;
+  proc read_riff(p: u32, e: u32) {
+    riff_form = 0;
+    riff_at = p;
+    riff_n = e - p;
+    riff_notes = 0;
+    if g32(p) == FOUR_RIFF {
+      var a: u32 = p + 12;
+      var found_at: u32 = 0;
+      for i: u32 in 0..64 {
+        if a + 8 <= e {
+          let n: u32 = min(g32(a + 4), e - a - 8);
+          if g32(a) == 0x20746D66 { riff_form = a + 8; }
+          if g32(a) == 0x61746164 && found_at == 0 { found_at = a + 8; riff_n = n; }
+          a = a + 8 + ((n + 1) & 0xFFFFFFFE);
+        }
+      }
+      if found_at == 0 || (g32(p + 8) != 0x45564157 && g32(p + 8) != 0x44494D52) { riff_form = 0; return; }
+      riff_at = found_at;
+    }
+    if g32(riff_at) == 0x6468544D { riff_form = 0; riff_notes = 1; }
+  }
+
+  fn ms_moments(t_ms: u32) -> u32 { return ((zext(t_ms, 64) * 441) / 10)[31:0]; }
+  fn moments_ms(n: u32) -> u32 { return ((zext(n, 64) * 10) / 441)[31:0]; }
+  fn media_now(m: u32) -> u32 {
+    let v: u32 = md_voice[m];
+    if md_state[m] == MD_STILL { return md_place[m]; }
+    if so_tune[v] != 0 { return moments_ms(max(tu_moments[zext(so_tune[v], 32) - 1], tu_until[zext(so_tune[v], 32) - 1])); }
+    return ((zext(moments_heard(v), 64) * 1000) / zext(max(g32(md_form[m] + 4), 1), 64))[31:0];
+  }
+  proc set_pace(m: u32) {
+    let v: u32 = md_voice[m];
+    if so_tune[v] != 0 { tu_pace[zext(so_tune[v], 32) - 1] = md_pace[m]; song_speed(zext(so_tune[v], 32) - 1); }
+    else if md_form[m] != 0 { voice_rate(v, ((zext(g32(md_form[m] + 4), 64) * zext(md_pace[m], 64)) >> 16)[31:0]); }
+  }
+  proc play_media(m: u32, from: u32) {
+    let v: u32 = md_voice[m];
+    still_media(m);
+    so_paused[v] = 0;
+    if md_form[m] == 0 {
+      begin_song(v, md_at[m], md_n[m], 0);
+      if got == TUNES { return; }
+      so_tune[v] = (got + 1)[3:0];
+      tu_until[got] = ms_moments(from);
+    } else {
+      put_wave(v, md_form[m], md_at[m], md_n[m], ((zext(from, 64) * zext(g32(md_form[m] + 4), 64)) / 1000)[31:0]);
+      if got == 0 { return; }
+      so_on[v] = 1;
+      list_voices();
+    }
+    md_state[m] = MD_PLAYS;
+    set_pace(m);
+    voice_volume(v);
+  }
+  proc still_media(m: u32) {
+    let v: u32 = md_voice[m];
+    md_place[m] = min(media_now(m), md_ms[m]);
+    md_state[m] = MD_STILL;
+    if so_tune[v] != 0 { end_song(zext(so_tune[v], 32) - 1); so_tune[v] = 0; }
+    leave_feed(v);
+    so_on[v] = 0;
+    list_voices();
+  }
+  proc hold_media(m: u32, still: u1) {
+    let v: u32 = md_voice[m];
+    if md_state[m] == MD_STILL { return; }
+    md_state[m] = still == 1 ? MD_WAITS : MD_PLAYS;
+    so_paused[v] = still;
+    if md_form[m] == 0 { if still == 1 { quiet_port(zext(so_tune[v], 32) - 1); } } else { so_on[v] = ~still; list_voices(); }
+  }
+  // All notes of a port end.
+  proc quiet_port(n: u32) { for i: u32 in 0..16 { say(n, 0xB07800 + (i << 16)); } }
+  proc close_media(m: u32) {
+    still_media(m);
+    so_used[md_voice[m]] = 0;
+    so_media[md_voice[m]] = 0;
+    free_block_at(md_block[m]);
+    md_used[m] = 0;
+    md_n_used = md_n_used - 1;
+  }
+  proc media_ends(m: u32) {
+    still_media(m);
+    if md_until[m] == NEVER { md_place[m] = md_ms[m]; }
+    if md_graph[m] != 0 { graph_ends(md_graph[m]); }
+    media_tells(m, 1);
+  }
+  proc media_tells(m: u32, how: u32) { // 1: it was played, 2: it is played anew, 4: it was stopped
+    if md_window[m] == 0 { return; }
+    let w: u32 = win_of(md_window[m]);
+    md_window[m] = 0;
+    if w != 0 { post(w_thread[w], w, 0x3B9, how, m + 1); }
+  }
+  proc media_ms() {
+    for m: u32 in 0..MEDIA { if md_used[m] == 1 && md_state[m] == MD_PLAYS && md_until[m] != NEVER { if media_now(m) >= md_until[m] { media_ends(m); } } }
+  }
+}

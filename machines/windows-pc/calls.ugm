@@ -24,6 +24,7 @@ extend windows_pc {
   reg apis_n: u32;
   reg names_at: u32;           // in API_TEXT, while its names are listed
   mem lib_name: u16[64];       // where the name of each library begins
+  mem lib_first: u16[64];      // and the number of its first function
   reg libs_n: u32;
   // API_TEXT has a list for each library: its name with a colon after it, and then the names of its functions, each with the
   // number of its arguments after a comma, or with a letter, and then a space: c when its caller takes them off, i when it is instructions
@@ -45,6 +46,7 @@ extend windows_pc {
       if API_TEXT[e] == 42 { e = e + 1; }
       if API_TEXT[e] == 58 {
         lib_name[libs_n] = names_at[15:0];
+        lib_first[libs_n] = apis_n[15:0];
         libs_n = libs_n + 1;
         names_at = e + 1;
       } else {
@@ -234,8 +236,13 @@ extend windows_pc {
       let a: u32 = cpu.addr;
       if cpu.io == 0 && cpu.code_fetch == 1 && pages[a[31:12]] == PAGE_GATE {
         begin_call(ip);
+      } else if cpu.io == 0 && there(a) == 1 {
+        bt = 0;                                  // its page came meanwhile
       } else if cpu.io == 0 && (pages[a[31:12]] == PAGE_READY || (a >= HEAP_BASE && a < heap_top)) {
         back(a);
+        bt = 0;
+      } else if cpu.io == 0 && pages[a[31:12]] == 0 && a >= LIBRARIES_AT && a - LIBRARIES_AT < (libs_n << 16) {
+        begin_image((a - LIBRARIES_AT) >> 16);
         bt = 0;
       } else {
         // An access to nothing: exception 14, as machines/x86 has a fault.

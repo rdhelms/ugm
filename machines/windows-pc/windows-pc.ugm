@@ -93,6 +93,7 @@ component windows_pc(
   reg idt_lim: u16;
   reg ip: u32;
   reg flags: u32 = 0x202;
+  reg ticks_n: u64;            // since the computer started
   reg es: u3;
   reg st: u7;
   reg vec: u8;
@@ -111,7 +112,7 @@ component windows_pc(
   inst cpu: x86(
     GEN = 6, ADDR = 32, QUEUE_BITS = 5, FPU = 3, BUS = 2, TICK = 1, CLOCKS = CLOCKS, RAM_BITS = RAM_BITS, PAGE_BITS = 18,
     ram = ram, rom = rom, pages = pages, r = r, sr = sr, sbase = sbase, slim = slim, sacc = sacc, cr0 = cr0, cpl = cpl, o32 = o32, a32 = a32,
-    gdt_base = gdt_base, gdt_lim = gdt_lim, idt_base = idt_base, idt_lim = idt_lim, ip = ip, flags = flags,
+    gdt_base = gdt_base, gdt_lim = gdt_lim, idt_base = idt_base, idt_lim = idt_lim, ip = ip, flags = flags, ticks = ticks_n,
     es = es, st = st, vec = vec, err = err, has_err = has_err, soft = soft, bt = bt, rq = rq, fin = fin, q_old = q_old,
     fexp = fexp, fsig = fsig, fcw = fcw, fsw = fsw, ftw = ftw
   ) clock runs;
@@ -124,8 +125,10 @@ component windows_pc(
   wire speaker_l: u16;
   wire speaker_r: u16;
   wire unpacks: u1;
+  wire block_works: u1;
+  wire frame_works: u1;
   comb {
-    runs = doing == RUN && drawing_n == 0 && task == 0 && ra_on == 0;
+    runs = doing == RUN && drawing_n == 0 && task == 0 && ra_on == 0 && image_on == 0;
     picture = shown;
     heard = sounded;
     columns = view_w;
@@ -133,6 +136,8 @@ component windows_pc(
     speaker_l = heard_l;
     speaker_r = heard_r;
     unpacks = un_task;
+    block_works = bl_task;
+    frame_works = fr_task;
     cpu.din = 0;
     cpu.ready = 0;
     cpu.bs16 = 0;
@@ -162,7 +167,6 @@ component windows_pc(
   // Time since the computer started.
   reg ms: u32;
   reg ms_ticks: u32;
-  reg ticks_n: u64;
   reg rest_n: u16;             // for so many ticks nothing runs
   proc clock_tick() {
     ticks_n = ticks_n + 1;
@@ -181,6 +185,7 @@ component windows_pc(
     view_tick();
     // The memory that a step asked to be filled or moved comes before what it draws, as a new bitmap is made before use.
     if task != 0 { task_step(); return; }
+    if image_on == 1 { lay_out_step(); return; }
     if drawing_n != 0 { drawing_step(); return; }
     if ra_on == 1 { raster_tick(); return; }
     if gl_busy() == 1 { gl_tick(); return; }

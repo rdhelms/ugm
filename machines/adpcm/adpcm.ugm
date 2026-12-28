@@ -1,0 +1,98 @@
+// Turns sound of 4 bits a sample into samples of 16, a block at a time, in the two forms that files of the kind WAVE have: that of
+// the Interactive Multimedia Association (IMA) and Microsoft's.
+const IMA_STEPS: u16[89] = [
+  7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494,
+  544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+];
+
+component adpcm(FROM: u32 = 8192) {
+  mem source: u8[FROM];        // the block
+  reg task: u1;                // 1 is written to begin, and is 0 again at the end
+  reg size: u32;               // how many bytes the block has
+  reg two: u1;                 // it has a left and a right channel
+  reg microsoft: u1;           // which form it has
+  mem near: u32[256];          // Microsoft's: how much of the last sample, and of the one before it, is in the next, in parts of 256
+  mem far: u32[256];
+  mem made: u16[FROM * 2];     // the samples, those of left and right in turn if there are two channels
+  reg made_n: u32;             // how many there are for each channel
+
+  const WIDER: u10[8] = [230, 230, 230, 230, 307, 409, 512, 614];
+  const WIDER_BELOW: u10[8] = [768, 614, 512, 409, 307, 230, 230, 230];
+  reg under_way: u1;
+  reg place: u32;              // the next 4 bits
+  mem last: u32[2];
+  mem before: u32[2];
+  mem width: u32[2];           // Microsoft's: the size of a step. IMA's: its number in the table
+  mem a: u32[2];
+  mem b: u32[2];
+
+  fn part(p: u32) -> u32 { return sext(p[31:8], 32); }           // of 256, rounded down, as Microsoft's Windows does
+  fn smax(p: u32, q: u32) -> u32 { return slt(p, q) == 1 ? q : p; }
+  fn min(p: u32, q: u32) -> u32 { return p < q ? p : q; }
+  fn wide(v: u16) -> u32 { return sext(v, 32); }
+  fn pair(i: u32) -> u16 { return cat(source[i + 1], source[i]); }
+  fn bounded(v: u32) -> u32 { return slt(v, 0xFFFF8000) == 1 ? 0xFFFF8000 : (slt(32767, v) == 1 ? 32767 : v); }
+  proc begin() {
+    let n: u32 = two == 1 ? 2 : 1;
+    let head: u32 = n * (microsoft == 1 ? 7 : 4);
+    place = 0;
+    made_n = 0;
+    if size < head { task = 0; return; }
+    under_way = 1;
+    for c: u32 in 0..2 {
+      if c < n {
+        if microsoft == 1 {
+          a[c] = near[source[c]];
+          b[c] = far[source[c]];
+          width[c] = wide(pair(n + c * 2));
+          last[c] = wide(pair(n * 3 + c * 2));
+          before[c] = wide(pair(n * 5 + c * 2));
+          made[c] = before[c][15:0];
+          made[n + c] = last[c][15:0];
+        } else {
+          last[c] = wide(pair(c * 4));
+          width[c] = min(zext(source[c * 4 + 2], 32), 88);
+          made[c] = last[c][15:0];
+        }
+      }
+    }
+    made_n = microsoft == 1 ? 2 : 1;
+  }
+  proc one() {
+    let n: u32 = two == 1 ? 2 : 1;
+    let head: u32 = n * (microsoft == 1 ? 7 : 4);
+    let at: u32 = head + (place >> 1);
+    if at >= size { task = 0; under_way = 0; return; }
+    let first: u1 = place[0] == 0;
+    let v: u8 = source[at];
+    if microsoft == 1 {
+      let c: u1 = two & place[0];
+      let q: u4 = first == 1 ? v[7:4] : v[3:0];
+      let s: u32 = bounded(part(last[c] * a[c] + before[c] * b[c]) + sext(q, 32) * width[c]);
+      before[c] = last[c];
+      last[c] = s;
+      width[c] = smax(part(width[c] * zext(q[3] == 1 ? WIDER_BELOW[q[2:0]] : WIDER[q[2:0]], 32)), 16);
+      made[place + n * 2] = s[15:0];
+      if c == two { made_n = made_n + 1; }
+    } else {
+      // With two channels, 8 samples of one come after 8 of the other.
+      let c: u1 = two & place[3];
+      let q: u4 = first == 1 ? v[3:0] : v[7:4];
+      let size_now: u32 = zext(IMA_STEPS[width[c]], 32);
+      let d: u32 = (q[2] == 1 ? size_now : 0) + (q[1] == 1 ? size_now >> 1 : 0) + (q[0] == 1 ? size_now >> 2 : 0) + (size_now >> 3);
+      let s: u32 = bounded(q[3] == 1 ? last[c] - d : last[c] + d);
+      last[c] = s;
+      let to: u32 = q[2] == 1 ? width[c] + 2 * zext(q[1:0], 32) + 2 : (width[c] == 0 ? 0 : width[c] - 1);
+      width[c] = min(to, 88);
+      let i: u32 = two == 1 ? ((place >> 4) << 3) + (place & 7) : place;
+      made[(i + 1) * n + zext(c, 32)] = s[15:0];
+      if c == two { made_n = i + 2; }
+    }
+    place = place + 1;
+  }
+  tick {
+    if task == 1 {
+      if under_way == 0 { begin(); } else { for i: u32 in 0..8 { if under_way == 1 { one(); } } }
+    }
+  }
+}

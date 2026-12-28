@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { wav } from '../checks/scratch-projects.ts';
 import { On } from '../checks/windows-d3d-cases.ts';
 import { libraries, Program, words, type There } from '../checks/windows-program.ts';
+import { form, IMA, wav as wavFile } from '../checks/windows-sound-cases.ts';
 import { Session, type RunOutput } from '../src/index.ts';
 import { wasm } from '../src/wasm.ts';
 import { servedBytes, servedMedium } from '../web/build.ts';
@@ -67,20 +68,65 @@ test('Windows PC: a program gets the keys and the clicks that a host gives', asy
   assert.deepEqual([colour(clicked, 10, 10), colour(clicked, 200, 10)], ['2c0164', '270000']); // 300 is 0x12C, 100 is 0x64
 });
 
+// The samples of the left speaker, from the first that is not 0 to the last, and how often they rise through 0: once in each wave.
+function heardIn(out: RunOutput): { samples: number; waves: number } {
+  const left = out.audio.flatMap((a) => [...a.channels[0]]);
+  const [from, to] = [left.findIndex((v) => v !== 0), left.length - 1 - [...left].reverse().findIndex((v) => v !== 0)];
+  return { samples: from < 0 ? 0 : to - from, waves: left.filter((v, i) => i > 0 && v > 0 && left[i - 1] <= 0).length };
+}
+const RATE = 22050;
+const tone = Float64Array.from({ length: RATE / 2 }, (_, i) => 0.5 * Math.sin((2 * Math.PI * 441 * i) / RATE));
+
 test('Windows PC: a sound is heard with its frequency and its length', async () => {
-  const RATE = 22050;
-  const tone = wav(Float64Array.from({ length: RATE / 2 }, (_, i) => 0.5 * Math.sin((2 * Math.PI * 441 * i) / RATE)), RATE);
   const s = await running(windowed((p, paint) => {
-    p.call('PlaySoundA', tone, 0, 4);                  // from memory, and waits until it is over
+    p.call('PlaySoundA', wav(tone, RATE), 0, 4);       // from memory, and waits until it is over
     paint(0x00FF00);
   }));
   const out = s.run(2 * SECOND);
-  const left = out.audio.flatMap((a) => [...a.channels[0]]);
-  const [from, to] = [left.findIndex((v) => v !== 0), left.length - 1 - [...left].reverse().findIndex((v) => v !== 0)];
-  assert.ok(Math.abs(to - from - 22050) < 100, `${to - from} samples of 44100 in a second`);
-  const rises = left.filter((v, i) => i > 0 && v > 0 && left[i - 1] <= 0).length;
-  assert.ok(Math.abs(rises - 220) <= 2, `${rises} waves`);
+  const { samples, waves } = heardIn(out);
+  assert.ok(Math.abs(samples - 22050) < 100, `${samples} samples of 44100 in a second`);
+  assert.ok(Math.abs(waves - 220) <= 2, `${waves} waves`);
   assert.equal(colour(last(out), 10, 10), '00ff00');
+});
+
+// A sound in a .wav file, in steps of 4 bits (IMA ADPCM), each of which is the one that comes nearest.
+function wavOfSteps(samples: Float64Array, rate: number): Uint8Array {
+  const f = form(IMA, 1, rate, 512);
+  const [bytes, size] = [[] as number[], Array.from({ length: 89 }, (_, i) => Math.min(32767, Math.round(7 * 1.1 ** i)))];
+  let [is, grade] = [0, 0];
+  for (let i = 0; i < samples.length;) {
+    bytes.push(is & 255, (is >> 8) & 255, grade, 0);
+    i++;
+    for (let k = 0; k < 1016; k++, i++) {
+      const off = Math.round((samples[i] ?? 0) * 32767) - is;
+      const step = Math.min(7, Math.floor((Math.abs(off) * 4) / size[grade]));
+      is = Math.max(-32768, Math.min(32767, is + Math.sign(off) * Math.floor(((2 * step + 1) * size[grade]) / 8)));
+      grade = Math.max(0, Math.min(88, grade + (step < 4 ? -1 : 2 * step - 6)));
+      const four = step | (off < 0 ? 8 : 0);
+      if (k & 1) bytes[bytes.length - 1] |= four << 4; else bytes.push(four);
+    }
+  }
+  return wavFile(f, Uint8Array.from(bytes));
+}
+
+test('Windows PC: a packed sound in a file and a tune are played by the words that ask for them', async () => {
+  // Opens the file, plays it to its end, and then shows as a colour what state it is in.
+  const playing = (name: string, bytes: Uint8Array): Promise<Session> => running(zip([{ name: 'game/play.exe', bytes: windowed((p, paint) => {
+    const to = p.space(16);
+    for (const line of [`open "${name}" alias music`, 'play music wait', 'status music mode']) p.call('mciSendStringA', line, to, 16, 0);
+    paint({ at: to });
+  }) }, { name: `game/${name}`, bytes }]));
+  const packed = (await playing('tone.wav', wavOfSteps(tone, RATE))).run(2 * SECOND);
+  const is = heardIn(packed);
+  assert.ok(Math.abs(is.samples - 22050) < 1100, `${is.samples} samples of 44100 in a second`);
+  assert.ok(Math.abs(is.waves - 220) <= 4, `${is.waves} waves`);
+  assert.equal(colour(last(packed), 10, 10), '73746f'); // "sto", the first letters of "stopped"
+  // One note, the A of 440 Hz, for half a second.
+  const letters = (text: string): number[] => [...text].map((c) => c.charCodeAt(0));
+  const track = [0, 0xC0, 80, 0, 0x90, 69, 100, 0x83, 0x60, 0x80, 69, 0, 0, 0xFF, 0x2F, 0];
+  const tune = Uint8Array.from([...letters('MThd'), 0, 0, 0, 6, 0, 0, 0, 1, 1, 0xE0, ...letters('MTrk'), 0, 0, 0, track.length, ...track]);
+  const { samples, waves } = heardIn((await playing('tune.mid', tune)).run(1.5 * SECOND));
+  assert.ok(Math.abs(waves - 440 * (samples / 44100)) <= 30 && samples > 20000, `${waves} waves in ${samples} samples`);
 });
 
 test('Windows PC: a program reads a file of its folder, and finds in a later run what it wrote', async () => {

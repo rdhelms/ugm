@@ -230,10 +230,10 @@ extend windows_pc {
         if arg(3) != 0 { store_text(0, arg(2), arg(3), wide); }
         give(tn[0] + 1);
       }
-      lstrlen => { give(arg(0) == 0 ? 0 : length_of(arg(0), wide)); }
-      lstrcpy | lstrcpyn | lstrcat => {
-        let from: u32 = call == lstrcat ? length_of(arg(0), wide) : 0;
-        let room: u32 = call == lstrcpyn ? arg(2) : NEVER;
+      lstrlen | lstrlenPlain => { give(arg(0) == 0 ? 0 : length_of(arg(0), wide)); }
+      lstrcpy | lstrcpyn | lstrcat | lstrcpyPlain | lstrcpynPlain | lstrcatPlain => {
+        let from: u32 = call == lstrcat || call == lstrcatPlain ? length_of(arg(0), wide) : 0;
+        let room: u32 = call == lstrcpyn || call == lstrcpynPlain ? arg(2) : NEVER;
         for i: u32 in 0..65536 {
           let c: u16 = i + 1 >= room ? 0 : char_at(arg(1), i);
           let p: u32 = arg(0) + (from + i) * char_n();
@@ -242,10 +242,10 @@ extend windows_pc {
         }
         give(arg(0));
       }
-      lstrcmp | lstrcmpi => {
+      lstrcmp | lstrcmpi | lstrcmpPlain | lstrcmpiPlain => {
         load_text(0, arg(0), wide);
         load_text(1, arg(1), wide);
-        give(zext(compare_texts(0, 1, call == lstrcmpi), 32) - 2);
+        give(zext(compare_texts(0, 1, call == lstrcmpi || call == lstrcmpiPlain), 32) - 2);
       }
       MulDiv => {
         let minus: u1 = arg(0)[31] ^ arg(1)[31] ^ arg(2)[31];

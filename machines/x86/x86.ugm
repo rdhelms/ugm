@@ -142,10 +142,12 @@
 //
 // Generation 6 (the Pentium Pro Family Developer's Manual, volume 2, 1996) adds to generation 4: CMOVcc (0Fh 40h-4Fh),
 // FCMOVcc (DAh and DBh C0h-DFh), FCOMI, FUCOMI, FCOMIP and FUCOMIP (DBh and DFh E8h-F7h), and the instruction of several
-// bytes that does nothing (0Fh 1Fh), which its first manuals leave out. Their clocks are generation 4's of a move and
-// of a comparison. Not described: CPUID, whose lack EFLAGS' ID (bit 21, which stays 0) tells a program; RDTSC,
-// CMPXCHG8B and the instructions of MMX, which the Pentium has; RDPMC; and what of the Pentium Pro only an operating
-// system sees.
+// bytes that does nothing (0Fh 1Fh), which its first manuals leave out; and what the Pentium added before: CPUID (0Fh A2h),
+// which EFLAGS' ID (bit 21, which a program can then change) tells of, and RDTSC (0Fh 31h), from the ticks that the machine
+// around it counts in `ticks`. CPUID tells of a Pentium Pro (family 6, model 1, stepping 9) with those abilities that are
+// described here: FPU, TSC and CMOV. The clocks of all of them are generation 4's of a move and of a comparison. Not
+// described: CMPXCHG8B and the instructions of MMX, which the Pentium has; RDPMC; and what of the Pentium Pro only an
+// operating system sees.
 
 // The zeros above the highest 1 of x: 64 for 0.
 fn zeros_before64(x: u64) -> u7 same_as i64.clz {
@@ -226,7 +228,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   // RF 16 and VM 17, which real mode leaves as they are. Generation 0 holds bits 12..15 at 1; generation 3 holds 15
   // and every bit above 17 at 0. Both hold bit 1 at 1 and bits 3 and 5 at 0.
   const FIXED_ONES: u(W) = GEN >= 3 ? 0x0002 : 0xF002;
-  const FLAG_BITS: u(W) = (GEN >= 4 ? 32'h47FD5 : (GEN >= 3 ? 32'h7FD5 : 32'h0FD5))[W - 1:0];
+  const FLAG_BITS: u(W) = (GEN >= 6 ? 32'h247FD5 : (GEN >= 4 ? 32'h47FD5 : (GEN >= 3 ? 32'h7FD5 : 32'h0FD5)))[W - 1:0];
   const KEPT_BITS: u(W) = (GEN >= 3 ? 3 : 0) << 16;
 
   // Bus cycle kinds.
@@ -392,6 +394,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   mem tv: u32[18];         // what a task switch reads from the new TSS
   reg ip: u(W) = RESET_IP; // the offset of the next byte of the instruction stream that the EU takes
   reg flags: u(W) = FIXED_ONES;
+  reg ticks: u64;          // generation 6: how many ticks of CLOCKS clocks have passed, which the machine around it counts
 
   // The bus interface unit.
   mem q: u8[QUEUE];        // the queue
@@ -5715,7 +5718,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
         (op >= 0xB2 && op <= 0xB7) ||
         (op == 0xBA && g >= 4) || op >= 0xBB && op <= 0xBF ||
         (GEN >= 4 && (op == 0x08 || op == 0x09 || op == 0xB0 || op == 0xB1 || op == 0xC0 || op == 0xC1 || op >= 0xC8)) ||
-        (GEN >= 6 && (op == 0x1F || (op >= 0x40 && op <= 0x4F)));
+        (GEN >= 6 && (op == 0x1F || op == 0x31 || op == 0xA2 || (op >= 0x40 && op <= 0x4F)));
       let lockable: u1 = inmem == 1 && (op == 0xAB || op == 0xB3 || op == 0xBB || (op == 0xBA && g >= 5) ||
         (GEN >= 4 && (op == 0xB0 || op == 0xB1 || op == 0xC0 || op == 0xC1)));
       let needs_mem: u1 = op == 0xB2 || op == 0xB4 || op == 0xB5;
@@ -6170,6 +6173,24 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
         c_flush();
         finish();
       }
+    } else if GEN >= 6 && op == 0x31 {
+      let now: u64 = ticks * zext(CLOCKS, 64);
+      r[0] = now[31:0][W - 1:0];
+      r[2] = now[63:32][W - 1:0];
+      finish();
+    } else if GEN >= 6 && op == 0xA2 {
+      if r[0] == 0 {
+        r[0] = 1;
+        r[3] = 32'h756E6547[W - 1:0];  // GenuineIntel
+        r[2] = 32'h49656E69[W - 1:0];
+        r[1] = 32'h6C65746E[W - 1:0];
+      } else {
+        r[0] = 32'h619[W - 1:0];
+        r[3] = 0;
+        r[2] = 32'h8011[W - 1:0];
+        r[1] = 0;
+      }
+      finish();
     } else if GEN >= 4 && op >= 0xC8 {
       // BSWAP: the register's four bytes reversed; with a 16-bit operand size its low word becomes 0.
       let k: u3 = op[2:0];

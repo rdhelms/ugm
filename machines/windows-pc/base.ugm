@@ -44,6 +44,8 @@ extend windows_pc {
       gl_call();
     } else if call < FIRST_WINSPOOL {
       direct3d_call();
+    } else if call >= FIRST_MSACM32 {
+      pack_call();
     } else {
       printer_call();
     }
@@ -64,6 +66,7 @@ extend windows_pc {
   }
   const CONTEXT_PLACES: u32[8] = [0xB0, 0xAC, 0xA8, 0xA4, 0xC4, 0xB4, 0xA0, 0x9C];
   proc end_thread(n: u32, code: u32) {
+    if th_state[n] == TH_ENDED || th_state[n] == TH_NONE { return; }
     th_state[n] = TH_ENDED;
     th_exit[n] = code;
     look = 1;
@@ -111,12 +114,13 @@ extend windows_pc {
       for i: u32 in 0..32 { if API_TEXT[q + i] == 58 { add_words(s, W_DLL); return; } add_char(s, zext(API_TEXT[q + i], 16)); }
     }
   }
-  const WORDS_N: u32 = 270;
+  const WORDS_N: u32 = 311;
   const WORDS: u8[WORDS_N] = [
     "C:", 92, "WINDOWS", 92, "system32", 92, 0, ".dll", 0, "C:", 92, "WINDOWS", 0, "C:", 92, "WINDOWS", 92, "system32", 0, "C:", 92, 0, "FAT32", 0, "UGM", 0, "Player", 0, "TEMP", 0,
     "Sunday", 0, "Monday", 0, "Tuesday", 0, "Wednesday", 0, "Thursday", 0, "Friday", 0, "Saturday", 0,
     "January", 0, "February", 0, "March", 0, "April", 0, "May", 0, "June", 0, "July", 0, "August", 0, "September", 0, "October", 0,
-    "November", 0, "December", 0, "A.D.", 0, "M/d/yyyy", 0, "dddd, MMMM d, yyyy", 0, "h:mm:ss tt", 0
+    "November", 0, "December", 0, "A.D.", 0, "M/d/yyyy", 0, "dddd, MMMM d, yyyy", 0, "h:mm:ss tt", 0,
+    "playing", 0, "paused", 0, "stopped", 0, "true", 0, "milliseconds", 0
   ];
   const W_LIBRARIES: u32 = 0;
   const W_DLL: u32 = 1;
@@ -133,6 +137,11 @@ extend windows_pc {
   const W_DATE: u32 = 29;
   const W_LONG_DATE: u32 = 30;
   const W_TIME: u32 = 31;
+  const W_PLAYING: u32 = 32;
+  const W_PAUSED: u32 = 33;
+  const W_STOPPED: u32 = 34;
+  const W_TRUE: u32 = 35;
+  const W_MILLISECONDS: u32 = 36;
   proc add_words(s: u32, n: u32) {      // the nth of WORDS
     var i: u32 = 0;
     var left: u32 = n;
@@ -298,7 +307,12 @@ extend windows_pc {
         }
       }
       2 => { tell_libraries(); }
-      _ => { give(m_base[k[0]]); }
+      _ => {
+        if k[2] == 1 {                         // it said itself that it cannot be used
+          m_state[k[0]] = M_NONE;
+          fail(0, 1114);
+        } else { give(m_base[k[0]]); }
+      }
     }
   }
 
@@ -498,6 +512,7 @@ extend windows_pc {
   proc memory_call() {
     match call {
       HeapCreate => { give(PROCESS_HEAP + 0x10000); }
+      HeapCompact => { give(0x1000000); }
       HeapDestroy | HeapValidate | GlobalUnlock | LocalUnlock => { give(call == GlobalUnlock || call == LocalUnlock ? 0 : 1); }
       GetProcessHeap => { give(PROCESS_HEAP); }
       HeapAlloc => { allocate(arg(2), arg(1)[3]); }
