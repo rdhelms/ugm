@@ -1,7 +1,7 @@
 // A part of the program in Lua that gives a game LÖVE's functions: love.graphics, love.image and the Transform of love.math.
 // Derived from LÖVE 11.5 (Zlib, revision in about.json), whose functions in C++ and Lua it follows; it is no part of LÖVE.
 
-const LOVE_GRAPHICS_BYTES: u32 = 48402;
+const LOVE_GRAPHICS_BYTES: u32 = 48504;
 const LOVE_GRAPHICS: u8[LOVE_GRAPHICS_BYTES] = [
   "local png_rows, sums = host(29), host(63)", 10,
   "local G, FILTERS, ALIGNS, set_point, pop_matrix, get_matrix, get_colour, window, S, states, screen_stencil, screen_owner, first_state, mix,", 10,
@@ -343,8 +343,12 @@ const LOVE_GRAPHICS: u8[LOVE_GRAPHICS_BYTES] = [
   "-- ----- pictures", 10,
   10,
   "local draw", 10,
-  "local function set_ways(self)", 10,
-  "  self[5] = (self._mag == 'linear' and 1 or 0) + (self._min == 'linear' and 2 or 0) + (WRAPS[self._across] + 2) % 4 * 4 + (WRAPS[self._down] + 2) % 4 * 16", 10,
+  "local set_ways", 10,
+  "do", 10,
+  "  local WRAP_NUMBERS = {clamp = 0, ['repeat'] = 1, mirroredrepeat = 2, clampzero = 3}", 10,
+  "  function set_ways(self)", 10,
+  "    self[5] = (self._mag == 'linear' and 1 or 0) + (self._min == 'linear' and 2 or 0) + WRAP_NUMBERS[self._across] * 4 + WRAP_NUMBERS[self._down] * 16", 10,
+  "  end", 10,
   "end", 10,
   "Drawable = class('Drawable', nil, {})", 10,
   "local Texture = class('Texture', Drawable, {", 10,
