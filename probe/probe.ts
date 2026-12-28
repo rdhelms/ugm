@@ -2,12 +2,12 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DIRECT3D } from './windows-d3d-cases.ts';
+import { SOUND } from './windows-sound-cases.ts';
 import { libraries, OUT, Program } from './windows-program.ts';
 
 const known = libraries(readFileSync(new URL('./api.ugm', import.meta.url), 'utf8'));
 mkdirSync('told', { recursive: true });
-for (const sheet of DIRECT3D) {
+for (const sheet of SOUND) {
   const p = new Program(known);
   sheet.make(p);
   const home = mkdtempSync(join(tmpdir(), 'ugm-windows-'));
