@@ -391,7 +391,7 @@ component tnzs_opn(CHIP: u2 = 1, VOICE: u1 = 0, TURN: u2 = 0) {
   host clock main(ticks = 6000000);
   host video screen(memory = board.screen, width = WIDE, height = TALL, frame = board.frame);
   host audio fm(samples = 3000000, seconds = 72, strobe = fm.strobe, channels = [fm_level]);
-  host audio ssg(samples = 3000000, seconds = 32, strobe = fm.ssg_strobe, channels = [ssg_level]);
+  host audio ssg(samples = 3000000, seconds = 16, strobe = fm.ssg_strobe, channels = [ssg_level]);
   host audio voice(samples = 7000, seconds = 1, strobe = voice_strobe, channels = [voice_level]);
   host media maincpu(memory = board.maincpu);
   host media sub(memory = board.sub);
@@ -553,7 +553,7 @@ component tnzs_sound(BANKED: u1 = 0, TURN: u2 = 0) {
   host clock main(ticks = 6000000);
   host video screen(memory = board.screen, width = WIDE, height = TALL, frame = board.frame);
   host audio fm(samples = 3000000, seconds = 72, strobe = fm.strobe, channels = [fm_level]);
-  host audio ssg(samples = 3000000, seconds = 32, strobe = fm.ssg_strobe, channels = [ssg_level]);
+  host audio ssg(samples = 3000000, seconds = 16, strobe = fm.ssg_strobe, channels = [ssg_level]);
   host audio converter(samples = 3000000, seconds = 72, strobe = fm.strobe, channels = [converter_level]);
   host media maincpu(memory = board.maincpu);
   host media sub(memory = board.sub);

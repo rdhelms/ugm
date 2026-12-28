@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256 } from '../src/index.ts';
 import { YMFM_REVISION } from '../checks/ym3812-ymfm.ts';
+import { lengths } from '../checks/ym2608-ymfm.ts';
 import { nodeEnv } from './corpus.ts';
 import { root } from './load.ts';
 
@@ -52,4 +53,19 @@ export async function ymfmOracle(driver: string, sources: readonly string[]): Pr
 // What such a program writes for the commands `lines`.
 export function ymfmGives(exe: string, lines: readonly string[]): Uint8Array {
   return new Uint8Array(execFileSync(exe, { input: `${lines.join('\n')}\n`, maxBuffer: 1 << 28 }));
+}
+
+// What a check's run of register writes ([...]), samples (a count) and square waves ({ squares }) gives: `size` bytes for each
+// sample, and the square waves' as lengths() (checks/ym2608-ymfm.ts). `line` is a command as the driver reads it.
+export function ymfmHeard<C extends number[] | number | { squares: number }>(exe: string, commands: readonly C[], line: (c: C) => string, size: number): Uint8Array {
+  const all = ymfmGives(exe, commands.map(line));
+  const parts: Uint8Array[] = [];
+  let at = 0;
+  for (const c of commands) {
+    if (Array.isArray(c)) continue;
+    const samples = typeof c === 'number';
+    const bytes = all.subarray(at, at += samples ? size * c : c.squares);
+    parts.push(samples ? bytes : lengths(bytes));
+  }
+  return Uint8Array.from(Buffer.concat(parts));
 }

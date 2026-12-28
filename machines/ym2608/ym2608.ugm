@@ -1,0 +1,189 @@
+// The Yamaha YM2608 (OPNA): six channels of four-operator FM synthesis, the square waves and noise of the YM2149 with its
+// two ports, six rhythm sounds that the chip holds, one channel of sampled sound at any rate (ADPCM-B), and two timers;
+// the sound chip of NEC's PC-9801-86 and of the PC-8801's later models.
+//
+// Sources: the YM2608's application manual (registers, ports and prescalers). The operation of its FM part, its rhythm
+// sounds and its sampled sound is derived from ymfm's src/ymfm_opn.cpp, src/ymfm_fm.ipp and src/ymfm_adpcm.cpp
+// (BSD-3-Clause, revision 81aec25; see about.json derivedFrom), against which checks/ym2608-ymfm.ts checks this
+// description sample by sample. The FM part is the YM2612's (machines/ym2612, with OPNA = 1), the square waves are the
+// YM2149's (machines/ay38910, with YM = 1), the rhythm sounds are the YM2610's six channels (`adpcm_a`, machines/ym2610) and
+// the sampled sound is the Y8950's (`adpcm_b`, machines/y8950).
+//
+// Clock: `cycles` is how many cycles (at most 4) the chip's clock input has in each tick. The prescaler divides it by 6 at
+// power-on; a write of the address 2D makes it 6, of 2E makes 6 into 3, and of 2F makes it 2. A sample is 24 x the
+// prescaler's cycles, and starts in the tick in which `strobe` is 1; the square waves take a step in 32, 16 or 8 cycles. A
+// sample must last 9 ticks or more.
+//
+// Bus: on the rise of `wr`, `din` is written to the address register of part I (a = 0) or of part II (a = 2), or to the
+// register that the address names (a = 1 for part I, a = 3 for part II; a write to the other part's data port is ignored).
+// `dout` gives, with a = 0, the status as the YM2203's: bit 7 the chip is busy (for 32 x the prescaler's cycles after a
+// write to a register), bits 1 and 0 the timers' flags; with a = 1, the YM2149's register that the address names, 1 for
+// FF, and 0 for the others; with a = 2, the same as a = 0 with bit 2 the sampled sound came to its end, bit 3 it wants or
+// has a byte, and bit 5 it plays; with a = 3, 0. `reset` = 1, for 32 ticks or more, is the chip's IC pin.
+//
+// Registers of part I:
+//   00-0F the YM2149's
+//   10 bits 5..0 choose rhythm sounds (bass drum, snare drum, cymbal, hi-hat, tom-tom, rim shot); bit 7 = 0 starts them, 1
+//      stops them      11 bits 5..0 their volume together      18-1D bits 7, 6 a sound is heard left, right; 4..0 its volume
+//   29 bit 7 channels 3 to 5 are heard; bits 3..0 let the flags below ask for an interrupt
+//   20-B6 the FM part's (machines/ym2612)
+// and of part II:
+//   00-0D the sampled sound's (adpcm_b, machines/y8950); 01 bits 7, 6 it is heard left, right
+//   10 bit 7 = 1 clears the timers' flags; else bits 4..0 hold the flags of `a` = 2 at 0: timer A's, timer B's, the end,
+//      the byte
+//   30-B6 the FM part's
+//
+// `rhythm` is the address of a byte of the rhythm sounds, which the chip holds in 8192 bytes of its own, and
+// `rhythm_byte` that byte; `sampled` and `sampled_byte` are those of the memory that a board gives the sampled sound.
+//
+// Not described: reads and writes of the sampled sound's memory by the processor through part II's register 8, the
+// recording of sound, and part I's test register 12.
+component ym2608 {
+  in cycles: u3;
+  in a: u2;
+  in wr: u1;
+  in din: u8;
+  in pa_in: u8;
+  in pb_in: u8;
+  in rhythm_byte: u8;
+  in sampled_byte: u8;
+  in reset: u1;
+  out dout: u8;
+  out irq: u1;
+  out pa: u8;
+  out pa_oe: u1;
+  out pb: u8;
+  out pb_oe: u1;
+  out rhythm: u13;
+  out sampled: u24;
+  out strobe: u1;
+  out left: u16;       // two's complement
+  out right: u16;
+  out ssg_strobe: u1;
+  out ssg: u16;        // the sum of the square waves' three channels, two's complement
+
+  inst fm: ym2612(OPNA = 1);
+  inst psg: ay38910(YM = 1, STEP = 2);
+  inst six: adpcm_a(FIXED = 1);
+  inst voice: adpcm_b;
+
+  reg address: u9;
+  reg wr_last: u1;
+  reg prescale: u3 = 6;
+  reg busy: u8;              // cycles that the busy flag stays
+  reg cycle: u8;             // cycles since the last sample started
+  reg ssg_cycle: u4;         // cycles since the square waves' last clock
+  reg enabled: u5 = 0x1F;
+  reg masked: u5 = 0x1C;
+  reg sides: u2;             // the sampled sound is heard left, right
+  reg moved: u1;             // it moved in the last tick
+  reg voice_left: u16;
+  reg voice_right: u16;
+  reg clearing: u5;          // the register that `reset` sets to 0 next, and whether it is chosen
+
+  fn clamp(v: u20) -> u16 {
+    return sgt(v, 20'h07FFF) ? 16'h7FFF : slt(v, 20'hF8000) ? 16'h8000 : v[15:0];
+  }
+  fn length() -> u8 {
+    return prescale == 6 ? 8'd144 : prescale == 3 ? 8'd72 : 8'd48;
+  }
+  fn ssg_length() -> u5 {
+    return prescale == 6 ? 5'd16 : prescale == 3 ? 5'd8 : 5'd4;
+  }
+
+  comb {
+    let written: u1 = reset == 0 && wr == 1 && wr_last == 0;
+    let to_one: u1 = written == 1 && a == 1 && address[8] == 0;
+    let to_two: u1 = written == 1 && a == 3 && address[8] == 1;
+    let status: u5 = cat(1'b0, voice.ready, voice.ended, fm.timers) & ~masked;
+    fm.a = a;
+    fm.wr = wr;
+    fm.din = din;
+    // The first cycle of a sample is in this tick.
+    fm.step = cycles != 0 && (cycle == 0 || zext(cycle, 9) + zext(cycles, 9) > zext(length(), 9));
+    fm.reset = reset;
+    strobe = fm.step;
+    ssg_strobe = psg.strobe;
+    psg.clock = zext(ssg_cycle, 6) + zext(cycles, 6) >= zext(ssg_length(), 6);
+    psg.latch = reset == 1 ? !clearing[0] : written == 1 && a[0] == 0;
+    psg.din = reset == 1 ? (clearing[0] == 0 ? cat(4'd0, clearing[4:1]) : 8'd0) : a[0] == 0 && a[1] == 1 ? 8'hFF : din;
+    psg.wr = reset == 1 ? clearing[0] : to_one == 1 && address < 0x10;
+    psg.pa_in = pa_in;
+    psg.pb_in = pb_in;
+    pa = psg.pa;
+    pa_oe = psg.pa_oe;
+    pb = psg.pb;
+    pb_oe = psg.pb_oe;
+    irq = (status & enabled) != 0;
+    dout = a == 0 ? cat(busy != 0, 5'b00000, fm.timers)
+      : a == 1 ? (address < 0x10 ? psg.dout : address[7:0] == 0xFF ? 8'h01 : 8'h00)
+      : a == 2 ? cat(busy != 0, 1'b0, voice.on, status) : 8'h00;
+    six.r = zext(address[3:0], 6);
+    six.wr = to_one == 1 && address[7:4] == 1;
+    six.din = din;
+    six.start = strobe;
+    six.moves = fm.env_step;
+    six.even = fm.env_even;
+    six.byte_in = rhythm_byte;
+    rhythm = six.at[12:0];
+    voice.r = address[3:0];
+    voice.wr = to_two == 1 && address[7:4] == 0;
+    voice.din = din;
+    voice.step = six.done;
+    voice.byte_in = sampled_byte;
+    sampled = voice.at;
+    left = clamp(sext(fm.left, 20) + sext(six.left, 20) + sext(voice_left, 20));
+    right = clamp(sext(fm.right, 20) + sext(six.right, 20) + sext(voice_right, 20));
+    ssg = psg.level;
+  }
+
+  proc write() {
+    if a[0] == 0 {
+      address = cat(a[1], din);
+      if a == 0 {
+        if din == 0x2D {
+          prescale = 6;
+        } else if din == 0x2E && prescale == 6 {
+          prescale = 3;
+        } else if din == 0x2F {
+          prescale = 2;
+        }
+      }
+      return;
+    }
+    if address[8] != a[1] {
+      return;
+    }
+    busy = zext(prescale, 8) << 5;
+    if address == 0x29 {
+      enabled = din[4:0];
+    } else if address == 0x101 {
+      sides = din[7:6];
+    } else if address == 0x110 && din[7] == 0 {
+      masked = din[4:0];
+    }
+  }
+
+  tick {
+    clearing = reset == 1 ? clearing + 1 : 5'd0;
+    busy = busy > zext(cycles, 8) ? busy - zext(cycles, 8) : 8'd0;
+    let next: u9 = zext(cycle, 9) + zext(cycles, 9);
+    cycle = next >= zext(length(), 9) ? (next - zext(length(), 9))[7:0] : next[7:0];
+    let then: u6 = zext(ssg_cycle, 6) + zext(cycles, 6);
+    ssg_cycle = then >= zext(ssg_length(), 6) ? (then - zext(ssg_length(), 6))[3:0] : then[3:0];
+    if reset == 1 {
+      busy = 0;
+      enabled = 0x1F;
+      masked = 0x1C;
+    } else if wr == 1 && wr_last == 0 {
+      write();
+    }
+    wr_last = wr;
+    if moved == 1 {
+      let half: u16 = sar(voice.level, 1);
+      voice_left = sides[1] == 1 ? half : 16'd0;
+      voice_right = sides[0] == 1 ? half : 16'd0;
+    }
+    moved = six.done;
+  }
+}

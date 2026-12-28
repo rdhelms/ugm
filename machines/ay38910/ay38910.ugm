@@ -9,7 +9,7 @@
 // output. The envelope's level 0 is pulled up (ay8910.cpp's envelope table), and is 50 on that scale.
 // Evidence: machines/ay38910/claims.json (checks/ay38910-mame.ts).
 //
-// - Clock: `clock` is 1 in each tick in which the chip's clock input has a cycle. Every 8th cycle is a step, and
+// - Clock: `clock` is 1 in each tick in which the chip's clock input has a cycle. Every 8th cycle is a step (see STEP), and
 //   `strobe` is 1 in the tick of each step.
 // - Bus: `latch` = 1 in a tick latches `din`: when its bits 7..4 are 0 (the chip's mask-programmed upper address), the
 //   chip is selected and bits 3..0 are the register address; otherwise the chip is deselected. While the chip is
@@ -46,6 +46,9 @@
 // level pulled up) into the same load, on the same scale, from 0 at level 0 to 10922 at level 15 (VOLUME_YM, ENV_YM;
 // the envelope's level 0 is below the fixed level 0, at -22, two's complement).
 //
+// STEP is how many cycles of `clock` a step takes, 8 or, for a chip that contains this one and divides its own clock
+// before it (machines/ym2203, machines/ym2608), 4 or 2.
+//
 // PRESCALE is how many clock cycles have passed since the last step at power-on, which the chip does not define.
 //
 // AY8914 = 1 gives the levels of the AY-3-8914 as ay8910.cpp gives it (ay8914_device): registers 8..10 have 6 bits, and
@@ -54,7 +57,7 @@
 //
 // Not described: the AY-3-8912's and 8913's smaller packages (the same chip with fewer ports); the YM2149's divider
 // (pin 26 low).
-component ay38910(YM: u1 = 0, AY8914: u1 = 0, PRESCALE: u3 = 0) {
+component ay38910(YM: u1 = 0, AY8914: u1 = 0, PRESCALE: u3 = 0, STEP: u4 = 8) {
   in clock: u1;
   in latch: u1;
   in wr: u1;
@@ -159,7 +162,7 @@ component ay38910(YM: u1 = 0, AY8914: u1 = 0, PRESCALE: u3 = 0) {
   }
 
   comb {
-    strobe = clock == 1 && prescale == 7;
+    strobe = clock == 1 && (zext(prescale, 4) & (STEP - 1)) == STEP - 1;
     pa = port_a;
     pa_oe = mixer[6];
     pb = port_b;

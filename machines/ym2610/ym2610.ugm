@@ -56,17 +56,9 @@ component ym2610 {
   out ssg_strobe: u1;
   out ssg: u16;        // the sum of the SSG's three channels, two's complement
 
-  const STEPS: u11[49] = [
-    16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157,
-    173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166,
-    1282, 1411, 1552,
-  ];
-  const STEP_MOVE: u7[8] = [0x7F, 0x7F, 0x7F, 0x7F, 2, 5, 7, 9];   // two's complement
-  // Each ADPCM-A channel is at first heard on both sides at its full volume.
-  const HEARD: u8[48] = [0; 8, 0xDF; 6, 0; 34];
-
   inst fm: ym2612(OPNB = 1);
   inst psg: ay38910(YM = 1);
+  inst six: adpcm_a;
   inst voice: adpcm_b(LONG = 1);
 
   reg address: u9;
@@ -76,20 +68,6 @@ component ym2610 {
   reg ssg_cycles: u2;        // cycles, of which the SSG's clock has one in every 4
   reg flags: u8;             // the flags of the ends, with bit 6 ADPCM-B's as it last was
   reg masked: u8 = 0x40;     // the flags that are held at 0
-  reg todo: u3;              // 1 to 6: ADPCM-A channel todo - 1 is due; 7: ADPCM-B is
-  reg steps_a: u1;           // this sample moves the ADPCM-A channels
-
-  mem a_regs: u8[48] = HEARD;
-  mem a_at: u24[6];
-  mem a_byte: u8[6];
-  mem a_low: u1[6];          // the byte's low half is next
-  mem a_value: u12[6];       // two's complement
-  mem a_step: u6[6];
-  reg a_on: u6;
-  reg a_left: u18;           // the sums of the channels, two's complement
-  reg a_right: u18;
-  reg part_left: u18;        // the sums so far in this sample
-  reg part_right: u18;
 
   reg b_sides: u2;           // ADPCM-B is heard left, right
   reg b_moved: u1;           // ADPCM-B moved in the last tick
@@ -120,59 +98,23 @@ component ym2610 {
     dout = a == 0 ? cat(busy != 0, 5'b00000, fm.dout[1:0])
       : a == 1 ? (address < 0x0E ? psg.dout : address < 0x10 ? 8'hFF : address == 0xFF ? 8'h01 : 8'h00)
       : a == 2 ? flags & ~masked : 8'h00;
-    va = a_at[todo == 0 || todo == 7 ? 3'd0 : todo - 1];
+    six.r = address[5:0];
+    six.wr = written == 1 && a == 3 && address >= 0x100 && address < 0x130;
+    six.din = din;
+    six.start = strobe;
+    six.moves = fm.env_step;
+    six.even = 1;
+    six.byte_in = va_din;
+    va = six.at;
     vb = voice.at;
     voice.r = address[3:0];
     voice.wr = written == 1 && a == 1 && address >= 0x10 && address < 0x1C;
     voice.din = din;
-    voice.step = todo == 7;
+    voice.step = six.done;
     voice.byte_in = vb_din;
-    left = clamp(sext(fm.left, 20) + sext(a_left, 20) + sext(b_left, 20));
-    right = clamp(sext(fm.right, 20) + sext(a_right, 20) + sext(b_right, 20));
+    left = clamp(sext(fm.left, 20) + sext(six.left, 20) + sext(b_left, 20));
+    right = clamp(sext(fm.right, 20) + sext(six.right, 20) + sext(b_right, 20));
     ssg = psg.level;
-  }
-
-  // Whether address `at` is that of the block after an ADPCM-A channel's end, in the low 20 bits.
-  fn a_ends(c: u3, at: u24) -> u1 {
-    let end: u16 = cat(a_regs[0x28 + zext(c, 6)], a_regs[0x20 + zext(c, 6)]) + 1;
-    return at[19:0] == cat(end[11:0], 8'h00);
-  }
-
-  // One step of ADPCM-A channel c, whose byte at a_at[c] is `va_din`.
-  proc a_move(c: u3) {
-    if (a_on >> c)[0] == 0 {
-      a_value[c] = 0;
-      return;
-    }
-    var half: u4 = a_byte[c][3:0];
-    if a_low[c] == 0 {
-      if a_ends(c, a_at[c]) == 1 {
-        a_on = a_on & ~(6'd1 << c);
-        a_value[c] = 0;
-        flags = flags | (8'd1 << c);
-        return;
-      }
-      a_byte[c] = va_din;
-      a_at[c] = a_at[c] + 1;
-      half = va_din[7:4];
-    }
-    a_low[c] = !a_low[c];
-    let by: u15 = zext(cat(half[2:0], 1'b1), 15) * zext(STEPS[a_step[c]], 15);
-    let delta: u12 = by[14:3];
-    a_value[c] = half[3] == 1 ? a_value[c] - delta : a_value[c] + delta;
-    let next: u7 = zext(a_step[c], 7) + STEP_MOVE[half[2:0]];
-    a_step[c] = next[6] == 1 ? 6'd0 : next > 48 ? 6'd48 : next[5:0];
-  }
-
-  // What ADPCM-A channel c gives: its value times (15 - the volume's low 3 bits) / 2^(5 + the volume's high bits), its
-  // low two bits 0; nothing at the lowest volume.
-  fn a_out(c: u3) -> u16 {
-    let quiet: u7 = zext(a_regs[8 + zext(c, 6)][4:0] ^ 0x1F, 7) + zext(a_regs[1][5:0] ^ 0x3F, 7);
-    if quiet >= 63 {
-      return 0;
-    }
-    let v: u20 = sext(cat(a_value[c], 4'b0000), 20) * zext(4'd15 - zext(quiet[2:0], 4), 20);
-    return sar(v, 4'd5 + zext(quiet[5:3], 4))[15:0] & 0xFFFC;
   }
 
   proc write() {
@@ -191,22 +133,6 @@ component ym2610 {
     } else if address == 0x1C {
       masked = din | 0x40;
       flags = flags & ~(din & 0xBF);
-    } else if address >= 0x100 && address < 0x130 {
-      a_regs[address[5:0]] = din;
-      if address == 0x100 {
-        for c: u3 in 0..6 {
-          if (din >> c)[0] == 1 {
-            a_on = din[7] == 1 ? a_on & ~(6'd1 << c) : a_on | (6'd1 << c);
-            if din[7] == 0 {
-              a_at[c] = cat(a_regs[0x18 + zext(c, 6)], a_regs[0x10 + zext(c, 6)], 8'h00);
-              a_low[c] = 0;
-              a_byte[c] = 0;
-              a_value[c] = 0;
-              a_step[c] = 0;
-            }
-          }
-        }
-      }
     }
   }
 
@@ -231,31 +157,162 @@ component ym2610 {
       b_left = b_sides[1] == 1 ? b : 16'd0;
       b_right = b_sides[0] == 1 ? b : 16'd0;
     }
-    b_moved = todo == 7;
-    if strobe == 1 {
-      todo = 1;
-      steps_a = fm.env_step;
+    b_moved = six.done;
+    flags = flags | zext(six.ended, 8);
+  }
+}
+
+// Six channels of sampled sound at a fixed rate, 4 bits a sample, which Yamaha calls ADPCM-A in the YM2610 and the rhythm
+// sounds in the YM2608 (machines/ym2608).
+//
+// `start` is 1 in the tick that starts a sample of the chip; in each of the six ticks after it one channel is computed, `at`
+// is the address of its next byte, and `byte_in` that byte; `done` is 1 in the tick after them. The channels take a step in
+// the samples in which `moves` is 1 as they start; the last two only when `even` is 1 too. Bit c of `ended` is 1 for a tick
+// when channel c came to its end.
+//
+// Registers, written on `wr` (`r` their number), as part II's of the YM2610 above. FIXED = 1: the starts and ends are those of
+// the sounds that the YM2608 holds, by the byte (BEGINS, ENDS), and only registers 0-0D are there.
+component adpcm_a(FIXED: u1 = 0) {
+  in r: u6;
+  in wr: u1;
+  in din: u8;
+  in start: u1;
+  in moves: u1;
+  in even: u1;
+  in byte_in: u8;
+  out at: u24;
+  out done: u1;
+  out ended: u6;
+  out left: u18;       // the sums of the channels, two's complement
+  out right: u18;
+
+  const STEPS: u11[49] = [
+    16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157,
+    173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166,
+    1282, 1411, 1552,
+  ];
+  const STEP_MOVE: u7[8] = [0x7F, 0x7F, 0x7F, 0x7F, 2, 5, 7, 9];   // two's complement
+  // Each channel is at first heard on both sides at its full volume.
+  const HEARD: u8[48] = [0; 8, 0xDF; 6, 0; 34];
+  // The bass drum, the snare drum, the cymbal, the hi-hat, the tom-tom and the rim shot.
+  const BEGINS: u13[6] = [0x0000, 0x01C0, 0x0440, 0x1B80, 0x1D00, 0x1F80];
+  const ENDS: u13[6] = [0x01BF, 0x043F, 0x1B7F, 0x1CFF, 0x1F7F, 0x1FFF];
+
+  mem regs: u8[48] = HEARD;
+  mem place: u24[6];
+  mem byte: u8[6];
+  mem low: u1[6];            // the byte's low half is next
+  mem value: u12[6];         // two's complement
+  mem stride: u6[6];
+  reg on: u6;
+  reg turn: u3;              // 1 to 6: channel turn - 1 is computed; 7: the sample is complete
+  reg moving: u1;            // this sample moves the channels,
+  reg all: u1;               //   the last two too
+  reg over: u6;
+  reg sum_left: u18;
+  reg sum_right: u18;
+  reg part_left: u18;        // the sums so far in this sample
+  reg part_right: u18;
+
+  comb {
+    at = place[turn == 0 || turn == 7 ? 3'd0 : turn - 1];
+    done = turn == 7;
+    ended = over;
+    left = sum_left;
+    right = sum_right;
+  }
+
+  // Whether address `x` is that after channel c's end, in the low 20 bits.
+  fn ends(c: u3, x: u24) -> u1 {
+    let block: u16 = cat(regs[0x28 + zext(c, 6)], regs[0x20 + zext(c, 6)]) + 1;
+    return FIXED == 1 ? x == zext(ENDS[c], 24) + 1 : x[19:0] == cat(block[11:0], 8'h00);
+  }
+
+  // One step of channel c, whose byte at place[c] is `byte_in`.
+  proc move(c: u3) {
+    if (on >> c)[0] == 0 {
+      value[c] = 0;
+      return;
+    }
+    var half: u4 = byte[c][3:0];
+    if low[c] == 0 {
+      if ends(c, place[c]) == 1 {
+        on = on & ~(6'd1 << c);
+        value[c] = 0;
+        over = over | (6'd1 << c);
+        return;
+      }
+      byte[c] = byte_in;
+      place[c] = place[c] + 1;
+      half = byte_in[7:4];
+    }
+    low[c] = !low[c];
+    let by: u15 = zext(cat(half[2:0], 1'b1), 15) * zext(STEPS[stride[c]], 15);
+    let delta: u12 = by[14:3];
+    value[c] = half[3] == 1 ? value[c] - delta : value[c] + delta;
+    let next: u7 = zext(stride[c], 7) + STEP_MOVE[half[2:0]];
+    stride[c] = next[6] == 1 ? 6'd0 : next > 48 ? 6'd48 : next[5:0];
+  }
+
+  // What channel c gives: its value times (15 - the volume's low 3 bits) / 2^(5 + the volume's high bits), its low two
+  // bits 0; nothing at the lowest volume.
+  fn heard(c: u3) -> u16 {
+    let quiet: u7 = zext(regs[8 + zext(c, 6)][4:0] ^ 0x1F, 7) + zext(regs[1][5:0] ^ 0x3F, 7);
+    if quiet >= 63 {
+      return 0;
+    }
+    let v: u20 = sext(cat(value[c], 4'b0000), 20) * zext(4'd15 - zext(quiet[2:0], 4), 20);
+    return sar(v, 4'd5 + zext(quiet[5:3], 4))[15:0] & 0xFFFC;
+  }
+
+  proc write() {
+    regs[r] = din;
+    if r == 0 {
+      for c: u3 in 0..6 {
+        if (din >> c)[0] == 1 {
+          on = din[7] == 1 ? on & ~(6'd1 << c) : on | (6'd1 << c);
+          if din[7] == 0 {
+            place[c] = FIXED == 1 ? zext(BEGINS[c], 24) : cat(regs[0x18 + zext(c, 6)], regs[0x10 + zext(c, 6)], 8'h00);
+            low[c] = 0;
+            byte[c] = 0;
+            value[c] = 0;
+            stride[c] = 0;
+          }
+        }
+      }
+    }
+  }
+
+  tick {
+    over = 0;
+    if wr == 1 {
+      write();
+    }
+    if start == 1 {
+      turn = 1;
+      moving = moves;
+      all = even;
       part_left = 0;
       part_right = 0;
-    } else if todo == 7 {
-      todo = 0;
-    } else if todo != 0 {
-      let c: u3 = todo - 1;
-      if steps_a == 1 {
-        a_move(c);
+    } else if turn == 7 {
+      turn = 0;
+    } else if turn != 0 {
+      let c: u3 = turn - 1;
+      if moving == 1 && (all == 1 || c < 4) {
+        move(c);
       }
-      let v: u16 = a_out(c);
-      if a_regs[8 + zext(c, 6)][7] == 1 {
+      let v: u16 = heard(c);
+      if regs[8 + zext(c, 6)][7] == 1 {
         part_left = part_left + sext(v, 18);
       }
-      if a_regs[8 + zext(c, 6)][6] == 1 {
+      if regs[8 + zext(c, 6)][6] == 1 {
         part_right = part_right + sext(v, 18);
       }
       if c == 5 {
-        a_left = part_left;
-        a_right = part_right;
+        sum_left = part_left;
+        sum_right = part_right;
       }
-      todo = todo + 1;
+      turn = turn + 1;
     }
   }
 }

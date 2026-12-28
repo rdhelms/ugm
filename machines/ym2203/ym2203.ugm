@@ -8,8 +8,8 @@
 //
 // Clock: `clock` is 1 in each tick in which the chip's clock input has a cycle. The prescaler divides it by 6 at power-on;
 // a write of the address 2D makes it 6, of 2E makes 6 into 3, and of 2F makes it 2. A sample is 12 x the prescaler's
-// cycles, and starts in the tick in which `strobe` is 1, which has its first; the square waves' clock is the chip's
-// divided by 4, 2 or 1.
+// cycles, and starts in the tick in which `strobe` is 1, which has its first; the square waves take a
+// step in 16, 8 or 4 cycles.
 //
 // Bus: on the rise of `wr`, `din` is written to the address register (a = 0) or to the register that it names (a = 1):
 // 00-0F are the YM2149's, the others those of machines/ym2612's part I, less the LFO's, the DAC's and B4-B6, which this
@@ -43,7 +43,7 @@ component ym2203 {
   out ssg: u16;       // two's complement
 
   inst opn: ym2612(OPN = 1);
-  inst psg: ay38910(YM = 1);
+  inst psg: ay38910(YM = 1, STEP = 4);
 
   reg address: u8;
   reg wr_last: u1;

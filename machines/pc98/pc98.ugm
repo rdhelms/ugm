@@ -1,6 +1,6 @@
 // The NEC PC-9801, the computer of Japan's games of the 1980s and 1990s, as its late models have it: an 80486 at 33 MHz
 // (machines/x86), 8 MiB of memory, two uPD7220 with the display circuits GRCG and EGC and 16 of 4096 colours (video.ugm), two
-// floppy disk drives (drive.ugm) on a uPD765A (machines/upd765), and the mouse.
+// floppy disk drives (drive.ugm) on a uPD765A (machines/upd765), the mouse, and the sound board PC-9801-86 (sound.ugm).
 //
 // Sources: derived from MAME's pc9801.cpp and pc9801_v.cpp (BSD-3-Clause, revision mame0270) and from Neko Project II
 // (licences/np2kai-MIT.txt); see about.json derivedFrom. Evidence: claims.json.
@@ -15,9 +15,10 @@
 //   and the printer; 41, 43 the keyboard; 50, 52 the NMI; 5C-5F a counter of 307.2 kHz; 60-7E, A0-AE, 4A0-4AF, 9A0 the
 //   picture's (video.ugm); 64 lets the next vertical sync interrupt; 71-77 odd, and 3FD9-3FDF, the 8253; 90-94 the disk
 //   controller for disks of 1 MB and C8-CC for those of 640 KB, BE which of the two answers; F0 resets the processor;
-//   439 bit 2 holds the DMA in the first MiB; 4BE the drives' speed; 7FD9-7FDF, BFDB the mouse.
+//   439 bit 2 holds the DMA in the first MiB; 4BE the drives' speed; 7FD9-7FDF, BFDB the mouse; 188-18E and A460-A46E even
+//   the sound board.
 // Interrupts: 0 the timer, 1 the keyboard, 2 the vertical sync, 4 the serial port, 7 the second 8259A: 10 the disks of 640 KB, 11
-//   those of 1 MB, 13 the mouse.
+//   those of 1 MB, 12 the sound board, 13 the mouse.
 //
 // Time: a tick is 1/2,750,000 of a second, in which the processor runs the instructions that 12 of its clocks hold
 // (machines/x86, "One tick is one instruction"). An access to a port takes 2 ticks for each byte, one to the display
@@ -54,6 +55,7 @@ component pc98 {
   inst fdc: upd765a(UNIT = 2750) clock disks_run;
   inst drive_0: pc98_drive(CLOCK = TICKS);
   inst drive_1: pc98_drive(CLOCK = TICKS);
+  inst sound: pc98_sound(TICKS = TICKS);
   wire disks_run: u1;
 
   const SPAN: u16 = (TICKS / 44100)[15:0];
@@ -64,8 +66,12 @@ component pc98 {
   host video screen(memory = video.screen, width = 640, height = 480, frame = video.frame, shown_width = video.shown_dots,
     shown_height = video.shown_lines, pixel_shape = [video.across, video.down]);
   host audio buzzer(samples = TICKS, seconds = SPAN, strobe = sample, channels = [level]);
+  host audio fm(samples = 7987200, seconds = 144, strobe = sound.strobe, channels = [sound.left, sound.right]);
+  host audio squares(samples = 7987200, seconds = 32, strobe = sound.square_strobe, channels = [sound.square]);
+  host audio samples(samples = 132300, seconds = 1, strobe = sound.pcm_strobe, channels = [sound.pcm_left, sound.pcm_right]);
   host media bios(memory = bios);
   host media characters(memory = video.font, length = video.font_size);
+  host media rhythm(memory = sound.rhythm, length = sound.rhythm_size);
   host media drive_a(memory = drive_0.disk, length = drive_0.size, optional = 1, removable = 1);
   host media drive_b(memory = drive_1.disk, length = drive_1.size, optional = 1, removable = 1);
   host save switches(memory = video.switches);
@@ -180,7 +186,7 @@ component pc98 {
       0xF2 => { return cat(7'h7F, !a20); }
       0xF6 => { return cat(6'd0, nmi_on, !a20); }
       0x4BE => { return cat(7'h7F, (speeds >> speed_of)[0]); }
-      _ => { return video.dout[7:0]; }
+      _ => { return sound.here == 1 ? sound.dout : video.dout[7:0]; }
     }
   }
 
@@ -236,7 +242,7 @@ component pc98 {
     pic2.inta = cpu.inta;
     pic2.sp = 0;
     pic2.cas_in = pic1.cas_out;
-    pic2.ir = cat(2'd0, mouse.irq, 1'b0, fdc.irq == 1 && interface[0] == 1, fdc.irq == 1 && interface[0] == 0, 2'd0);
+    pic2.ir = cat(2'd0, mouse.irq, sound.irq, fdc.irq == 1 && interface[0] == 1, fdc.irq == 1 && interface[0] == 0, 2'd0);
 
     let on_pit: u1 = (port[15:3] == 0xE || port[15:3] == 0x7FB) && port[0] == 1;
     pit.a = port[2:1];
@@ -278,6 +284,10 @@ component pc98 {
     mouse.wr = iow == 1 && port[15:3] == 0xFFB && port[0] == 1;
     mouse.din = d;
     mouse.rate = mouse_rate;
+
+    sound.port = port;
+    sound.wr = iow;
+    sound.din = d;
 
     // ----- the disks -----
     let on_fdc: u1 = (interface[0] == 1 ? port == 0x90 || port == 0x92 : port == 0xC8 || port == 0xCA) && (ior == 1 || iow == 1);
