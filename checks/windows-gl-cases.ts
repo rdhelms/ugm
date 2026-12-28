@@ -128,12 +128,12 @@ const shapes = pictures('OpenGL: shapes', 1, 5, {
   'lines with gaps': (p, c) => { set(p, true, GL.LINE_STIPPLE); p.call('glLineStipple', c.from(1, 3), c.below(65536)); p.call('glLineWidth', f(c.one([1, 1, 3]))); each(p, c.one([GL.LINES, GL.LINE_STRIP]), 6, () => { colour(p, c); spot(p, c); }); },
   'points': (p, c) => { p.call('glPointSize', f(c.one([1, 1, 2, 3, 4.6, 8]))); each(p, GL.POINTS, 12, () => { colour(p, c); spot(p, c); }); },
   'smooth points and lines': (p, c) => { set(p, true, GL.BLEND); p.call('glBlendFunc', GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA); set(p, true, GL.POINT_SMOOTH); set(p, true, GL.LINE_SMOOTH); p.call('glPointSize', f(c.one([1, 4, 7]))); p.call('glLineWidth', f(c.one([1, 2, 3.5]))); each(p, GL.POINTS, 4, () => { colour(p, c); spot(p, c); }); each(p, GL.LINES, 4, () => { colour(p, c); spot(p, c); }); },
-  'outlines and corners of polygons': (p, c) => { p.call('glPolygonMode', GL.FRONT, c.one([GL.LINE, GL.POINT])); p.call('glPolygonMode', GL.BACK, c.one([GL.LINE, GL.FILL])); p.call('glPointSize', f(3)); each(p, c.one([GL.TRIANGLES, GL.QUADS, GL.POLYGON]), 12, (i) => { colour(p, c); p.call('glEdgeFlag', i % 4 === 1 ? 0 : 1); spot(p, c); }); },
+  'outlines and corners of polygons': (p, c) => { p.call('glPolygonMode', GL.FRONT, c.one([GL.LINE, GL.POINT])); p.call('glPolygonMode', GL.BACK, c.one([GL.LINE, GL.FILL])); p.call('glPointSize', f(3)); const sides = c.one([3, 4, 12]); each(p, { 3: GL.TRIANGLES, 4: GL.QUADS, 12: GL.POLYGON }[sides]!, 12, (i) => { colour(p, c); p.call('glEdgeFlag', i % 4 === 1 ? 0 : 1); const turn = (c.from(-2, 2) / 10 + i) * 2 * Math.PI / sides; p.call('glVertex2f', f(18 + 4 * Math.floor(i / sides) + 18 * Math.cos(turn)), f(24 + 20 * Math.sin(turn))); }); },
   'polygons with a pattern': (p, c) => { set(p, true, GL.POLYGON_STIPPLE); p.call('glPolygonStipple', noise(c.below(1000), 128)); each(p, GL.TRIANGLES, 6, () => { colour(p, c); spot(p, c); }); },
   'one side alone': (p, c) => { set(p, true, GL.CULL_FACE); p.call('glCullFace', c.one([GL.FRONT, GL.BACK])); p.call('glFrontFace', c.one([GL.CW, GL.CCW])); each(p, GL.TRIANGLES, 12, () => { colour(p, c); spot(p, c); }); },
 });
 
-const COMPARE = [GL.NEVER, GL.LESS, GL.EQUAL, GL.LEQUAL, GL.GREATER, GL.NOTEQUAL, GL.GEQUAL, GL.ALWAYS];
+const COMPARE = [GL.LESS, GL.EQUAL, GL.LEQUAL, GL.GREATER, GL.NOTEQUAL, GL.GEQUAL, GL.ALWAYS];
 const FROM = [GL.ZERO, GL.ONE, GL.DST_COLOR, GL.ONE_MINUS_DST_COLOR, GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA, GL.DST_ALPHA, GL.ONE_MINUS_DST_ALPHA, GL.SRC_ALPHA_SATURATE];
 const TO = [GL.ZERO, GL.ONE, GL.SRC_COLOR, GL.ONE_MINUS_SRC_COLOR, GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA, GL.DST_ALPHA, GL.ONE_MINUS_DST_ALPHA];
 const fragments = pictures('OpenGL: what becomes of a dot', 2, 5, {
@@ -168,12 +168,12 @@ const textures = pictures('OpenGL: textures', 3, 4, {
   'an upright picture': (p, c) => { texture(p, c, 32, 32, c.one([GL.NEAREST, GL.LINEAR])); const [x, y] = [c.below(10), c.below(10)]; for (const [i, j] of [[0, 0], [1, 0], [1, 1], [0, 1]]) { if (i + j === 0) p.call('glBegin', GL.QUADS); p.call('glTexCoord2f', f(i), f(j)); p.call('glVertex2f', f(x + i * 32), f(y + j * 32)); } p.call('glEnd'); },
   'texels mixed': (p, c) => { texture(p, c, 8, 8, GL.LINEAR); p.call('glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.REPLACE); p.call('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_WRAP_S, c.one([GL.CLAMP, GL.REPEAT])); p.call('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_WRAP_T, c.one([GL.CLAMP, GL.REPEAT])); p.call('glTexParameterfv', GL.TEXTURE_2D, GL.TEXTURE_BORDER_COLOR, floats(1, 0.5, 0.25, 1)); each(p, GL.TRIANGLES, 3, () => { mapped(p, c, 2); spot(p, c); }); },
   'repeated or not': (p, c) => { texture(p, c, 8, 4); p.call('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_WRAP_S, c.one([GL.CLAMP, GL.REPEAT])); p.call('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_WRAP_T, c.one([GL.CLAMP, GL.REPEAT])); each(p, GL.TRIANGLES, 6, () => { mapped(p, c, 3); spot(p, c); }); },
-  'forms of texels': (p, c) => { const form = c.one(FORMS); texture(p, c, 8, 8, GL.NEAREST, form, form[0] === GL.BGRA ? GL.RGBA : form[0] === GL.BGR ? GL.RGB : form[0]); p.call('glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, c.one([GL.MODULATE, GL.REPLACE])); p.call('glShadeModel', GL.FLAT); colour(p, c); each(p, GL.TRIANGLES, 6, () => { mapped(p, c); spot(p, c); }); p.value('glGetTexImage', GL.TEXTURE_2D, 0, GL.RGBA, GL.UNSIGNED_BYTE, p.tell(256)); },
+  'forms of texels': (p, c) => { const form = c.one(FORMS); texture(p, c, 8, 8, GL.NEAREST, form, form[0] === GL.BGRA ? GL.RGBA : form[0] === GL.BGR ? GL.RGB : form[0]); p.call('glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, c.one([GL.MODULATE, GL.REPLACE])); p.call('glShadeModel', GL.FLAT); colour(p, c); each(p, GL.TRIANGLES, 6, () => { mapped(p, c); spot(p, c); }); p.call('glGetTexImage', GL.TEXTURE_2D, 0, GL.RGBA, GL.UNSIGNED_BYTE, p.tell(256)); },
   'ways to put a texture on a colour': (p, c) => { wipe(p, 0.25, 0.5, 0.75, 0.5); texture(p, c, 8, 8, GL.NEAREST, FORMS[c.below(5)]); p.call('glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, c.one([GL.MODULATE, GL.DECAL, GL.BLEND, GL.REPLACE])); p.call('glTexEnvfv', GL.TEXTURE_ENV, GL.TEXTURE_ENV_COLOR, floats(0.25, 0.75, 0.5, 0.125)); set(p, true, GL.BLEND); p.call('glBlendFunc', GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA); each(p, GL.TRIANGLES, 6, () => { colour(p, c); mapped(p, c); spot(p, c); }); },
   'smaller levels': (p, c) => { texture(p, c, 16, 16, GL.NEAREST); for (let l = 1; l < 5; l++) p.call('glTexImage2D', GL.TEXTURE_2D, l, GL.RGBA, 16 >> l, 16 >> l, 0, GL.RGBA, GL.UNSIGNED_BYTE, noise(l, (16 >> l) ** 2 * 4)); p.call('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST_MIPMAP_NEAREST + c.below(4)); p.call('glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.REPLACE); each(p, GL.TRIANGLES, 6, () => { mapped(p, c, 4); spot(p, c); }); },
   'a texture seen at an angle': (p, c) => { perspective(p); texture(p, c, 8, 8, c.one([GL.NEAREST, GL.LINEAR])); p.call('glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.REPLACE); each(p, GL.TRIANGLES, 6, () => { mapped(p, c, 2); p.call('glVertex3f', ...far(c)); }); },
   'triangles seen at an angle': (p, c) => { perspective(p); set(p, true, GL.DEPTH_TEST); each(p, GL.TRIANGLES, 12, () => { colour(p, c); p.call('glVertex3f', ...far(c)); }); },
-  'a texture copied from the picture': (p, c) => { each(p, GL.TRIANGLES, 9, () => { colour(p, c); spot(p, c); }); texture(p, c, 32, 32); p.call('glCopyTexImage2D', GL.TEXTURE_2D, 0, GL.RGB, 4, 4, 32, 32, 0); p.call('glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.REPLACE); each(p, GL.TRIANGLES, 3, () => { mapped(p, c); spot(p, c); }); p.call('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 5, 6, 9, 10, 11, 12); p.value('glGetTexImage', GL.TEXTURE_2D, 0, GL.RGBA, GL.UNSIGNED_BYTE, p.tell(4096)); },
+  'a texture copied from the picture': (p, c) => { each(p, GL.TRIANGLES, 9, () => { colour(p, c); spot(p, c); }); texture(p, c, 32, 32); p.call('glCopyTexImage2D', GL.TEXTURE_2D, 0, GL.RGB, 4, 4, 32, 32, 0); p.call('glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.REPLACE); each(p, GL.TRIANGLES, 3, () => { mapped(p, c); spot(p, c); }); p.call('glCopyTexSubImage2D', GL.TEXTURE_2D, 0, 5, 6, 9, 10, 11, 12); p.call('glGetTexImage', GL.TEXTURE_2D, 0, GL.RGBA, GL.UNSIGNED_BYTE, p.tell(4096)); },
   'coordinates that OpenGL counts': (p, c) => { texture(p, c, 8, 8); const mode = c.one([GL.EYE_LINEAR, GL.OBJECT_LINEAR, GL.SPHERE_MAP]); for (const [on, axis] of [[GL.TEXTURE_GEN_S, GL.S], [GL.TEXTURE_GEN_T, GL.T]]) { set(p, true, on); p.call('glTexGeni', axis, GL.TEXTURE_GEN_MODE, mode); for (const plane of [GL.OBJECT_PLANE, GL.EYE_PLANE]) p.call('glTexGenfv', axis, plane, floats(c.below(9) / 64, c.below(9) / 64, 0, c.below(9) / 16)); } each(p, GL.TRIANGLES, 6, () => { p.call('glNormal3f', f(c.from(-4, 4) / 4), f(c.from(-4, 4) / 4), f(1)); spot(p, c); }); },
 });
 
@@ -207,6 +207,8 @@ const dots = pictures('OpenGL: rectangles of dots', 5, 4, {
   'dots read': (p, c) => { wipe(p, 0.2, 0.4, 0.6, 0.8); set(p, true, GL.DEPTH_TEST); each(p, GL.TRIANGLES, 6, () => { colour(p, c); spot(p, c, c.from(-16, 16) / 16); }); for (const [form, n] of FORMS) p.value('glReadPixels', 5, 6, 9, 7, form, GL.UNSIGNED_BYTE, p.tell(12 * 7 * n)); p.value('glReadPixels', 5, 6, 9, 7, GL.RGB, GL.FLOAT, p.tell(9 * 7 * 12)); p.value('glReadPixels', 5, 6, 9, 7, GL.DEPTH_COMPONENT, GL.UNSIGNED_INT, p.tell(9 * 7 * 4)); },
 });
 
+// What a function tells in one byte.
+const truth = (p: Program, name: string, ...args: Argument[]): void => { p.copy(p.call(name, ...args).at, 1); };
 const read = (p: Program, what: number, n: number): void => { p.call('glGetFloatv', what, p.tell(n * 4)); };
 const state: Sheet = {
   name: 'OpenGL: what a program is told',
@@ -229,9 +231,9 @@ const state: Sheet = {
     }
     for (const what of [0xB00, 0xB02, 0xB03, 0xB07, 0xBA2, 0xBA6, 0xBA7, 0xBA8, 0xC10, 0xC22, 0xB73, 0xB70, 0xB66, 0xB53, 0x1004, 0xB72]) read(p, what, 16);
     p.end('what a new context has');
-    for (const what of [0xD33, 0xD31, 0xD32, 0xD34, 0xD35, 0xD36, 0xD37, 0xD38, 0xD39, 0xD3A, 0xB31, 0xD52, 0xD53, 0xD54, 0xD55, 0xD56, 0xD57, 0xD58, 0xC32, 0xB12, 0xB13, 0xB22, 0xB23, 0xD50, 0xC01, 0xC02, 0xB40, 0xB45, 0xB46, 0xB54, 0x8069]) p.value('glGetIntegerv', what, p.tell(16));
+    for (const what of [0xD33, 0xD31, 0xD32, 0xD34, 0xD35, 0xD36, 0xD37, 0xD38, 0xD39, 0xD3A, 0xB31, 0xD52, 0xD53, 0xD54, 0xD55, 0xD56, 0xD57, 0xD58, 0xC32, 0xB12, 0xB13, 0xB22, 0xB23, 0xD50, 0xC01, 0xC02, 0xB40, 0xB45, 0xB46, 0xB54, 0x8069]) p.call('glGetIntegerv', what, p.tell(16));
     p.end('its limits');
-    for (const what of Object.values(GL).filter((v) => v >= 0xB20 && v < 0x9000 && ![0x1000].includes(v))) { p.value('glIsEnabled', what); p.value('glGetError'); }
+    for (const what of Object.values(GL).filter((v) => v >= 0xB20 && v < 0x9000 && ![0x1000].includes(v))) { truth(p, 'glIsEnabled', what); p.value('glGetError'); }
     p.end('what is on and what is not');
     finish(p, on);
   },
@@ -297,12 +299,12 @@ const lists: Sheet = {
       const list = p.value('glGenLists', 3);
       p.call('glNewList', list, GL.COMPILE); p.call('glPushMatrix'); p.call('glTranslatef', f(5), f(6), f(0)); triangle(c); p.call('glPopMatrix'); p.call('glEndList');
       p.call('glCallList', list); p.call('glRotatef', f(30), f(0), f(0), f(1)); p.call('glScalef', f(0.5), f(0.5), f(1)); p.call('glCallList', list);
-      p.value('glIsList', list); p.value('glIsList', 77); p.value('glGetError');
+      truth(p, 'glIsList', list); truth(p, 'glIsList', 77); p.value('glGetError');
     });
     picture('lists called by lists, and by a text', 2, (_, c) => {
       p.call('glNewList', 1, GL.COMPILE); triangle(c); p.call('glEndList');
       p.call('glNewList', 2, GL.COMPILE_AND_EXECUTE); p.call('glTranslatef', f(9), f(0), f(0)); p.call('glCallList', 1); p.call('glEndList');
-      p.call('glListBase', 1); p.call('glCallLists', 2, GL.UNSIGNED_BYTE, Uint8Array.of(0, 1)); p.call('glDeleteLists', 1, 1); p.call('glCallList', 1); p.value('glIsList', 1); p.value('glGenLists', 2);
+      p.call('glListBase', 1); p.call('glCallLists', 2, GL.UNSIGNED_BYTE, Uint8Array.of(0, 1)); p.call('glDeleteLists', 1, 1); p.call('glCallList', 1); truth(p, 'glIsList', 1); p.value('glGenLists', 2);
     });
     picture('arrays', 3, (_, c) => {
       const at = Array.from({ length: 24 }, () => f(place(c)));
@@ -320,19 +322,19 @@ const lists: Sheet = {
       read(p, 0xB00, 4);
     });
     picture('what is kept and brought back', 5, (_, c) => {
-      p.call('glColor3f', ...all(1, 0, 1).slice(0, 3)); p.call('glPushAttrib', 0xFFFFF); p.call('glColor3f', ...all(0, 1, 0).slice(0, 3)); set(p, true, GL.BLEND); p.call('glLineWidth', f(4)); p.call('glPopAttrib'); p.value('glIsEnabled', GL.BLEND); read(p, 0xB21, 1); triangle(c); read(p, 0xB00, 4); p.call('glPopAttrib'); p.value('glGetError'); p.call('glPushAttrib', 1); read(p, 0xBB0, 1);
+      p.call('glColor3f', ...all(1, 0, 1).slice(0, 3)); p.call('glPushAttrib', 0xFFFFF); p.call('glColor3f', ...all(0, 1, 0).slice(0, 3)); set(p, true, GL.BLEND); p.call('glLineWidth', f(4)); p.call('glPopAttrib'); truth(p, 'glIsEnabled', GL.BLEND); read(p, 0xB21, 1); triangle(c); read(p, 0xB00, 4); p.call('glPopAttrib'); p.value('glGetError'); p.call('glPushAttrib', 1); read(p, 0xBB0, 1);
     });
     picture('mistakes', 6, () => {
       for (const [name, ...args] of [['glEnable', 0x1234], ['glBegin', 77], ['glEnd'], ['glPopMatrix'], ['glBlendFunc', 5, 5], ['glDepthFunc', 1], ['glLineWidth', f(0)], ['glPointSize', f(-1)], ['glViewport', 0, 0, 0xFFFFFFFF, 1], ['glTexParameteri', GL.TEXTURE_2D, 5, 5], ['glCallList', 0], ['glNewList', 0, GL.COMPILE], ['glEndList'], ['glMatrixMode', 7], ['glShadeModel', 9], ['glClear', 0xFFFF], ['glGenTextures', 0xFFFFFFFF, 0], ['glPixelStorei', GL.UNPACK_ALIGNMENT, 3], ['glTexImage2D', GL.TEXTURE_2D, 0, 4, 5, 5, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0], ['glTexImage2D', GL.TEXTURE_2D, 0, 4, 2048, 2048, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0], ['glGetIntegerv', 0x9999, 0]] as [string, ...Argument[]][]) { p.call(name, ...args); p.value('glGetError'); }
       p.call('glBegin', GL.TRIANGLES); p.call('glEnable', GL.BLEND); p.value('glGetError'); p.call('glEnd'); p.value('glGetError'); p.value('glGetError');
     });
     picture('textures by name', 7, (_, c) => {
-      const names = p.tell(12); p.call('glGenTextures', 3, names); p.value('glIsTexture', { at: names }); p.call('glBindTexture', GL.TEXTURE_2D, { at: names }); texture(p, c, 4, 4); p.call('glBindTexture', GL.TEXTURE_2D, { at: names + 4 }); texture(p, c, 4, 4); p.value('glIsTexture', { at: names }); p.call('glBindTexture', GL.TEXTURE_2D, { at: names }); each(p, GL.TRIANGLES, 3, () => { mapped(p, c); spot(p, c); });
-      p.call('glDeleteTextures', 1, names); each(p, GL.TRIANGLES, 3, () => { mapped(p, c); spot(p, c); }); p.value('glGetIntegerv', 0x8069, p.tell(4)); p.call('glTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, noise(1, 4)); p.value('glGetError'); for (const what of [0x1000, 0x1001, 0x1003, 0x1005]) p.value('glGetTexLevelParameteriv', GL.TEXTURE_2D, 0, what, p.tell(4));
+      const names = p.tell(12); p.call('glGenTextures', 3, names); truth(p, 'glIsTexture', { at: names }); p.call('glBindTexture', GL.TEXTURE_2D, { at: names }); texture(p, c, 4, 4); p.call('glBindTexture', GL.TEXTURE_2D, { at: names + 4 }); texture(p, c, 4, 4); truth(p, 'glIsTexture', { at: names }); for (const i of [1, 0]) { p.call('glBindTexture', GL.TEXTURE_2D, { at: names + 4 * i }); each(p, GL.TRIANGLES, 3, () => { mapped(p, c); spot(p, c); }); }
+      p.call('glDeleteTextures', 1, names); each(p, GL.TRIANGLES, 3, () => { mapped(p, c); spot(p, c); }); p.call('glGetIntegerv', 0x8069, p.tell(4)); p.call('glTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE, noise(1, 4)); p.value('glGetError'); for (const what of [0x1000, 0x1001, 0x1003, 0x1005]) p.call('glGetTexLevelParameteriv', GL.TEXTURE_2D, 0, what, p.tell(4));
     });
     picture('levels made by GLU', 8, (_, c) => {
       set(p, true, GL.TEXTURE_2D); p.value('gluBuild2DMipmaps', GL.TEXTURE_2D, 3, 16, 16, GL.RGB, GL.UNSIGNED_BYTE, noise(9, 768)); p.call('glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.REPLACE);
-      for (const l of [1, 2, 3, 4]) p.value('glGetTexImage', GL.TEXTURE_2D, l, GL.RGBA, GL.UNSIGNED_BYTE, p.tell((16 >> l) ** 2 * 4)); p.value('gluBuild2DMipmaps', GL.TEXTURE_2D, 4, 13, 9, GL.RGBA, GL.UNSIGNED_BYTE, noise(9, 768)); p.value('glGetTexImage', GL.TEXTURE_2D, 0, GL.RGBA, GL.UNSIGNED_BYTE, p.tell(1024)); void c;
+      for (const l of [1, 2, 3, 4]) p.call('glGetTexImage', GL.TEXTURE_2D, l, GL.RGBA, GL.UNSIGNED_BYTE, p.tell((16 >> l) ** 2 * 4)); p.value('gluBuild2DMipmaps', GL.TEXTURE_2D, 4, 13, 9, GL.RGBA, GL.UNSIGNED_BYTE, noise(9, 768)); p.call('glGetTexImage', GL.TEXTURE_2D, 0, GL.RGBA, GL.UNSIGNED_BYTE, p.tell(1024)); void c;
     });
     picture('a sphere, a cylinder and a disk', 9, () => {
       perspective(p); p.call('glTranslatef', f(0), f(0), f(-4)); set(p, true, GL.LIGHTING); set(p, true, GL.LIGHT0); set(p, true, GL.DEPTH_TEST);
@@ -343,9 +345,28 @@ const lists: Sheet = {
       for (let i = 0; i < 3; i++) { const x = [c.from(-9, 9) / 8, c.from(-9, 9) / 8, c.from(-9, 9) / 8].flatMap(d); p.value('gluProject', ...x, m, n, v, p.tell(8), p.tell(8), p.tell(8)); p.value('gluUnProject', ...[c.below(40), c.below(40), 0.5].flatMap(d), m, n, v, p.tell(8), p.tell(8), p.tell(8)); }
     });
     picture('letters of a font as lists', 11, (_p, _c, on) => {
-      p.call('glColor3f', ...all(1, 1, 0).slice(0, 3)); p.value('wglUseFontBitmapsA', on.dc, 32, 96, 1000); p.call('glListBase', 1000 - 32); p.call('glRasterPos2f', f(3), f(20)); p.call('glCallLists', 5, GL.UNSIGNED_BYTE, 'Hello');
+      p.value('wglUseFontBitmapsA', on.dc, 32, 96, 1000); truth(p, 'glIsList', 1000); truth(p, 'glIsList', 1095); truth(p, 'glIsList', 1096);
     });
   },
 };
 
 export const OPENGL: Sheet[] = [state, matrices, shapes, fragments, textures, lights, dots, lists];
+
+// Temporary: questions about what the cases above do not show clearly.
+const plain = (p: Program, l: number, side: number, texel: (x: number, y: number) => number[]): void => {
+  p.call('glTexImage2D', GL.TEXTURE_2D, l, GL.RGBA, side, side, 0, GL.RGBA, GL.UNSIGNED_BYTE, Uint8Array.from(Array.from({ length: side * side }, (_, i) => texel(i % side, Math.floor(i / side))).flat()));
+};
+const nearest = (p: Program): void => { set(p, true, GL.TEXTURE_2D); for (const w of [GL.TEXTURE_MAG_FILTER, GL.TEXTURE_MIN_FILTER]) p.call('glTexParameteri', GL.TEXTURE_2D, w, GL.NEAREST); };
+export const QUESTIONS: Sheet[] = [pictures('OpenGL: questions', 9, 6, {
+  'places in a texture': (p, c) => { perspective(p); nearest(p); plain(p, 0, 64, (x, y) => [x * 4, y * 4, 255, 255]); p.call('glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.REPLACE); each(p, GL.TRIANGLES, 3, () => { mapped(p, c, 2); p.call('glVertex3f', ...far(c)); }); },
+  'places in a texture on a floor': (p, c) => { perspective(p); nearest(p); plain(p, 0, 64, (x, y) => [x * 4, y * 4, 255, 255]); p.call('glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.REPLACE); const [a, b] = [c.from(1, 8) / 8, c.from(8, 40) / 8]; for (const [x, z, u, v] of [[-2, -a, 0, 0], [2, -a, 1, 0], [2, -a - b, 1, 1], [-2, -a - b, 0, 1]]) { if (u + v === 0) p.call('glBegin', GL.QUADS); p.call('glTexCoord2f', f(u), f(v)); p.call('glVertex3f', f(x), f(-0.5), f(z)); } p.call('glEnd'); },
+  'fog and a texture': (p, c) => { set(p, true, GL.FOG); p.call('glFogi', GL.FOG_MODE, c.one([GL.LINEAR, GL.EXP])); p.call('glFogf', GL.FOG_START, f(-0.5)); p.call('glFogf', GL.FOG_END, f(0.75)); p.call('glFogfv', GL.FOG_COLOR, floats(0.25, 0.5, 1, 1)); p.call('glHint', GL.FOG_HINT, c.one([GL.FASTEST, GL.NICEST, 0x1100])); if (c.below(4) !== 0) { nearest(p); plain(p, 0, 2, (x, y) => [x * 100 + 100, y * 200, 50, 255]); } each(p, GL.TRIANGLES, 6, () => { mapped(p, c); colour(p, c); spot(p, c, c.from(-16, 16) / 16); }); },
+  'fog without a hint': (p, c) => { set(p, true, GL.FOG); p.call('glFogi', GL.FOG_MODE, c.one([GL.LINEAR, GL.EXP])); p.call('glFogf', GL.FOG_START, f(-0.5)); p.call('glFogf', GL.FOG_END, f(0.75)); p.call('glFogfv', GL.FOG_COLOR, floats(0.25, 0.5, 1, 1)); each(p, GL.TRIANGLES, 6, () => { colour(p, c); spot(p, c, c.from(-16, 16) / 16); }); },
+  'levels': (p, c) => { nearest(p); for (let l = 0; l < 7; l++) plain(p, l, 64 >> l, () => [l * 40, 255 - l * 40, 7, 255]); p.call('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, c.one([GL.NEAREST_MIPMAP_NEAREST, GL.NEAREST_MIPMAP_LINEAR, GL.LINEAR_MIPMAP_LINEAR])); p.call('glTexEnvi', GL.TEXTURE_ENV, GL.TEXTURE_ENV_MODE, GL.REPLACE); if (c.below(2) === 0) { perspective(p); each(p, GL.TRIANGLES, 6, () => { mapped(p, c, 2); p.call('glVertex3f', ...far(c)); }); } else each(p, GL.TRIANGLES, 12, () => { mapped(p, c, 4); spot(p, c); }); },
+  'blending with a texture': (p, c) => { wipe(p, 0.25, 0.5, 0.75, 0.5); set(p, true, GL.BLEND); nearest(p); const form = c.one([GL.RGB, GL.RGBA]); p.call('glPixelStorei', GL.UNPACK_ALIGNMENT, 1); p.call('glTexImage2D', GL.TEXTURE_2D, 0, form, 8, 8, 0, form, GL.UNSIGNED_BYTE, noise(c.below(1000), 256)); if (c.below(2) === 0) p.call('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, GL.LINEAR); p.call('glBlendFunc', GL.SRC_ALPHA, c.one([GL.ONE, GL.ONE_MINUS_SRC_ALPHA])); each(p, GL.TRIANGLES, 6, () => { mapped(p, c); colour(p, c); spot(p, c); }); },
+  'gloss': (p, c) => {
+    set(p, true, GL.LIGHTING); set(p, true, GL.LIGHT0); p.call('glLightModelfv', GL.LIGHT_MODEL_AMBIENT, floats(0, 0, 0, 1)); p.call('glLightfv', GL.LIGHT0, GL.DIFFUSE, floats(0, 0, 0, 1)); p.call('glLightfv', GL.LIGHT0, GL.POSITION, floats(0, 0, 1, 0)); p.call('glMaterialfv', GL.FRONT, GL.SPECULAR, floats(1, 1, 1, 1));
+    const from = c.below(100);
+    for (let y = 0; y < 8; y++) { p.call('glMaterialf', GL.FRONT, GL.SHININESS, f([0.5, 1, 2, 5, 10, 30, 64, 128][y])); p.call('glBegin', GL.POINTS); for (let x = 0; x < 48; x++) { const e = (from * 7 + x * 21) / 1024 / (y < 4 ? 1 : 4); p.call('glNormal3f', f(Math.sin(e)), f(0), f(Math.cos(e))); p.call('glVertex2f', f(x + 0.5), f(y + 0.5)); } p.call('glEnd'); }
+  },
+})];

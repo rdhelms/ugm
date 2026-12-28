@@ -3,11 +3,11 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { OPENGL } from '../checks/windows-gl-cases.ts';
+import { OPENGL, QUESTIONS } from '../checks/windows-gl-cases.ts';
 import { halves, joined, libraries, OUT, Program, words, type Sheet } from '../checks/windows-program.ts';
 
 const known = libraries(readFileSync(new URL('../machines/windows-pc/api.ugm', import.meta.url), 'utf8'));
-for (const s of OPENGL) s.make(new Proxy({ methods: () => 0, space: () => 0, tell: () => 0 } as unknown as Program, { get: (t, k) => (k in t ? t[k as keyof Program] : (name: string) => { if (typeof name === 'string' && /^(gl[A-Zu]|wgl)/.test(name)) known.set(name, name.startsWith('glu') ? 'GLU32' : 'OPENGL32'); return { at: 0 }; }) }));
+for (const s of [...OPENGL, ...QUESTIONS]) s.make(new Proxy({ methods: () => 0, space: () => 0, tell: () => 0 } as unknown as Program, { get: (t, k) => (k in t ? t[k as keyof Program] : (name: string) => { if (typeof name === 'string' && /^(gl[A-Zu]|wgl)/.test(name)) known.set(name, name.startsWith('glu') ? 'GLU32' : 'OPENGL32'); return { at: 0 }; }) }));
 known.set('Direct3DCreate8', 'D3D8');
 known.set('Direct3DCreate9', 'D3D9');
 const f = (v: number): number => new Uint32Array(Float32Array.of(v).buffer)[0];
@@ -86,7 +86,7 @@ const old: Sheet = {
 };
 const folder = process.argv[2];
 mkdirSync(folder, { recursive: true });
-for (const sheet of [probe, old, ...OPENGL]) {
+for (const sheet of [probe, old, ...OPENGL, ...QUESTIONS]) {
   const p = new Program(known);
   sheet.make(p);
   const home = mkdtempSync(join(tmpdir(), 'ugm-windows-'));
