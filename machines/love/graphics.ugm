@@ -1,7 +1,7 @@
 // Drawing as LÖVE does it with OpenGL: triangles of one colour, of colours that change from corner to corner, or of a texture, with LÖVE's
 // ways to mix them with what is there, a part of the picture that can change (the scissor), and a stencil.
 //
-// Which dots a triangle covers, and how colours are rounded, OpenGL leaves open within bounds. Here it is as in llvmpipe, the part of Mesa (MIT) that
+// Which dots a triangle covers, and how colours are rounded, OpenGL leaves open within bounds. Here it is as in llvmpipe, the part of Mesa that
 // draws without a graphics card: corners are rounded to 1/256 of a dot, colours to 1/255. LÖVE with it is what the results were compared with.
 //
 // A dot is 31..24 opacity, 23..16 red, 15..8 green, 7..0 blue. The four numbers of it, each in 16 bits of a word, are its lanes: from the

@@ -140,13 +140,17 @@ function endIn(tail: Uint8Array): number {
   while (end >= 0 && !(tail[end] === 0x50 && tail[end + 1] === 0x4b && tail[end + 2] === 5 && tail[end + 3] === 6)) end--;
   return Math.max(end, -1);
 }
+// How many bytes are before the archive in its file, such as those of a program that takes its data from an archive after it: the
+// places that an archive states count from its own beginning, and its central directory ends where its end record (`end`) begins.
+const before = (v: DataView, at: number, end: number): number => Math.max(0, end - v.getUint32(at + 12, true) - v.getUint32(at + 16, true));
 // The names of the files that a zip archive holds; none when the bytes are no such archive.
 export function zipNames(data: Uint8Array): string[] {
   const end = endIn(data.subarray(Math.max(0, data.length - 22 - 0xffff)));
   if (end < 0) return [];
   const e = Math.max(0, data.length - 22 - 0xffff) + end;
   const v = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  return (listed(data.subarray(v.getUint32(e + 16, true), v.getUint32(e + 16, true) + v.getUint32(e + 12, true)), v.getUint16(e + 10, true)) ?? []).map((x) => x.name).filter((name) => !name.endsWith('/'));
+  const from = before(v, e, e) + v.getUint32(e + 16, true);
+  return (listed(data.subarray(from, from + v.getUint32(e + 12, true)), v.getUint16(e + 10, true)) ?? []).map((x) => x.name).filter((name) => !name.endsWith('/'));
 }
 
 async function entries<T extends { length: number }>(length: number, read: (at: number, count: number) => Promise<Uint8Array>, take: (at: number, count: number, stored: boolean) => Promise<T>): Promise<Archive<T>> {
@@ -158,13 +162,14 @@ async function entries<T extends { length: number }>(length: number, read: (at: 
   if (end < 0) fail('it has no end of central directory');
   const dec = new TextDecoder();
   const comment = dec.decode(tail.subarray(end + 22, end + 22 + t.getUint16(end + 20, true)));
-  const directory = await read(t.getUint32(end + 16, true), t.getUint32(end + 12, true));
+  const base = before(t, end, length - tail.length + end);
+  const directory = await read(base + t.getUint32(end + 16, true), t.getUint32(end + 12, true));
   const files: { name: string; bytes: T }[] = [];
   for (const { name, method, packed, size, local } of listed(directory, t.getUint16(end + 10, true)) ?? fail('its central directory is damaged')) {
     if (name.endsWith('/')) continue;
-    const head = await read(local, 30);
+    const head = await read(base + local, 30);
     if (head.length < 30 || view(head).getUint32(0, true) !== 0x04034b50) fail(`the entry ${name} is damaged`);
-    const start = local + 30 + view(head).getUint16(26, true) + view(head).getUint16(28, true);
+    const start = base + local + 30 + view(head).getUint16(26, true) + view(head).getUint16(28, true);
     if (start + packed > length) fail(`the entry ${name} is cut short`);
     if (method !== 0 && method !== 8) fail(`the entry ${name} is packed in a way this page does not read (method ${method})`);
     const bytes = await take(start, packed, method === 0);

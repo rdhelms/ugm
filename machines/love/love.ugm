@@ -31,7 +31,7 @@ const LOVE_SHIFTED: u8[LOVE_KEYS] = [
 
 component love(
   STEPS: u32 = 32,               // of Lua in a tick, at most
-  MIB: u32 = 4                   // the most that the game's file has, and its pictures and sounds, in units of 1,048,576 bytes; 64 is enough for nearly every game
+  MIB: u32 = 4                   // half the most that the file of a game has, in units of 1,048,576 bytes; what it can hold in memory grows with it. 64 is enough for nearly every game
 ) {
   in keys: u104;
   in pad: u15;                   // the gamepad: 0 to 3 up, down, left, right, then a, b, x, y, back, start, the left and the right shoulder, the left and the right stick pressed
@@ -48,7 +48,7 @@ component love(
   in wheel_y: u16;
   in now: u64;                   // the local time, in seconds since 1970
 
-  const FILE: u32 = MIB * 1048576;
+  const FILE: u32 = MIB * 2097152;
   const HEAP: u32 = MIB * 131072;
   const WIDE: u32 = 1920;        // the largest window
   const HIGH: u32 = 1080;
