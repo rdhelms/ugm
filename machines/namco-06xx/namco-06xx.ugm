@@ -1,7 +1,8 @@
-// The helper chips of Namco's arcade boards of 1981 and 1982: the 06XX, through which a Z80 talks to up to four others, and three of those, each a small processor of Fujitsu's (machines/mb88xx) with a program of its own: the
-// 51XX reads the controls and counts the coins, the 53XX reads switches, and the 54XX makes the noise of explosions. Their programs, 1,024 bytes each, are the memories `rom`.
+// The helper chips of Namco's arcade boards of 1981 and 1982: the 06XX, through which a Z80 talks to up to four others, and five of those, each a small processor of Fujitsu's (machines/mb88xx) with a program of its own: the
+// 50XX adds up the score and gives the answers by which a game knows that it is on Namco's own board, the 51XX reads the controls and counts the coins, the 52XX speaks, the 53XX reads switches, and the 54XX makes the noise of explosions. Their programs, of 2,048 bytes
+// for the 50XX and of 1,024 for each other, are the memories `rom`.
 //
-// Derived from MAME's namco06.cpp, namco51.cpp, namco53.cpp and namco54.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+// Derived from MAME's namco06.cpp, namco50.cpp, namco51.cpp, namco52.cpp, namco53.cpp and namco54.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
 
 // The 06XX. The Z80 writes its control byte: bits 3..0 choose chips, bit 4 is 1 to read from them and 0 to write to them, and bits 7..5 = n, unless they are 0, have it interrupt the Z80 for each byte.
 //
@@ -64,6 +65,43 @@ component namco_06xx {
   }
 }
 
+// The 50XX, which takes orders of a byte and gives bytes. `clock_enable` is 1 in the ticks in which its processor has a cycle, 256,000 a second on Namco's boards.
+component namco_50xx {
+  in clock_enable: u1;
+  in res: u1;
+  in selected: u1;
+  in reading: u1;
+  in wr: u1;
+  in din: u8;
+  out dout: u8;
+
+  mem rom: u8[2048];
+  inst cpu: mb88xx;
+  reg order: u8;
+  reg port: u8;
+
+  comb {
+    cpu.clock_enable = clock_enable;
+    cpu.res = res;
+    cpu.irq = selected;
+    cpu.tc = 0;
+    cpu.si = 0;
+    cpu.program = rom[cpu.pc_out];
+    cpu.k = order[7:4];
+    cpu.r = cat(7'd0, reading, 4'd0, order[3:0]);
+    dout = port;
+  }
+
+  tick {
+    if cpu.writes == 1 {
+      port = cpu.data[4] == 1 ? cat(cpu.data[3:0], port[3:0]) : cat(port[7:4], cpu.data[3:0]);
+    }
+    if wr == 1 {
+      order = din;
+    }
+  }
+}
+
 // The 51XX. `clock_enable` is 1 in the ticks in which its processor has a cycle, 256,000 a second on Namco's boards. The four half bytes of `inputs` are the controls, `vblank` times it, and `lamps` goes to the lamps and the
 // coin counters. Its port for bytes to and from the Z80 is one register.
 component namco_51xx {
@@ -105,6 +143,51 @@ component namco_51xx {
     }
     if wr == 1 {
       port = din;
+    }
+  }
+}
+
+// The 52XX, which takes orders of a byte and gives a wave of 4 bits, `wave`, from the half bytes of ROMs of the board's: `sample` is their byte at `address`, in the same tick. Its processor's timer counts the falls of `beat`.
+component namco_52xx {
+  in clock_enable: u1;
+  in res: u1;
+  in selected: u1;
+  in wr: u1;
+  in din: u8;
+  in beat: u1;
+  in sample: u8;
+  out address: u16;
+  out wave: u4;
+
+  mem rom: u8[1024];
+  inst cpu: mb88xx(RAM = 64);
+  reg order: u4;
+  reg place: u16;
+  reg given: u4;
+
+  comb {
+    cpu.clock_enable = clock_enable;
+    cpu.res = res;
+    cpu.irq = selected;
+    cpu.tc = beat;
+    cpu.si = 0;
+    cpu.program = rom[cpu.pc_out[9:0]];
+    cpu.k = order;
+    cpu.r = zext(sample, 16);
+    address = place;
+    wave = given;
+  }
+
+  tick {
+    match cpu.writes {
+      1 => { place = cpu.data[4] == 1 ? cat(cpu.data[3:0], place[11:0]) : cat(place[15:12], cpu.data[3:0], place[7:0]); }
+      2 => { given = cpu.data[3:0]; }
+      6 => { place = cat(place[15:4], cpu.data[3:0]); }
+      7 => { place = cat(place[15:8], cpu.data[3:0], place[3:0]); }
+      _ => {}
+    }
+    if wr == 1 {
+      order = din[3:0];
     }
   }
 }

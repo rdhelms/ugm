@@ -182,6 +182,7 @@ import { myVisionTestCard } from './my-vision-test-card.ts';
 import { cps1Mame } from './cps1-mame.ts';
 import { dkongMame } from './dkong-mame.ts';
 import { galagaMame } from './galaga-mame.ts';
+import { bosconianXeviousMame } from './bosconian-xevious-mame.ts';
 import { galagaSoundMame } from './galaga-sound-mame.ts';
 import { asteroidsMame } from './asteroids-mame.ts';
 import { asteroidsSoundMame } from './asteroids-sound-mame.ts';
@@ -391,6 +392,7 @@ export const CHECKS: Check[] = [
   cps1Mame,
   dkongMame,
   galagaMame,
+  bosconianXeviousMame,
   galagaSoundMame,
   asteroidsMame,
   asteroidsSoundMame,

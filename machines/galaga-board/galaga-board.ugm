@@ -1,27 +1,20 @@
-// Namco's arcade boards of Galaga of 1981 and, with GAME = 1, of Dig Dug of 1982: three Z80s with one memory, a layer of tiles, 64 sprites, Namco's sound generator (machines/namco-wsg), and helper chips with programs of
-// their own (machines/namco-06xx). Galaga also has moving stars, and circuits that its 54XX makes the explosions with; Dig Dug a second layer of tiles for the ground, and a memory for its scores (machines/er2055).
+// Namco's arcade boards of Galaga of 1981 and, with GAME = 1, of Dig Dug of 1982: the three Z80s and what goes with them (namco_three_z80s in shared.ugm), a layer of tiles and 64 sprites. Galaga also has moving stars, and its
+// 54XX's explosions; Dig Dug a second layer of tiles for the ground, and a memory for its scores (machines/er2055).
 //
-// Derived from MAME's galaga.cpp, galaga.h, galaga_v.cpp, galaga_a.cpp, starfield_05xx.cpp, digdug.cpp, digdug.h and 74259.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+// Derived from MAME's galaga.cpp, galaga.h, galaga_v.cpp, starfield_05xx.cpp, digdug.cpp, digdug.h and 74259.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
 //
-// - Time: one tick is one cycle of each Z80, 18.432 MHz / 6. A line has 192 ticks, a frame 264 lines, of which the first 224 are shown, 288 pixels each. A line is drawn as it ends.
-// - Addresses, for each Z80 but for its own ROM:
-//     0000-3FFF  ROM: `maincpu`, `sub`, `sub2`
-//     6800-6807  read, on Galaga: bit 1 a DIP switch of DSWA and bit 0 one of DSWB, the address choosing which of 8
-//     6800-681F  written: the sound generator    6820-6827  written: bit 0 goes to one of 8 outputs, by the address
-//     7000-70FF  the 06XX's data    7100  its control byte
+// - A line of 288 pixels is drawn as it ends.
+// - Addresses, beside those that the boards have in common:
 //     8000-87FF  RAM, of which 8000-83FF are the tiles' numbers and, on Galaga, 8400-87FF their colours
 //     8800-8BFF, 9000-93FF, 9800-9BFF  RAM, the last 128 bytes of each for the sprites: number and colour; y and x; and how
 //     A000-A007  written: bit 0 goes to one of 8 outputs of the picture's
 //     B800-B83F  Dig Dug: a byte of the ER2055, read, or written there with its address    B840  written: the ER2055's pins, bit 0 its clock, bit 1 not C1, bit 2 C2, bit 3 its select
-//   What is not listed reads as 0. The watchdog, written at 6830, the lamps, the coin counters and the coin lock are not described.
-// - The outputs: 0 and 1 let the first and the second Z80 be interrupted at the start of each vertical blank, until the output is 0 again; while 2 is 0 the third gets an NMI as lines 64 and 192 begin; while 3 is 0 the second and
-//   third Z80 and the helper chips are in reset; on Dig Dug, 5 to 7 are bits 1 to 3 of the 53XX's mode. The 06XX interrupts the first Z80 (NMI).
+//   What is not listed reads as 0. Dig Dug's DIP switches are read by its 53XX instead.
+// - On Dig Dug the outputs 5 to 7 are bits 1 to 3 of the 53XX's mode.
 // - The picture's outputs: 7 turns it around. Galaga: 0 to 2 how fast the stars move, 3 and 4 which are shown, 5 whether any are. Dig Dug: 0 and 1 which of 4 grounds is shown, 4 and 5 its colours, 3 = 1 all of it in the colours
 //   of the number 15, 2 = 1 a letter's colour is its number's bits 3..0.
 // - Sprites: bits 0 and 1 of how mirror one across and up; on Galaga bits 2 and 3 double its width and height, and Dig Dug doubles both when its number is 128 or more. The last lies over the others. On Galaga the tiles lie
 //   over them.
-// - The stars come from a shift register of 16 bits, one step for each pixel of 256 lines of 256; what its bits are says where a star is, in which of 4 sets, and of which colour. A few steps more or less in a frame move them.
-// - The explosions: each of the 54XX's three waves goes through resistors to a filter of its own (machines/sound-circuit), and an amplifier adds them.
 component galaga_board(GAME: u1 = 0) {
   in p1: u16;
   in p2: u16;
@@ -34,45 +27,23 @@ component galaga_board(GAME: u1 = 0) {
   const ACROSS: u16 = 288;
   const SHOWN: u16 = 224;
 
-  mem maincpu: u8[16384];
-  mem sub: u8[16384];
-  mem sub2: u8[16384];
   mem gfx1: u8[4096];
   mem gfx2: u8[16384];
   mem gfx3: u8[4096];
   mem gfx4: u8[4096];
   mem proms: u8[544];
-  mem namco: u8[512];   // its second half is not read
-  mem wiring: u8[32];
 
   mem ram: u8[5120];    // 8000-87FF, 8800-8BFF, 9000-93FF, 9800-9BFF
   mem screen: u24[64512];
   mem line_sprite: u5[288];             // the colours of the sprites in the line that is drawn, NONE where there is none
 
-  inst first: z80;
-  inst second: z80;
-  inst third: z80;
-  inst panel: cabinet(wiring = wiring);
-  inst voices: namco_wsg(prom[i] = namco[i]);
-  inst n06: namco_06xx;
-  inst n51: namco_51xx;
+  inst z: namco_three_z80s(SWITCHES = !GAME);
   inst n53: namco_53xx;
-  inst n54: namco_54xx;
+  inst booms: namco_explosions;
   inst earom: er2055;
-  inst high: circuit_band_pass_2(A1 = 3830274596, A2 = 222760339, B = 4156303157);
-  inst middle: circuit_band_pass_2(A1 = 3766366745, A2 = 261085262, B = 4261850893);
-  inst low: circuit_band_pass_2(A1 = 3760593784, A2 = 266066400, B = 4280490659);
   inst speaker: circuit_high_pass(PART = 8938534);
 
-  reg along: u8;
-  reg line: u9 = SHOWN[8:0];
-  reg starts: u1;                       // the vertical blank has started in the last tick
-  reg parts: u6;                        // of the 06XX's clock and of a sample of the circuits
-  reg cycle: u4;                        // of the helper chips
-  reg outputs: u8;
   reg picture: u8;
-  reg irq: u2;
-  reg nmi: u1;                          // the third Z80's
   reg scores_at: u6;
   reg scores_byte: u8;
   reg scores_pins: u4;
@@ -82,13 +53,6 @@ component galaga_board(GAME: u1 = 0) {
   const NONE: u5 = 31;
   const STARS: u16 = 16'h3CC8;          // where 22 lines after its start, 7FFF, have it
 
-  wire first_writes: u1;
-  wire second_writes: u1;
-  wire third_writes: u1;
-  // The one of the three that writes to a chip in this tick, as if in turn: two at once are not described.
-  wire at: u16;
-  wire value: u8;
-  wire writes: u1;
   wire pins: u4;                        // the ER2055's
 
   fn place(a: u16) -> u13 {
@@ -98,22 +62,9 @@ component galaga_board(GAME: u1 = 0) {
     return a[15:13] == 4 && (a[12:11] == 0 || a[10] == 0);
   }
 
-  fn load(a: u16, rom: u8) -> u8 {
-    if a[15:14] == 0 {
-      return rom;
-    }
+  fn load(a: u16) -> u8 {
     if in_ram(a) == 1 {
       return ram[place(a)];
-    }
-    if a[15:8] == 8'h70 {
-      return n06.control[4] == 0 ? 8'd0 : (n06.control[0] == 1 ? n51.dout : 8'hFF) & (n06.control[1] == 1 && GAME == 1 ? n53.dout : 8'hFF);
-    }
-    if a == 16'h7100 {
-      return n06.control;
-    }
-    if GAME == 0 && a[15:3] == 13'h0D00 {
-      let s: u16 = (panel.switches >> 16)[15:0] >> a[2:0];
-      return zext(cat(s[0], s[8]), 8);
     }
     if GAME == 1 && a[15:6] == 10'h2E0 {
       return scores_byte;
@@ -124,10 +75,6 @@ component galaga_board(GAME: u1 = 0) {
   proc store(a: u16, d: u8) {
     if in_ram(a) == 1 {
       ram[place(a)] = d;
-    } else if a[15:3] == 13'h0D04 {
-      let mask: u8 = 8'd1 << a[2:0];
-      outputs = d[0] == 1 ? outputs | mask : outputs & ~mask;
-      irq = irq & outputs[1:0];
     } else if a[15:3] == 13'h1400 {
       let mask: u8 = 8'd1 << a[2:0];
       picture = d[0] == 1 ? picture | mask : picture & ~mask;
@@ -139,18 +86,8 @@ component galaga_board(GAME: u1 = 0) {
     }
   }
 
-  // A pixel of a line of four in a byte.
-  fn two_bits(b: u8, x: u2) -> u2 {
-    let s: u8 = b << x;
-    return cat(s[7], s[3]);
-  }
-
-  // The colours, through resistors of 1000, 470 and 220 ohms, the last two for blue; the stars' through the last two.
-  const THREE: u8[8] = [0, 33, 71, 104, 151, 184, 222, 255];
-  const TWO: u8[4] = [0, 71, 151, 222];
   fn colour_of(c: u5) -> u24 {
-    let b: u8 = proms[zext(c, 10)];
-    return cat(THREE[b[2:0]], THREE[b[5:3]], TWO[b[7:6]]);
+    return namco_colour(proms[zext(c, 10)]);
   }
 
   proc draw_sprite(n: u6, y: u8) {
@@ -173,7 +110,7 @@ component galaga_board(GAME: u1 = 0) {
         let x: u10 = GAME == 0 ? s : zext(s[7:0], 10) + (s[7:4] == 0 ? 10'd256 : 10'd0);
         if (wide == 1 || k < 16) && x < ACROSS[9:0] {
           let one: u8 = first_one + zext(cat(down[4], across[4]), 8);
-          let pixel: u2 = two_bits(gfx2[cat(one[7] & GAME, one[6:0], down[3], across[3:2], down[2:0])], across[1:0]);
+          let pixel: u2 = namco_two_bits(gfx2[cat(one[7] & GAME, one[6:0], down[3], across[3:2], down[2:0])], across[1:0]);
           let found: u4 = proms[(GAME == 0 ? 10'h120 : 10'h020) + zext(cat(colour, pixel), 10)][3:0];
           if found != 15 {
             line_sprite[x[8:0]] = cat(GAME, found);
@@ -181,10 +118,6 @@ component galaga_board(GAME: u1 = 0) {
         }
       }
     }
-  }
-
-  fn next_star(s: u16) -> u16 {
-    return cat(s[0] ^ s[3] ^ s[5] ^ s[10], s[15:1]);
   }
 
   proc draw(y: u8) {
@@ -198,11 +131,9 @@ component galaga_board(GAME: u1 = 0) {
       var c: u24 = 0;
       if GAME == 0 && x >= 16 && x < 272 && shining == 1 {
         let s: u16 = stars;
-        stars = next_star(s);
-        let set: u2 = cat(s[10], s[8]);
-        if (s & 16'hFA14) == 16'h7800 && (set == zext(picture[3], 2) || set == cat(1'b1, picture[4])) {
-          let k: u6 = ~cat(s[3], s[1:0], s[7:5]);
-          c = cat(TWO[k[1:0]], TWO[k[3:2]], TWO[k[5:4]]);
+        stars = namco_next_star(s);
+        if namco_is_star(s, zext(picture[3], 2), cat(1'b1, picture[4])) == 1 {
+          c = namco_star(s);
         }
       }
       let h: u9 = picture[7] == 1 ? 9'd287 - x : x;
@@ -218,7 +149,7 @@ component galaga_board(GAME: u1 = 0) {
         if sprite != NONE {
           c = colour_of(sprite);
         }
-        let pixel: u2 = two_bits(gfx1[cat(letter, ~h[2], v[2:0])], px[1:0]);
+        let pixel: u2 = namco_two_bits(gfx1[cat(letter, ~h[2], v[2:0])], px[1:0]);
         let found: u4 = proms[10'h020 + zext(cat(ram[13'h400 + zext(i, 13)][5:0], pixel), 10)][3:0];
         if found != 15 {
           c = colour_of(cat(1'b1, found));
@@ -229,72 +160,30 @@ component galaga_board(GAME: u1 = 0) {
         c = colour_of(picture[2] == 1 ? cat(1'b0, number[3:0]) : cat(1'b0, number[7:6], number[5] | number[4], 1'b0));
       } else {
         let ground: u8 = gfx4[cat(picture[1:0], i)];
-        let pixel: u2 = two_bits(gfx3[cat(ground, ~h[2], v[2:0])], h[1:0]);
+        let pixel: u2 = namco_two_bits(gfx3[cat(ground, ~h[2], v[2:0])], h[1:0]);
         c = colour_of(zext(proms[10'h120 + zext(cat(picture[5:4], picture[3] == 1 ? 4'd15 : ground[7:4], pixel), 10)][3:0], 5));
       }
       screen[zext(x, 16) * SHOWN + SHOWN - 1 - zext(y, 16)] = c;
     }
   }
 
-  // What the resistors of a wave of the 54XX's give, over the voltage at rest.
-  const WAVE: u32[16] = [
-    0, 3762475, 8038014, 11800488, 17683630, 21446105, 25721644, 29484119, 37624745, 41387220, 45662759, 49425234, 55308376, 59070850, 63346389, 67108864];
-  fn wave(v: u4) -> u32 {
-    return WAVE[v] - 2 * CIRCUIT_VOLT;
-  }
-
   comb {
-    panel.p1 = p1;
-    panel.p2 = p2;
-    panel.p3 = p3;
-    panel.p4 = p4;
-    frame = starts;
+    z.p1 = p1;
+    z.p2 = p2;
+    z.p3 = p3;
+    z.p4 = p4;
+    z.given1 = load(z.a1);
+    z.given2 = load(z.a2);
+    z.given3 = load(z.a3);
+    z.nmi2 = 0;
+    z.from_chips = z.chosen[1] == 1 && GAME == 1 ? n53.dout : 8'hFF;
+    frame = z.frame;
 
-    first_writes = first.mreq == 1 && first.wr == 1;
-    second_writes = second.mreq == 1 && second.wr == 1;
-    third_writes = third.mreq == 1 && third.wr == 1;
-    writes = first_writes | second_writes | third_writes;
-    at = first_writes == 1 ? first.addr : second_writes == 1 ? second.addr : third.addr;
-    value = first_writes == 1 ? first.data : second_writes == 1 ? second.data : third.data;
-
-    first.clock_enable = 1;
-    first.reset = 0;
-    first.int = irq[0];
-    first.nmi = n06.nmi;
-    first.din = first.iorq == 1 ? 8'hFF : load(first.addr, maincpu[first.addr[13:0]]);
-    second.clock_enable = 1;
-    second.reset = !outputs[3];
-    second.int = irq[1];
-    second.nmi = 0;
-    second.din = second.iorq == 1 ? 8'hFF : load(second.addr, sub[second.addr[13:0]]);
-    third.clock_enable = 1;
-    third.reset = !outputs[3];
-    third.int = 0;
-    third.nmi = nmi;
-    third.din = third.iorq == 1 ? 8'hFF : load(third.addr, sub2[third.addr[13:0]]);
-
-    let to_chips: u1 = writes == 1 && at[15:8] == 8'h70 && n06.control[4] == 0;
-    n06.step = parts == 63;
-    n06.wr = writes == 1 && at == 16'h7100;
-    n06.din = value;
-    n51.clock_enable = cycle == 11;
-    n51.res = !outputs[3];
-    n51.selected = n06.selects[0];
-    n51.reading = n06.reading;
-    n51.wr = to_chips == 1 && n06.control[0] == 1;
-    n51.din = value;
-    n51.inputs = panel.switches[15:0];
-    n51.vblank = line >= SHOWN[8:0];
-    n53.clock_enable = cycle == 11 && GAME == 1;
-    n53.res = !outputs[3];
-    n53.selected = n06.selects[1];
-    n53.mode = cat(outputs[7:5], 1'b0);
-    n53.inputs = panel.switches[31:16];
-    n54.clock_enable = cycle == 11 && GAME == 0;
-    n54.res = !outputs[3];
-    n54.selected = n06.selects[3];
-    n54.wr = to_chips == 1 && n06.control[3] == 1;
-    n54.din = value;
+    n53.clock_enable = z.chip_cycle == 1 && GAME == 1;
+    n53.res = z.held;
+    n53.selected = z.selects[1];
+    n53.mode = cat(z.outputs[7:5], 1'b0);
+    n53.inputs = z.switches[31:16];
 
     pins = scores_pins;
     earom.selected = pins[3];
@@ -304,68 +193,47 @@ component galaga_board(GAME: u1 = 0) {
     earom.address = scores_at;
     earom.din = scores_byte;
 
-    voices.addr = at[4:0];
-    voices.din = value[3:0];
-    voices.wr = writes == 1 && at[15:5] == 11'h340;
-    voices.enable = 1;
-
-    let sample: u1 = parts == 63 && GAME == 0;
-    high.step = sample;
-    high.level = circuit_part(wave(n54.waves[11:8]), 758127551);
-    middle.step = sample;
-    middle.level = circuit_part(wave(n54.waves[7:4]), 720208355);
-    low.step = sample;
-    low.level = circuit_part(wave(n54.waves[3:0]), 541067051);
-    speaker.step = sample;
-    speaker.level = 0 - circuit_part(high.result + middle.result, 429496730) - circuit_part(low.result, 1417339208);
-    strobe = voices.strobe;
-    let all: u32 = sar(sext(voices.level, 32) * 9, 4) + (GAME == 0 ? circuit_times(speaker.result, 36720) : 32'd0);
-    sound = all + 32768 < 65536 ? all[15:0] : all[31] == 1 ? 16'h8000 : 16'h7FFF;
+    booms.chip_cycle = z.chip_cycle == 1 && GAME == 0;
+    booms.sample = z.sample == 1 && GAME == 0;
+    booms.held = z.held;
+    booms.selected = z.selects[3];
+    booms.wr = z.to_chips[3];
+    booms.din = z.value;
+    speaker.step = booms.sample;
+    speaker.level = booms.level;
+    strobe = z.strobe;
+    sound = namco_within(z.tone + (GAME == 0 ? circuit_times(speaker.result, 36720) : 32'd0));
   }
 
-  // At power-on the beam is at the start of the vertical blank, whose interrupt is not raised.
   tick {
-    if first_writes == 1 {
-      store(first.addr, first.data);
+    if z.writes1 == 1 {
+      store(z.a1, z.value1);
     }
-    if second_writes == 1 {
-      store(second.addr, second.data);
+    if z.writes2 == 1 {
+      store(z.a2, z.value2);
     }
-    if third_writes == 1 {
-      store(third.addr, third.data);
+    if z.writes3 == 1 {
+      store(z.a3, z.value3);
     }
     if GAME == 1 && earom.read == 1 {
       scores_byte = earom.dout;
     }
-    parts = parts + 1;
-    cycle = cycle == 11 ? 4'd0 : cycle + 1;
-    nmi = 0;
-    starts = 0;
-    if along == 191 {
-      along = 0;
-      if line < SHOWN[8:0] {
-        draw(line[7:0]);
-      } else if GAME == 0 && shining == 1 && line < SHOWN[8:0] + 32 {
+    if z.ends == 1 {
+      if z.line < SHOWN[8:0] {
+        draw(z.line[7:0]);
+      } else if GAME == 0 && shining == 1 && z.line < SHOWN[8:0] + 32 {
         for x: u9 in 0..256 {
-          stars = next_star(stars);
+          stars = namco_next_star(stars);
         }
       }
-      line = line == 263 ? 9'd0 : line + 1;
-      if line == SHOWN[8:0] {
-        starts = 1;
-        irq = irq | outputs[1:0];
-      }
-      if (line == 64 || line == 192) && outputs[2] == 0 {
-        nmi = 1;
-      }
-      if GAME == 0 && line == 0 {
+      if GAME == 0 && z.line == 263 {
         shining = picture[5];
         if shining == 0 {
           stars = STARS;
         } else if picture[2] == 0 {
           for k: u2 in 0..3 {
             if k < picture[1:0] {
-              stars = next_star(stars);
+              stars = namco_next_star(stars);
             }
           }
         } else {
@@ -376,8 +244,6 @@ component galaga_board(GAME: u1 = 0) {
           }
         }
       }
-    } else {
-      along = along + 1;
     }
   }
 }
@@ -393,16 +259,16 @@ component galaga {
   host clock main(ticks = 3072000);
   host video screen(memory = board.screen, width = 224, height = 288, frame = board.frame);
   host audio sound(samples = 192000, strobe = board.strobe, channels = [sound]);
-  host media maincpu(memory = board.maincpu);
-  host media sub(memory = board.sub);
-  host media sub2(memory = board.sub2);
+  host media maincpu(memory = board.z.maincpu);
+  host media sub(memory = board.z.sub);
+  host media sub2(memory = board.z.sub2);
   host media gfx1(memory = board.gfx1);
   host media gfx2(memory = board.gfx2);
   host media proms(memory = board.proms);
-  host media namco(memory = board.namco);
-  host media n51xx(memory = board.n51.rom);
-  host media n54xx(memory = board.n54.rom);
-  host media wiring(memory = board.wiring);
+  host media namco(memory = board.z.namco);
+  host media n51xx(memory = board.z.n51.rom);
+  host media n54xx(memory = board.booms.n54.rom);
+  host media wiring(memory = board.z.wiring);
   host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Button 1", "Start", "Coin"]);
   host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Button 1", "Start", "Coin"]);
 
@@ -426,18 +292,18 @@ component dig_dug {
   host clock main(ticks = 3072000);
   host video screen(memory = board.screen, width = 224, height = 288, frame = board.frame);
   host audio sound(samples = 192000, strobe = board.strobe, channels = [sound]);
-  host media maincpu(memory = board.maincpu);
-  host media sub(memory = board.sub);
-  host media sub2(memory = board.sub2);
+  host media maincpu(memory = board.z.maincpu);
+  host media sub(memory = board.z.sub);
+  host media sub2(memory = board.z.sub2);
   host media gfx1(memory = board.gfx1);
   host media gfx2(memory = board.gfx2);
   host media gfx3(memory = board.gfx3);
   host media gfx4(memory = board.gfx4);
   host media proms(memory = board.proms);
-  host media namco(memory = board.namco);
-  host media n51xx(memory = board.n51.rom);
+  host media namco(memory = board.z.namco);
+  host media n51xx(memory = board.z.n51.rom);
   host media n53xx(memory = board.n53.rom);
-  host media wiring(memory = board.wiring);
+  host media wiring(memory = board.z.wiring);
   host save scores(memory = board.earom.kept);
   host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Button 1", "Start", "Coin"]);
   host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Button 1", "Start", "Coin"]);
