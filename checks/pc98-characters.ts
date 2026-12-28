@@ -1,8 +1,8 @@
 // Makes a characters' ROM for the NEC PC-9801 out of the Shinonome fonts, which their authors gave to the public domain,
 // because NEC's own ROM is not among what NEC allows to be passed on. The layout is machines/pc98/video.ugm's:
 //
-//   0 256 characters of 8 x 8 dots, 800 of 8 x 16, 1800 the 94 rows of JIS X 0208 with 96 characters of 16 x 16 each, a byte
-//   of the left half and one of the right half for each line
+//   0 256 characters of 8 x 8 dots, 800 of 8 x 16, 1800 the 94 rows of JIS X 0208 with 96 characters of 16 x 16 each, the
+//   16 lines of the left half and then those of the right half
 //
 // NEC's own characters beyond the two JIS standards: the signs of 8 x 16 at 80-9F and E0-F7, the Latin letters and the
 // katakana of half a width in the rows 9 and 10, and the lines for frames in the rows 11 (half a width) and 12. The
@@ -108,13 +108,13 @@ const SUITS = ['00183C7EFFFF7E18183C', '0066FFFFFFFF7E3C1800', '00183C7EFFFF7E3C
 
 function charactersOf(kanji: Font, half: Font, small: Font): Uint8Array {
   const rom = new Uint8Array(SIZE);
-  const put = (at: number, rows: number[], height: number, step = 1): void => {
-    for (let y = 0; y < height; y++) rom[at + y * step] = (rows[y] ?? 0) >>> 24;
+  const put = (at: number, rows: number[], height: number): void => {
+    for (let y = 0; y < height; y++) rom[at + y] = (rows[y] ?? 0) >>> 24;
   };
   const cell = (row: number, column: number): number => 0x1800 + (row - 1) * ROW + column * 32;
   const whole = (row: number, column: number, rows: number[]): void => {
-    put(cell(row, column), rows, 16, 2);
-    put(cell(row, column) + 1, rows.map((r) => (r << 8) >>> 0), 16, 2);
+    put(cell(row, column), rows, 16);
+    put(cell(row, column) + 16, rows.map((r) => (r << 8) >>> 0), 16);
   };
 
   for (let c = 0; c < 256; c++) {
@@ -143,11 +143,11 @@ function charactersOf(kanji: Font, half: Font, small: Font): Uint8Array {
     }
   }
   for (let column = 1; column <= 94; column++) {
-    put(cell(9, column), half.glyph(column + 32)!.rows, 16, 2);
-    if (column < 64) put(cell(10, column), half.glyph(column + 0xa0)!.rows, 16, 2);
+    put(cell(9, column), half.glyph(column + 32)!.rows, 16);
+    if (column < 64) put(cell(10, column), half.glyph(column + 0xa0)!.rows, 16);
   }
   // The frames begin at the fourth character of their rows.
-  for (const [n, dots] of frames(8, 16).entries()) put(cell(11, n + 4), rowsOf(dots), 16, 2);
+  for (const [n, dots] of frames(8, 16).entries()) put(cell(11, n + 4), rowsOf(dots), 16);
   for (const [n, dots] of frames(16, 16).entries()) whole(12, n + 4, rowsOf(dots));
   return rom;
 }

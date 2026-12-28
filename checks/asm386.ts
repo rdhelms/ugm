@@ -52,7 +52,11 @@ export class Asm386 extends Asm {
 
   // The 16 bits of a value, the label's offset added where it has one.
   private word(v: Value): this {
-    if (v.label !== null) this.fixups.push({ at: this.here, label: v.label, kind: 'abs16', from: 0 });
+    if (v.label !== null) {
+      // build() writes the label's offset in place of the number.
+      if (v.number !== 0) throw new Error(`"${v.label}": a label and a number in one value`);
+      this.fixups.push({ at: this.here, label: v.label, kind: 'abs16', from: 0 });
+    }
     return this.dw(v.number);
   }
 
