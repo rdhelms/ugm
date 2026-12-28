@@ -186,6 +186,9 @@ component system16b_board(BOARD: u2, TILES: u2, RAM: u32, TURN: u1) {
     mapper.own_rd = own_rd;
     own_dout = mapper.own_dout;
 
+    product.other_a = 0;
+    compared.other_a = 0;
+    compared_more.other_a = 0;
     product.a = inside[2:1];
     product.wr = writes == 1 && kind == PRODUCT;
     product.hi = high;

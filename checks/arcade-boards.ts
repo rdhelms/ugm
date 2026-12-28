@@ -801,6 +801,17 @@ const hangOn: Board = {
   takes: (g) => (g.machine === 'hangon' && g.maker === 'Sega' ? 'hang_on' : null),
 };
 
+const xBoard: Board = {
+  machine: 'sega-x-board',
+  sources: ['src/mame/sega/segaxbd.cpp'],
+  macros: ['src/mame/sega/segaipt.h'],
+  wiring: 'wiring',
+  storages: Object.fromEntries(Object.entries(outrun.storages).map(([region, to]) => [`mainpcb:${region}`, to])),
+  ports: ['IO1PORTA', 'IO1PORTB', 'IO1PORTC', 'IO1PORTD', 'ADC0', 'ADC1', 'ADC2'].map((tag) => ({ tag: `mainpcb:${tag}`, bits: 8 })),
+  axes: 'turns',
+  takes: (g) => (g.maker !== 'Sega' ? null : g.machine === 'sega_aburner2' ? 'x_board(AFTER_BURNER = 1)' : g.machine === 'sega_xboard' ? 'x_board' : null),
+};
+
 // The sets whose 68000 and Z80 are plain ones and whose board has neither an Intel 8751 nor controls of its own. By MAME's machine configuration, and for System 16B by what its driver starts it with, the root and its parameters.
 const SYSTEM16: Record<string, string[]> = {
   'system16a init_generic': ['system16a'], 'system16a_no7751 init_generic': ['system16a', 'SPEAKS = 0'],
@@ -824,4 +835,4 @@ const system16: Board = {
   },
 };
 
-export const BOARDS: Board[] = [pacman, asteroids, astrocadeArcade, capcom1984, capcom8bit, cave, centipede, cps1, dkong, downtown, exidy1977, exidy440, exidy6502, galaga, galaxian, gridlee, hangOn, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, midway8080, namco8bit, namcoMappy, namcoSystem1, nemesis, outrun, seta, snk68, snkZ80, starfire, system16, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, vertigo, victory, williams];
+export const BOARDS: Board[] = [pacman, asteroids, astrocadeArcade, capcom1984, capcom8bit, cave, centipede, cps1, dkong, downtown, exidy1977, exidy440, exidy6502, galaga, galaxian, gridlee, hangOn, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, midway8080, namco8bit, namcoMappy, namcoSystem1, nemesis, outrun, seta, snk68, snkZ80, starfire, system16, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, vertigo, victory, williams, xBoard];

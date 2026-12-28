@@ -176,3 +176,57 @@ component adc0804(TICKS: u12) {
     }
   }
 }
+
+// A CXD1095: five ports of 8 bits, A to E, of which E has 4, at the addresses 0 to 4. A write to 6 says which halves of A to D are inputs, by two bits each from bit 0 on, the lower half first; one to 7 which
+// bits of E are; they all are at power-on. A port gives what was last written to it, where it was an output when that was written. A read gives the bits of the inputs, and of the others the last write's.
+//
+// Derived from MAME's cxd1095.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+component cxd1095 {
+  in a: u3;
+  in wr: u1;        // for one tick
+  in din: u8;
+  in pa_in: u8;
+  in pb_in: u8;
+  in pc_in: u8;
+  in pd_in: u8;
+  in pe_in: u8;
+  out dout: u8;
+  out pa: u8;
+  out pb: u8;
+  out pc: u8;
+  out pd: u8;
+  out pe: u8;
+
+  const ALL: u8[5] = [255; 5];
+
+  mem last: u8[5];
+  mem inputs: u8[5] = ALL;
+  mem given: u8[5];
+
+  comb {
+    pa = given[0];
+    pb = given[1];
+    pc = given[2];
+    pd = given[3];
+    pe = given[4];
+    let from: u8 = a == 0 ? pa_in : a == 1 ? pb_in : a == 2 ? pc_in : a == 3 ? pd_in : pe_in & 15;
+    dout = a > 4 ? 8'd0 : (from & inputs[a]) | (last[a] & ~inputs[a]);
+  }
+
+  tick {
+    if wr == 1 {
+      if a < 5 {
+        let v: u8 = a == 4 ? din & 15 : din;
+        last[a] = v;
+        given[a] = v & ~inputs[a];
+      } else if a == 6 {
+        for k: u3 in 0..4 {
+          let halves: u8 = din >> cat(k[1:0], 1'b0);
+          inputs[k] = cat(sext(halves[1], 4), sext(halves[0], 4));
+        }
+      } else if a == 7 {
+        inputs[4] = cat(4'd15, din[3:0]);
+      }
+    }
+  }
+}

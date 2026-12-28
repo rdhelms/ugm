@@ -1,23 +1,30 @@
 // Sega's chips that reckon for the 68000s of its boards of 1987 to 1991. Each has registers of 16 bits: in a tick in which `wr` is 1 the bytes of `din` that `hi` and `lo`
-// name are written to register `a`, and `dout` is what is read there.
+// name are written to register `a`, and `dout` is what is read there; `other` is what is read at `other_a`, for a second processor.
 //
 // Derived from MAME's segaic16_m.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
 
 // The 315-5248: registers 0 and 1 are the factors, two's complement; 2 and 3 are read as the high and the low half of their product.
 component sega_multiplier {
   in a: u2;
+  in other_a: u2;
   in wr: u1;
   in hi: u1;
   in lo: u1;
   in din: u16;
   out dout: u16;
+  out other: u16;
 
   mem regs: u16[2];
   wire product: u32;
 
+  fn at(k: u2) -> u16 {
+    return k[1] == 0 ? regs[k[0]] : k[0] == 0 ? product[31:16] : product[15:0];
+  }
+
   comb {
     product = sext(regs[0], 32) * sext(regs[1], 32);
-    dout = a[1] == 0 ? regs[a[0]] : a[0] == 0 ? product[31:16] : product[15:0];
+    dout = at(a);
+    other = at(other_a);
   }
 
   tick {
@@ -31,16 +38,23 @@ component sega_multiplier {
 // within 16 bits, and 5 what is left; with it 1 they are not, and 4 and 5 become the quotient. 6 says of the last division: 14 the divisor was 0, 15 the quotient did not fit.
 component sega_divider {
   in a: u4;
+  in other_a: u4;
   in wr: u1;
   in hi: u1;
   in lo: u1;
   in din: u16;
   out dout: u16;
+  out other: u16;
 
   mem regs: u16[8];
 
+  fn at(k: u3) -> u16 {
+    return k[1:0] == 3 ? 16'hFFFF : regs[k];
+  }
+
   comb {
-    dout = a[2:0] == 3 || a[2:0] == 7 ? 16'hFFFF : regs[a[2:0]];
+    dout = at(a[2:0]);
+    other = at(other_a[2:0]);
   }
 
   tick {
@@ -72,6 +86,7 @@ component sega_divider {
 // Register B is for the sound processor: `sound` holds it, and `sound_waits` is 1 until `sound_rd`. 9 to F are written as 8 to B too.
 component sega_comparer {
   in a: u4;
+  in other_a: u4;
   in wr: u1;
   in rd: u1;
   in hi: u1;
@@ -80,6 +95,7 @@ component sega_comparer {
   in count: u1;
   in sound_rd: u1;
   out dout: u16;
+  out other: u16;
   out irq: u1;
   out sound: u8;
   out sound_waits: u1;
@@ -91,8 +107,13 @@ component sega_comparer {
   reg asks: u1;
   reg waits: u1;
 
+  fn at(k: u4) -> u16 {
+    return k < 5 || k == 7 ? regs[k] : k == 5 ? regs[1] : k == 6 ? regs[2] : 16'hFFFF;
+  }
+
   comb {
-    dout = a < 5 || a == 7 ? regs[a] : a == 5 ? regs[1] : a == 6 ? regs[2] : 16'hFFFF;
+    dout = at(a);
+    other = at(other_a);
     irq = asks;
     sound = regs[11][7:0];
     sound_waits = waits;
@@ -128,10 +149,10 @@ component sega_comparer {
       }
       if to < 3 {
         let one: u16 = regs[0];
-        let other: u16 = regs[1];
+        let two: u16 = regs[1];
         let v: u16 = regs[2];
-        let low: u16 = slt(one, other) ? one : other;
-        let high: u16 = slt(one, other) ? other : one;
+        let low: u16 = slt(one, two) ? one : two;
+        let high: u16 = slt(one, two) ? two : one;
         let under: u1 = slt(v, low);
         let over: u1 = under == 0 && slt(high, v);
         regs[7] = under == 1 ? low : over == 1 ? high : v;
