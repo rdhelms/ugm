@@ -1,0 +1,875 @@
+// The programs of TrueType fonts: one that the font runs once, one for each size, and one for each letter, which moves the points of the letter's outline.
+// Derived from FreeType 2.13.2 (src/truetype/ttinterp.c, FreeType License), with the way of its version 40, in which points move up and down only.
+
+extend truetype {
+  const STACK: u32 = 8192;
+  mem stack: u32[STACK];
+  const VALUES: u32 = 4096;
+  mem cvt: u32[VALUES];           // the font's own measures, in 64ths of a dot
+  mem cvt_kept: u32[VALUES];      // as the program for the size left them: a letter's program cannot change them for the next letter
+  reg cvt_n: u32;
+  mem store: u32[VALUES];
+  mem store_kept: u32[VALUES];
+  const FUNCTIONS: u32 = 4096;    // from 3840 on: what stands for an instruction that there is not, for each of the 256
+  mem fn_from: u32[FUNCTIONS];
+  mem fn_end: u32[FUNCTIONS];
+  mem call_fn: u32[64];
+  mem call_back: u32[64];
+  mem call_left: u32[64];
+  reg calls: u32;
+  reg twilight_n: u32;
+
+  reg hints_ready: u1;
+  reg hints_fail: u1;             // the font's programs are broken
+  reg turns: u32;                 // how many instructions can still run
+  reg running: u1;
+  reg stage: u2;                  // 0 the font's program, 1 that of the size, 2 a letter's
+  reg ip: u32;                    // the next instruction, in `source`
+  reg ip_end: u32;
+  reg op: u8;
+  reg op_n: u32;                  // how many bytes it has
+  reg sp: u32;                    // the first word of the stack that is free
+  reg ap: u32;                    // where the instruction's arguments are
+  reg points_from: u32;           // the points of the letter that the program is for: from here on
+  reg zone_n: u32;                // and how many, with the four at its edges
+  reg ends_from: u32;
+  reg zone_ends: u32;
+  reg composite: u1;
+  reg scale_now: u32;
+  reg ppem: u32;
+  reg only_up: u1;                // points move up and down only, and not after both kinds of IUP
+  reg iup_x: u1;
+  reg iup_y: u1;
+
+  // What the instructions go by.
+  reg pv_x: u32; reg pv_y: u32;   // along what distances are measured, 0x4000 is 1
+  reg dv_x: u32; reg dv_y: u32;   // and those of the outline as it was
+  reg fv_x: u32; reg fv_y: u32;   // along what points move
+  reg f_dot_p: u32;
+  reg rp0: u32; reg rp1: u32; reg rp2: u32;
+  reg z0: u1; reg z1: u1; reg z2: u1;           // 1 the letter's points, 0 the twilight zone
+  reg loops: u32;
+  reg round_way: u3;              // 0 to a half, 1 to a whole dot, 2 to a half or whole, 3 down, 4 up, 5 not, 6 and 7 as `period` and so on say
+  reg period: u32; reg phase: u32; reg threshold: u32;
+  reg flips: u1;
+  reg cut_in: u32;
+  reg least_far: u32;
+  reg width_cut: u32;
+  reg width_one: u32;
+  reg delta_base: u32;
+  reg delta_shift: u32;
+  reg control: u3;
+  // The same, as the program for the size left it.
+  reg k_round: u3; reg k_flips: u1; reg k_cut: u32; reg k_least: u32; reg k_width_cut: u32; reg k_width: u32; reg k_base: u32; reg k_shift: u32;
+
+  proc usual_state() {
+    round_way = 1; flips = 1; cut_in = 68; least_far = 64; width_cut = 0; width_one = 0; delta_base = 9; delta_shift = 3; control = 0;
+  }
+  proc usual_vectors() {
+    pv_x = 0x4000; pv_y = 0; dv_x = 0x4000; dv_y = 0; fv_x = 0x4000; fv_y = 0;
+    rp0 = 0; rp1 = 0; rp2 = 0; z0 = 1; z1 = 1; z2 = 1; loops = 1;
+    see_vectors();
+  }
+  // Before a letter: the programs for the font and the size, if they did not run yet.
+  proc ready_hints() {
+    if hints_ready == 0 {
+      hints_ready = 1;
+      hints_fail = 0;
+      calls = 0;
+      for i: u32 in 0..FUNCTIONS { fn_from[i] = 0; }
+      for i: u32 in 0..VALUES { store[i] = 0; }
+      for i: u32 in 0..POINTS { now_x[i] = 0; now_y[i] = 0; was_x[i] = 0; was_y[i] = 0; font_x[i] = 0; font_y[i] = 0; marks[i] = 0; }
+      twilight_n = b16(part(0x6D617870) + 16) + 4;
+      if twilight_n > POINTS { twilight_n = POINTS; }
+      period = 64; phase = 0; threshold = 0;
+      zone_n = 0; zone_ends = 0; points_from = 0; ends_from = 0; composite = 0; only_up = 0;
+      sp = 0;
+      usual_state();
+      usual_vectors();
+      ppem = 0;
+      scale_now = 0;
+      cvt_n = part_size(0x63767420) >> 1;
+      if cvt_n > VALUES { cvt_n = VALUES; }
+      let c: u32 = part(0x63767420);
+      run(part(0x6670676D), part_size(0x6670676D), 0);
+      for i: u32 in 0..VALUES { cvt[i] = i < cvt_n ? mul16(sb16(c + i * 2) << 6, sar(scale, 6)) : 0; }
+      if hints_fail == 0 {
+        sp = 0;
+        calls = 0;
+        ppem = size;
+        scale_now = scale;
+        run(part(0x70726570), part_size(0x70726570), 1);
+      }
+      for i: u32 in 0..VALUES { cvt_kept[i] = cvt[i]; store_kept[i] = store[i]; }
+      if control[1] == 1 { let c0: u3 = control; usual_state(); control = c0; }
+      k_round = round_way; k_flips = flips; k_cut = cut_in; k_least = least_far; k_width_cut = width_cut; k_width = width_one; k_base = delta_base; k_shift = delta_shift;
+    } else {
+      for i: u32 in 0..VALUES { cvt[i] = cvt_kept[i]; store[i] = store_kept[i]; }
+    }
+  }
+  // The points from `from` on, and the four edges after them, are a letter or a part of one.
+  proc hint_letter(from: u32, from_end: u32, program: u32, n: u32, parts: u1) {
+    if hints_fail == 1 || control[0] == 1 { return; }
+    points_from = POINTS + from;
+    zone_n = points_n - from + 4;
+    ends_from = from_end;
+    zone_ends = ends_n - from_end;
+    composite = parts;
+    for i: u32 in 0..POINTS {
+      if i < zone_n {
+        let k: u32 = points_from + i;
+        was_x[k] = now_x[k];
+        was_y[k] = now_y[k];
+        if parts == 1 { font_x[k] = now_x[k]; font_y[k] = now_y[k]; }
+      }
+    }
+    let e: u32 = points_from + zone_n - 4;
+    now_x[e] = nearest(now_x[e]);
+    now_x[e + 1] = nearest(now_x[e + 1]);
+    now_y[e + 2] = nearest(now_y[e + 2]);
+    now_y[e + 3] = nearest(now_y[e + 3]);
+    only_up = sharp == 0 && control[2] == 0;
+    if n != 0 {
+      round_way = k_round; flips = k_flips; cut_in = k_cut; least_far = k_least; width_cut = k_width_cut; width_one = k_width; delta_base = k_base; delta_shift = k_shift;
+      usual_vectors();
+      sp = 0;
+      calls = 0;
+      scale_now = parts == 1 ? 0x10000 : scale;
+      run(program, n, 2);
+    }
+    if only_up == 0 { for i: u32 in 0..4 { edge_x[i] = now_x[e + i]; edge_y[i] = now_y[e + i]; } }
+  }
+  proc run(from: u32, n: u32, which: u2) {
+    if from == 0 || n == 0 { return; }
+    stage = which;
+    ip = from;
+    ip_end = from + n;
+    turns = 1000000;
+    running = 1;
+    iup_x = 0;
+    iup_y = 0;
+    for i: u32 in 0..1000001 {
+      if running == 0 { return; }
+      step();
+    }
+  }
+  proc fail() { running = 0; if stage != 2 { hints_fail = 1; } }
+
+  // ----- vectors and distances
+
+  proc see_vectors() {
+    let d: u32 = fv_x == 0x4000 ? pv_x : (fv_y == 0x4000 ? pv_y : sar(pv_x * fv_x + pv_y * fv_y, 14));
+    f_dot_p = slt(size_of(d), 0x400) == 1 ? 0x4000 : d;
+  }
+  fn dot14(ax: u32, ay: u32, bx: u32, by: u32) -> u32 {
+    let v: u64 = sext(ax, 64) * sext(bx, 64) + sext(ay, 64) * sext(by, 64);
+    return sar(v + 0x2000 + sar(v, 63), 14)[31:0];
+  }
+  fn along(dx: u32, dy: u32) -> u32 { return pv_x == 0x4000 ? dx : (pv_y == 0x4000 ? dy : dot14(dx, dy, pv_x, pv_y)); }
+  fn along_was(dx: u32, dy: u32) -> u32 { return dv_x == 0x4000 ? dx : (dv_y == 0x4000 ? dy : dot14(dx, dy, dv_x, dv_y)); }
+  // A point's place in the arrays, and whether there is one of that number.
+  fn spot(z: u1, p: u32) -> u32 { return z == 1 ? points_from + p : p; }
+  fn is_point(z: u1, p: u32) -> u1 { return p < (z == 1 ? zone_n : twilight_n); }
+  proc move_point(k: u32, d: u32) {
+    if fv_x != 0 {
+      if only_up == 0 { now_x[k] = now_x[k] + mul_div(d, fv_x, f_dot_p); }
+      marks[k] = marks[k] | 2;
+    }
+    if fv_y != 0 {
+      if (only_up & iup_x & iup_y) == 0 { now_y[k] = now_y[k] + mul_div(d, fv_y, f_dot_p); }
+      marks[k] = marks[k] | 4;
+    }
+  }
+  proc shift_point(k: u32, dx: u32, dy: u32, touch: u1) {
+    if fv_x != 0 {
+      if only_up == 0 { now_x[k] = now_x[k] + dx; }
+      if touch == 1 { marks[k] = marks[k] | 2; }
+    }
+    if fv_y != 0 {
+      if (only_up & iup_x & iup_y) == 0 { now_y[k] = now_y[k] + dy; }
+      if touch == 1 { marks[k] = marks[k] | 4; }
+    }
+  }
+  reg unit_x: u32;
+  reg unit_y: u32;
+  proc make_unit(vx: u32, vy: u32) {               // the vector, as long as 0x4000
+    if vx == 0 && vy == 0 { return; }
+    if vx == 0 { unit_x = 0; unit_y = vy[31] == 1 ? 0xFFFFC000 : 0x4000; return; }
+    if vy == 0 { unit_y = 0; unit_x = vx[31] == 1 ? 0xFFFFC000 : 0x4000; return; }
+    var x: u32 = size_of(vx);
+    var y: u32 = size_of(vy);
+    var l: u32 = x > y ? x + (y >> 1) : y + (x >> 1);
+    var shift: u32 = 0;
+    for i: u32 in 0..32 { if (l << shift)[31] == 0 { shift = shift + 1; } }
+    let less: u32 = l >= (0xAAAAAAAA >> shift) ? 16 : 15;
+    if shift > less {
+      x = x << (shift - less);
+      y = y << (shift - less);
+      l = x > y ? x + (y >> 1) : y + (x >> 1);
+    } else {
+      x = x >> (less - shift);
+      y = y >> (less - shift);
+      l = l >> (less - shift);
+    }
+    var b: u32 = 0x10000 - l;
+    var u: u32 = 0;
+    var v: u32 = 0;
+    var on: u1 = 1;
+    for i: u32 in 0..16 {
+      if on == 1 {
+        u = x + sar(x * b, 16);
+        v = y + sar(y * b, 16);
+        var z: u32 = quotient(0 - (u * u + v * v), 0x200);
+        z = quotient(z * sar(0x10000 + b, 8), 0x10000);
+        b = b + z;
+        on = sgt(z, 0);
+      }
+    }
+    unit_x = quotient(vx[31] == 1 ? 0 - u : u, 4);
+    unit_y = quotient(vy[31] == 1 ? 0 - v : v, 4);
+  }
+
+  fn rounded(d: u32) -> u32 {
+    let s: u1 = d[31];
+    let m: u32 = size_of(d);
+    var v: u32 = m;
+    match round_way {
+      0 => { v = (m & 0xFFFFFFC0) + 32; }
+      1 => { v = (m + 32) & 0xFFFFFFC0; }
+      2 => { v = (m + 16) & 0xFFFFFFE0; }
+      3 => { v = m & 0xFFFFFFC0; }
+      4 => { v = (m + 63) & 0xFFFFFFC0; }
+      5 => { v = m; }
+      6 => { v = ((m + threshold - phase) & (0 - period)) + phase; if v[31] == 1 { v = phase; } }
+      _ => { v = (period == 0 ? 0 : quotient(m + threshold - phase, period) * period) + phase; if v[31] == 1 { v = phase; } }
+    }
+    return s == 1 ? 0 - v : v;
+  }
+  proc set_rounding(whole: u32, how: u32) {
+    let p: u32 = how[7:6] == 0 ? whole >> 1 : (how[7:6] == 2 ? whole << 1 : whole);
+    let f: u32 = how[5:4] == 0 ? 0 : (how[5:4] == 1 ? p >> 2 : (how[5:4] == 2 ? p >> 1 : p * 3 / 4));
+    let t: u32 = how[3:0] == 0 ? p - 1 : quotient((zext(how[3:0], 32) - 4) * p, 8);
+    period = p >> 8;
+    phase = f >> 8;
+    threshold = sar(t, 8);
+  }
+
+  // ----- the instructions
+
+  fn arg(i: u32) -> u32 { return stack[ap + i]; }
+  proc result(v: u32) { stack[ap] = v; sp = ap + 1; }
+  fn pops(o: u8) -> u32 {
+    if o >= 0xE0 { return 2; }
+    if o >= 0xC0 { return 1; }
+    if o >= 0xB0 { return 0; }
+    match o {
+      0x0F => { return 5; }
+      0x8A => { return 3; }
+      0x06 | 0x07 | 0x08 | 0x09 | 0x0A | 0x0B | 0x23 | 0x27 | 0x2A | 0x3A | 0x3B | 0x3E | 0x3F | 0x42 | 0x44 | 0x48 | 0x49 | 0x4A
+        | 0x50 | 0x51 | 0x52 | 0x53 | 0x54 | 0x55 | 0x5A | 0x5B | 0x60 | 0x61 | 0x62 | 0x63 | 0x70 | 0x78 | 0x79 | 0x81 | 0x82 | 0x86 | 0x87
+        | 0x8B | 0x8C | 0x8E => { return 2; }
+      0x10 | 0x11 | 0x12 | 0x13 | 0x14 | 0x15 | 0x16 | 0x17 | 0x1A | 0x1C | 0x1D | 0x1E | 0x1F | 0x20 | 0x21 | 0x25 | 0x26 | 0x29 | 0x2B
+        | 0x2C | 0x2E | 0x2F | 0x34 | 0x35 | 0x36 | 0x37 | 0x38 | 0x43 | 0x45 | 0x46 | 0x47 | 0x4F | 0x56 | 0x57 | 0x58 | 0x5C | 0x5D | 0x5E
+        | 0x5F | 0x64 | 0x65 | 0x66 | 0x67 | 0x68 | 0x69 | 0x6A | 0x6B | 0x6C | 0x6D | 0x6E | 0x6F | 0x71 | 0x72 | 0x73 | 0x74 | 0x75 | 0x76
+        | 0x77 | 0x7E | 0x7F | 0x85 | 0x88 | 0x89 | 0x8D => { return 1; }
+      _ => { return 0; }
+    }
+    return 0;
+  }
+  proc read_op() {                                 // at ip
+    let o: u8 = source[ip];
+    op = o;
+    op_n = o == 0x40 ? 2 + zext(source[ip + 1], 32) : (o == 0x41 ? 2 + 2 * zext(source[ip + 1], 32)
+      : (o >= 0xB8 && o < 0xC0 ? 3 + 2 * zext(o[2:0], 32) : (o >= 0xB0 && o < 0xB8 ? 2 + zext(o[2:0], 32) : 1)));
+  }
+  proc step() {
+    if ip >= ip_end && calls == 0 { running = 0; return; }
+    if turns == 0 { fail(); return; }
+    turns = turns - 1;
+    read_op();
+    let o: u8 = op;
+    let n: u32 = pops(o);
+    if sp < n {
+      for i: u32 in 0..5 { if i < n { stack[i] = 0; } }
+      ap = 0;
+    } else { ap = sp - n; }
+    let here: u32 = ip;
+    ip = ip + op_n;
+    if o >= 0xB0 && o < 0xC0 || o == 0x40 || o == 0x41 {
+      let words: u1 = o == 0x41 || o >= 0xB8;
+      let k: u32 = o < 0x50 ? zext(source[here + 1], 32) : zext(o[2:0], 32) + 1;
+      let from: u32 = o < 0x50 ? here + 2 : here + 1;
+      if sp + k > STACK { fail(); return; }
+      for i: u32 in 0..256 { if i < k { stack[sp + i] = words == 1 ? sb16(from + i * 2) : zext(source[from + i], 32); } }
+      sp = sp + k;
+      return;
+    }
+    if sp + 4 > STACK { fail(); return; }
+    let had: u32 = sp;
+    sp = ap;
+    if o >= 0xE0 { move_by_value(); } else if o >= 0xC0 { move_by_outline(); } else if o < 0x20 { of_state(had); } else if o < 0x50 { of_points(had); } else { of_numbers(had); }
+  }
+  proc of_state(had: u32) {
+    match op {
+      0x00 | 0x01 | 0x02 | 0x03 | 0x04 | 0x05 => {
+        let x: u32 = op[0] == 1 ? 0x4000 : 0;
+        let y: u32 = op[0] == 1 ? 0 : 0x4000;
+        if op < 4 { pv_x = x; pv_y = y; dv_x = x; dv_y = y; }
+        if op < 2 || op >= 4 { fv_x = x; fv_y = y; }
+        see_vectors();
+      }
+      0x06 | 0x07 | 0x08 | 0x09 => {
+        let k: u32 = arg(0);
+        let l: u32 = arg(1);
+        if is_point(z2, l) == 0 || is_point(z1, k) == 0 { return; }
+        let i: u32 = spot(z1, k);
+        let j: u32 = spot(z2, l);
+        unit_of(now_x[i] - now_x[j], now_y[i] - now_y[j], op[0]);
+        if op < 8 { pv_x = unit_x; pv_y = unit_y; dv_x = unit_x; dv_y = unit_y; } else { fv_x = unit_x; fv_y = unit_y; }
+        see_vectors();
+      }
+      0x0A | 0x0B => {
+        unit_x = op == 0x0A ? pv_x : fv_x;
+        unit_y = op == 0x0A ? pv_y : fv_y;
+        make_unit(sext(arg(0)[15:0], 32), sext(arg(1)[15:0], 32));
+        if op == 0x0A { pv_x = unit_x; pv_y = unit_y; dv_x = unit_x; dv_y = unit_y; } else { fv_x = unit_x; fv_y = unit_y; }
+        see_vectors();
+      }
+      0x0C => { stack[ap] = pv_x; stack[ap + 1] = pv_y; sp = ap + 2; }
+      0x0D => { stack[ap] = fv_x; stack[ap + 1] = fv_y; sp = ap + 2; }
+      0x0E => { fv_x = pv_x; fv_y = pv_y; see_vectors(); }
+      0x0F => { cross_lines(); }
+      0x10 => { rp0 = arg(0) & 0xFFFF; }
+      0x11 => { rp1 = arg(0) & 0xFFFF; }
+      0x12 => { rp2 = arg(0) & 0xFFFF; }
+      0x13 => { if arg(0) < 2 { z0 = arg(0)[0]; } }
+      0x14 => { if arg(0) < 2 { z1 = arg(0)[0]; } }
+      0x15 => { if arg(0) < 2 { z2 = arg(0)[0]; } }
+      0x16 => { if arg(0) < 2 { z0 = arg(0)[0]; z1 = arg(0)[0]; z2 = arg(0)[0]; } }
+      0x17 => { if arg(0)[31] == 1 { fail(); } else { loops = arg(0) > 0xFFFF ? 0xFFFF : arg(0); } }
+      0x18 => { round_way = 1; }
+      0x19 => { round_way = 0; }
+      0x1A => { least_far = arg(0); }
+      0x1B => { skip_if(0); }
+      0x1C => { jump(arg(0), 1); }
+      0x1D => { cut_in = arg(0); }
+      0x1E => { width_cut = arg(0); }
+      0x1F => { width_one = mul16(arg(0), scale_now); }
+      _ => { }
+    }
+  }
+  proc unit_of(x: u32, y: u32, turned: u1) {       // the direction, or that of a line at a right angle to it
+    if x == 0 && y == 0 { make_unit(0x4000, 0); } else if turned == 1 { make_unit(0 - y, x); } else { make_unit(x, y); }
+  }
+  // By `far` bytes from the instruction that says so, which has one.
+  proc jump(far: u32, does: u1) {
+    if does == 0 { return; }
+    ip = ip - 1 + far;
+    if far == 0 { fail(); }
+  }
+  // Goes on after the ELSE or EIF that belongs to an IF; `both`: after either.
+  proc skip_if(both: u1) {
+    var deep: u32 = 1;
+    for i: u32 in 0..65536 {
+      if ip >= ip_end && calls == 0 { fail(); return; }
+      read_op();
+      ip = ip + op_n;
+      if op == 0x58 { deep = deep + 1; }
+      else if op == 0x1B { if deep == 1 && both == 1 { return; } }
+      else if op == 0x59 { deep = deep - 1; if deep == 0 { return; } }
+    }
+  }
+  proc of_points(had: u32) {
+    match op {
+      0x20 => { stack[ap + 1] = stack[ap]; sp = ap + 2; }
+      0x21 | 0x28 => { }
+      0x22 => { sp = 0; }
+      0x23 => { let v: u32 = stack[ap]; stack[ap] = stack[ap + 1]; stack[ap + 1] = v; sp = ap + 2; }
+      0x24 => { result(had); }
+      0x25 => { let l: u32 = arg(0); if l == 0 || l > ap { result(0); } else { result(stack[ap - l]); } }
+      0x26 => {
+        let l: u32 = arg(0);
+        if l != 0 && l <= ap {
+          let v: u32 = stack[ap - l];
+          for i: u32 in 1..STACK { if i < l { stack[ap - l + i - 1] = stack[ap - l + i]; } }
+          stack[ap - 1] = v;
+        }
+      }
+      0x27 => {
+        if is_point(z1, arg(0)) == 1 && is_point(z0, arg(1)) == 1 {
+          let i: u32 = spot(z1, arg(0));
+          let j: u32 = spot(z0, arg(1));
+          let d: u32 = quotient(along(now_x[j] - now_x[i], now_y[j] - now_y[i]), 2);
+          move_point(i, d);
+          move_point(j, 0 - d);
+        }
+      }
+      0x29 => { if is_point(z0, arg(0)) == 1 { let k: u32 = spot(z0, arg(0)); marks[k] = marks[k] & (cat(fv_y == 0, fv_x == 0, 1'd1)); } }
+      0x2A => { call(arg(1), arg(0)); }
+      0x2B => { call(arg(0), 1); }
+      0x2C => { define(arg(0), 3840); }
+      0x2D => { come_back(); }
+      0x2E | 0x2F => {
+        if is_point(z0, arg(0)) == 1 {
+          let k: u32 = spot(z0, arg(0));
+          let d: u32 = along(now_x[k], now_y[k]);
+          move_point(k, op[0] == 1 ? rounded(d) - d : 0);
+          rp0 = arg(0);
+          rp1 = arg(0);
+        }
+      }
+      0x30 | 0x31 => { interpolate_all(); }
+      0x32 | 0x33 | 0x34 | 0x35 | 0x36 | 0x37 => { shift_points(); }
+      0x38 => { shift_by_dots(); }
+      0x39 => { interpolate(); }
+      0x3A | 0x3B => {
+        let p: u32 = arg(0);
+        if is_point(z1, p) == 1 && is_point(z0, rp0) == 1 {
+          let k: u32 = spot(z1, p);
+          let r: u32 = spot(z0, rp0);
+          if z1 == 0 {
+            was_x[k] = was_x[r] + mul_div(arg(1), fv_x, f_dot_p);
+            was_y[k] = was_y[r] + mul_div(arg(1), fv_y, f_dot_p);
+            now_x[k] = was_x[k];
+            now_y[k] = was_y[k];
+          }
+          move_point(k, arg(1) - along(now_x[k] - now_x[r], now_y[k] - now_y[r]));
+          rp1 = rp0;
+          rp2 = p;
+          if op[0] == 1 { rp0 = p; }
+        }
+      }
+      0x3C => {
+        for i: u32 in 0..STACK {
+          if loops != 0 && sp != 0 {
+            sp = sp - 1;
+            let p: u32 = stack[sp];
+            if is_point(z1, p) == 1 && is_point(z0, rp0) == 1 {
+              let k: u32 = spot(z1, p);
+              let r: u32 = spot(z0, rp0);
+              move_point(k, 0 - along(now_x[k] - now_x[r], now_y[k] - now_y[r]));
+            }
+            loops = loops - 1;
+          }
+        }
+        loops = 1;
+      }
+      0x3D => { round_way = 2; }
+      0x3E | 0x3F => { move_to_value(); }
+      0x42 => { if arg(0) < VALUES { store[arg(0)] = arg(1); } }
+      0x43 => { result(arg(0) < VALUES ? store[arg(0)] : 0); }
+      0x44 => { if arg(0) < cvt_n { cvt[arg(0)] = arg(1); } }
+      0x45 => { result(arg(0) < cvt_n ? cvt[arg(0)] : 0); }
+      0x46 | 0x47 => {
+        let k: u32 = spot(z2, arg(0));
+        result(is_point(z2, arg(0)) == 0 ? 0 : (op[0] == 1 ? along_was(was_x[k], was_y[k]) : along(now_x[k], now_y[k])));
+      }
+      0x48 => {
+        if is_point(z2, arg(0)) == 1 {
+          let k: u32 = spot(z2, arg(0));
+          move_point(k, arg(1) - along(now_x[k], now_y[k]));
+          if z2 == 0 { was_x[k] = now_x[k]; was_y[k] = now_y[k]; }
+        }
+      }
+      0x49 | 0x4A => {
+        let i: u32 = spot(z0, arg(0));
+        let j: u32 = spot(z1, arg(1));
+        if is_point(z0, arg(0)) == 0 || is_point(z1, arg(1)) == 0 { result(0); }
+        else if op[0] == 1 { result(along(now_x[i] - now_x[j], now_y[i] - now_y[j])); }
+        else { result(once_between(i, j)); }
+      }
+      0x4B => { result(ppem); }
+      0x4C => { result(sharp == 1 ? ppem : ppem << 6); }
+      0x4D => { flips = 1; }
+      0x4E => { flips = 0; }
+      0x4F => { fail(); }
+      _ => { }
+    }
+  }
+  // From point j to point i in the outline as the font has it.
+  fn once_between(i: u32, j: u32) -> u32 {
+    if z0 == 0 || z1 == 0 { return along_was(was_x[i] - was_x[j], was_y[i] - was_y[j]); }
+    return mul16(along_was(font_x[i] - font_x[j], font_y[i] - font_y[j]), scale_now);
+  }
+  proc call(f: u32, times: u32) {
+    if f >= 3840 || fn_from[f] == 0 || calls >= 32 { fail(); return; }
+    if sgt(times, 0) == 0 { return; }
+    call_fn[calls] = f;
+    call_back[calls] = ip;
+    call_left[calls] = times;
+    calls = calls + 1;
+    ip = fn_from[f];
+  }
+  proc come_back() {
+    if calls == 0 { fail(); return; }
+    let c: u32 = calls - 1;
+    call_left[c] = call_left[c] - 1;
+    if call_left[c] != 0 { ip = fn_from[call_fn[c]]; } else { ip = call_back[c]; calls = c; }
+  }
+  proc define(f: u32, limit_f: u32) {
+    if stage == 2 || f >= limit_f { fail(); return; }
+    fn_from[f] = ip;
+    for i: u32 in 0..65536 {
+      if ip >= ip_end && calls == 0 { fail(); return; }
+      read_op();
+      ip = ip + op_n;
+      if op == 0x2D { fn_end[f] = ip; return; }
+      if op == 0x2C || op == 0x89 { fail(); return; }
+    }
+  }
+  proc of_numbers(had: u32) {
+    let a: u32 = arg(0);
+    let b: u32 = arg(1);
+    match op {
+      0x50 => { result(zext(slt(a, b), 32)); }
+      0x51 => { result(zext(sle(a, b), 32)); }
+      0x52 => { result(zext(sgt(a, b), 32)); }
+      0x53 => { result(zext(sge(a, b), 32)); }
+      0x54 => { result(zext(a == b, 32)); }
+      0x55 => { result(zext(a != b, 32)); }
+      0x56 => { result(zext((rounded(a) & 127) == 64, 32)); }
+      0x57 => { result(zext((rounded(a) & 127) == 0, 32)); }
+      0x58 => { if a == 0 { skip_if(1); } }
+      0x59 => { }
+      0x5A => { result(zext(a != 0 && b != 0, 32)); }
+      0x5B => { result(zext(a != 0 || b != 0, 32)); }
+      0x5C => { result(zext(a == 0, 32)); }
+      0x5D | 0x71 | 0x72 | 0x73 | 0x74 | 0x75 => { deltas(a); }
+      0x5E => { delta_base = a & 0xFFFF; }
+      0x5F => { if a > 6 { fail(); } else { delta_shift = a; } }
+      0x60 => { result(a + b); }
+      0x61 => { result(a - b); }
+      0x62 => { if b == 0 { fail(); } else { result(with_sign(a[31] ^ b[31], (zext(size_of(a), 64) << 6) / zext(size_of(b), 64))); } }
+      0x63 => { result(mul_div(a, b, 64)); }
+      0x64 => { result(size_of(a)); }
+      0x65 => { result(0 - a); }
+      0x66 => { result(a & 0xFFFFFFC0); }
+      0x67 => { result((a + 63) & 0xFFFFFFC0); }
+      0x68 | 0x69 | 0x6A | 0x6B => { result(rounded(a)); }
+      0x6C | 0x6D | 0x6E | 0x6F => { result(a); }
+      0x70 => { if a < cvt_n { cvt[a] = mul16(b, scale_now); } }
+      0x76 => { set_rounding(0x4000, a); round_way = 6; }
+      0x77 => { set_rounding(0x2D41, a); round_way = 7; }
+      0x78 => { jump(a, b != 0); }
+      0x79 => { jump(a, b == 0); }
+      0x7A => { round_way = 5; }
+      0x7C => { round_way = 4; }
+      0x7D => { round_way = 3; }
+      0x7E | 0x7F | 0x85 | 0x8D => { }
+      0x80 => {
+        for i: u32 in 0..STACK {
+          if loops != 0 && sp != 0 && (only_up & iup_x & iup_y) == 0 {
+            sp = sp - 1;
+            if stack[sp] < zone_n { marks[points_from + stack[sp]] = marks[points_from + stack[sp]] ^ 1; }
+            loops = loops - 1;
+          }
+        }
+        loops = 1;
+      }
+      0x81 | 0x82 => {
+        if b < zone_n && a < zone_n && (only_up & iup_x & iup_y) == 0 {
+          for i: u32 in 0..POINTS { if i >= a && i <= b { marks[points_from + i] = cat(marks[points_from + i][2:1], op[0]); } }
+        }
+      }
+      0x86 | 0x87 => {
+        if is_point(z1, a) == 0 || is_point(z2, b) == 0 { return; }
+        let i: u32 = spot(z1, a);
+        let j: u32 = spot(z2, b);
+        unit_of(was_x[i] - was_x[j], was_y[i] - was_y[j], op[0]);
+        dv_x = unit_x;
+        dv_y = unit_y;
+        // Where the points were in one place, the second line is not turned either.
+        unit_of(now_x[i] - now_x[j], now_y[i] - now_y[j], op[0] == 1 && (was_x[i] != was_x[j] || was_y[i] != was_y[j]));
+        pv_x = unit_x;
+        pv_y = unit_y;
+        see_vectors();
+      }
+      0x88 => {
+        result((a[0] == 1 ? 40 : 0) | (sharp == 1 ? (a[5] == 1 ? 0 : 0)
+          : (a[6] == 1 ? 0x2000 : 0) | (a[10] == 1 ? 0x20000 : 0) | (a[11] == 1 ? 0x40000 : 0) | (a[12] == 1 ? 0x80000 : 0)));
+      }
+      0x89 => { if a < 256 { define(3840 + a, FUNCTIONS); } else { fail(); } }
+      0x8A => { let c: u32 = arg(2); stack[ap] = b; stack[ap + 1] = c; stack[ap + 2] = a; sp = ap + 3; }
+      0x8B => { result(sgt(b, a) == 1 ? b : a); }
+      0x8C => { result(slt(b, a) == 1 ? b : a); }
+      0x8E => {
+        if b >= 1 && b <= 3 {
+          let flag: u32 = 32'd1 << (b - 1);
+          if a == 0 || a == flag {
+            if stage == 1 { control = (control & ~flag[2:0]) | a[2:0]; }
+            else if stage == 2 && b == 3 && sharp == 0 { only_up = a != 4; }
+          }
+        }
+      }
+      _ => {
+        let f: u32 = 3840 + zext(op, 32);
+        if fn_from[f] == 0 || calls >= 32 { fail(); return; }
+        call_fn[calls] = f;
+        call_back[calls] = ip;
+        call_left[calls] = 1;
+        calls = calls + 1;
+        ip = fn_from[f];
+      }
+    }
+  }
+  // At certain sizes a point is moved, or one of the font's measures changed.
+  proc deltas(n: u32) {
+    let for_points: u1 = op == 0x5D || op == 0x71 || op == 0x72;
+    let more: u32 = op == 0x5D || op == 0x73 ? 0 : (op == 0x71 || op == 0x74 ? 16 : 32);
+    for i: u32 in 0..STACK {
+      if i < n && sp >= 2 {
+        sp = sp - 2;
+        let p: u32 = stack[sp + 1];
+        let b: u32 = stack[sp];
+        if zext(b[7:4], 32) + more + delta_base == ppem {
+          let v: u32 = zext(b[3:0], 32) - 8;
+          let d: u32 = (v[31] == 1 ? v : v + 1) << (6 - delta_shift);
+          if for_points == 0 { if p < cvt_n { cvt[p] = cvt[p] + d; } }
+          else if is_point(z0, p) == 1 {
+            let k: u32 = spot(z0, p);
+            if only_up == 0 || ((iup_x & iup_y) == 0 && ((composite == 1 && fv_y != 0) || marks[k][2] == 1)) { move_point(k, d); }
+          }
+        }
+      }
+    }
+  }
+  // MDRP: as far from the reference point as the font has it.
+  proc move_by_outline() {
+    let p: u32 = arg(0) & 0xFFFF;
+    if is_point(z1, p) == 1 && is_point(z0, rp0) == 1 {
+      let k: u32 = spot(z1, p);
+      let r: u32 = spot(z0, rp0);
+      var once: u32 = once_between(k, r);
+      if sgt(width_cut, 0) == 1 && slt(once, width_one + width_cut) == 1 && sgt(once, width_one - width_cut) == 1 { once = once[31] == 1 ? 0 - width_one : width_one; }
+      move_point(k, kept_apart(once, op[2] == 1 ? rounded(once) : once) - along(now_x[k] - now_x[r], now_y[k] - now_y[r]));
+    }
+    rp1 = rp0;
+    rp2 = p;
+    if op[4] == 1 { rp0 = p; }
+  }
+  fn kept_apart(once: u32, d: u32) -> u32 {
+    if op[3] == 0 { return d; }
+    if once[31] == 0 { return slt(d, least_far) == 1 ? least_far : d; }
+    return sgt(d, 0 - least_far) == 1 ? 0 - least_far : d;
+  }
+  // MIRP: as far as one of the font's measures says.
+  proc move_by_value() {
+    let p: u32 = arg(0) & 0xFFFF;
+    let v: u32 = arg(1);
+    if is_point(z1, p) == 1 && is_point(z0, rp0) == 1 && (v == 0xFFFFFFFF || v < cvt_n) {
+      let k: u32 = spot(z1, p);
+      let r: u32 = spot(z0, rp0);
+      var far: u32 = v == 0xFFFFFFFF ? 0 : cvt[v];
+      if slt(size_of(far - width_one), width_cut) == 1 { far = far[31] == 1 ? 0 - width_one : width_one; }
+      if z1 == 0 {
+        was_x[k] = was_x[r] + mul14(far, fv_x);
+        was_y[k] = was_y[r] + mul14(far, fv_y);
+        now_x[k] = was_x[k];
+        now_y[k] = was_y[k];
+      }
+      let once: u32 = along_was(was_x[k] - was_x[r], was_y[k] - was_y[r]);
+      let is: u32 = along(now_x[k] - now_x[r], now_y[k] - now_y[r]);
+      if flips == 1 && once[31] != far[31] { far = 0 - far; }
+      if op[2] == 1 {
+        if z0 == z1 && sgt(size_of(far - once), cut_in) == 1 { far = once; }
+        far = rounded(far);
+      }
+      move_point(k, kept_apart(once, far) - is);
+    }
+    rp1 = rp0;
+    if op[4] == 1 { rp0 = p; }
+    rp2 = p;
+  }
+  // MIAP: to the place that one of the font's measures says.
+  proc move_to_value() {
+    let p: u32 = arg(0) & 0xFFFF;
+    let v: u32 = arg(1);
+    if is_point(z0, p) == 1 && v < cvt_n {
+      let k: u32 = spot(z0, p);
+      var to_d: u32 = cvt[v];
+      if z0 == 0 {
+        was_x[k] = mul14(to_d, fv_x);
+        was_y[k] = mul14(to_d, fv_y);
+        now_x[k] = was_x[k];
+        now_y[k] = was_y[k];
+      }
+      let is: u32 = along(now_x[k], now_y[k]);
+      if op[0] == 1 {
+        if sgt(size_of(to_d - is), cut_in) == 1 { to_d = is; }
+        to_d = rounded(to_d);
+      }
+      move_point(k, to_d - is);
+    }
+    rp0 = p;
+    rp1 = p;
+  }
+  proc cross_lines() {                             // ISECT
+    let p: u32 = arg(0);
+    if is_point(z0, arg(3)) == 0 || is_point(z0, arg(4)) == 0 || is_point(z1, arg(1)) == 0 || is_point(z1, arg(2)) == 0 || is_point(z2, p) == 0 { return; }
+    let k: u32 = spot(z2, p);
+    let a0: u32 = spot(z1, arg(1)); let a1: u32 = spot(z1, arg(2));
+    let b0: u32 = spot(z0, arg(3)); let b1: u32 = spot(z0, arg(4));
+    let bx: u32 = now_x[b1] - now_x[b0]; let by: u32 = now_y[b1] - now_y[b0];
+    let ax: u32 = now_x[a1] - now_x[a0]; let ay: u32 = now_y[a1] - now_y[a0];
+    let dx: u32 = now_x[b0] - now_x[a0]; let dy: u32 = now_y[b0] - now_y[a0];
+    let turn: u32 = mul_div(ax, 0 - by, 64) + mul_div(ay, bx, 64);
+    let dot: u32 = mul_div(ax, bx, 64) + mul_div(ay, by, 64);
+    if zext(size_of(turn), 64) * 19 > zext(size_of(dot), 64) {
+      let v: u32 = mul_div(dx, 0 - by, 64) + mul_div(dy, bx, 64);
+      now_x[k] = now_x[a0] + mul_div(v, ax, turn);
+      now_y[k] = now_y[a0] + mul_div(v, ay, turn);
+    } else {
+      now_x[k] = quotient(now_x[a0] + now_x[a1] + now_x[b0] + now_x[b1], 4);
+      now_y[k] = quotient(now_y[a0] + now_y[a1] + now_y[b0] + now_y[b1], 4);
+    }
+    marks[k] = marks[k] | 6;
+  }
+  // SHP, SHC and SHZ: points, a part of the outline or a zone move as a reference point did.
+  proc shift_points() {
+    let z: u1 = op[0] == 1 ? z0 : z1;
+    let p: u32 = op[0] == 1 ? rp1 : rp2;
+    if is_point(z, p) == 0 { if op < 0x34 { loops = 1; } return; }
+    let r: u32 = spot(z, p);
+    let d: u32 = along(now_x[r] - was_x[r], now_y[r] - was_y[r]);
+    let dx: u32 = mul_div(d, fv_x, f_dot_p);
+    let dy: u32 = mul_div(d, fv_y, f_dot_p);
+    if op < 0x34 {
+      for i: u32 in 0..STACK {
+        if loops != 0 && sp != 0 {
+          sp = sp - 1;
+          if is_point(z2, stack[sp]) == 1 { shift_point(spot(z2, stack[sp]), dx, dy, 1); }
+          loops = loops - 1;
+        }
+      }
+      loops = 1;
+      return;
+    }
+    let c: u32 = arg(0);
+    var from: u32 = 0;
+    var to_p: u32 = twilight_n;
+    if op < 0x36 {
+      if c >= (z2 == 0 ? 1 : zone_ends) { return; }
+      let base: u32 = points_from - POINTS;
+      if c != 0 { from = ends[ends_from + c - 1] + 1 - base; }
+      if z2 == 1 { to_p = ends[ends_from + c] + 1 - base; }
+    } else {
+      if c >= 2 { return; }
+      if z2 == 1 { to_p = zone_ends == 0 ? 0 : zone_n - 4; }
+    }
+    for i: u32 in 0..POINTS { if i >= from && i < to_p { if spot(z2, i) != r { shift_point(spot(z2, i), dx, dy, op < 0x36); } } }
+  }
+  proc shift_by_dots() {                           // SHPIX
+    let in_twilight: u1 = (z0 & z1 & z2) == 0;
+    let dx: u32 = mul14(arg(0), fv_x);
+    let dy: u32 = mul14(arg(0), fv_y);
+    for i: u32 in 0..STACK {
+      if loops != 0 && sp != 0 {
+        sp = sp - 1;
+        if is_point(z2, stack[sp]) == 1 {
+          let k: u32 = spot(z2, stack[sp]);
+          if only_up == 0 { shift_point(k, dx, dy, 1); }
+          else if in_twilight == 1 || ((iup_x & iup_y) == 0 && ((composite == 1 && fv_y != 0) || marks[k][2] == 1)) { shift_point(k, 0, dy, 1); }
+        }
+        loops = loops - 1;
+      }
+    }
+    loops = 1;
+  }
+  proc interpolate() {                             // IP
+    let in_twilight: u1 = (z0 & z1 & z2) == 0;
+    if is_point(z0, rp1) == 0 || sp < loops { loops = 1; return; }
+    let r: u32 = spot(z0, rp1);
+    let base_x: u32 = in_twilight == 1 ? was_x[r] : font_x[r];
+    let base_y: u32 = in_twilight == 1 ? was_y[r] : font_y[r];
+    var once: u32 = 0;
+    var is: u32 = 0;
+    if is_point(z1, rp2) == 1 {
+      let s: u32 = spot(z1, rp2);
+      once = along_was((in_twilight == 1 ? was_x[s] : font_x[s]) - base_x, (in_twilight == 1 ? was_y[s] : font_y[s]) - base_y);
+      is = along(now_x[s] - now_x[r], now_y[s] - now_y[r]);
+    }
+    for i: u32 in 0..STACK {
+      if loops != 0 {
+        sp = sp - 1;
+        if is_point(z2, stack[sp]) == 1 {
+          let k: u32 = spot(z2, stack[sp]);
+          let o: u32 = along_was((in_twilight == 1 ? was_x[k] : font_x[k]) - base_x, (in_twilight == 1 ? was_y[k] : font_y[k]) - base_y);
+          let c: u32 = along(now_x[k] - now_x[r], now_y[k] - now_y[r]);
+          move_point(k, (o == 0 ? 0 : (once == 0 ? o : mul_div(o, is, once))) - c);
+        }
+        loops = loops - 1;
+      }
+    }
+    loops = 1;
+  }
+  // IUP: the points that no instruction moved go along with those before and after them on the outline.
+  proc interpolate_all() {
+    let across: u1 = op[0];
+    if only_up == 1 {
+      if (iup_x & iup_y) == 1 { return; }
+      if across == 1 { iup_x = 1; } else { iup_y = 1; }
+    }
+    let mark: u3 = across == 1 ? 2 : 4;
+    let base: u32 = points_from - POINTS;
+    var p: u32 = 0;
+    for c: u32 in 0..ENDS {
+      if c >= zone_ends { return; }
+      let last: u32 = ends[ends_from + c] - base;
+      go_along_part(across, mark, p, last);
+      p = last + 1;
+    }
+  }
+  proc go_along_part(across: u1, mark: u3, first: u32, last: u32) {
+    var first_moved: u32 = 0xFFFFFFFF;
+    var moved: u32 = 0;
+    for j: u32 in 0..POINTS {
+      let i: u32 = first + j;
+      if i > last {
+        if first_moved == 0xFFFFFFFF { return; }
+        if moved != first_moved {
+          go_along(across, moved + 1, last + 1, moved, first_moved);
+          go_along(across, first, first_moved, moved, first_moved);
+          return;
+        }
+        let k: u32 = points_from + moved;
+        all_along(across, first, last, moved, across == 1 ? now_x[k] - was_x[k] : now_y[k] - was_y[k]);
+        return;
+      }
+      if (marks[points_from + i] & mark) != 0 {
+        if first_moved == 0xFFFFFFFF { first_moved = i; } else { go_along(across, moved + 1, i, moved, i); }
+        moved = i;
+      }
+    }
+  }
+  proc all_along(across: u1, first: u32, last: u32, but: u32, d: u32) {
+    for j: u32 in 0..POINTS {
+      let i: u32 = first + j;
+      if i > last { return; }
+      if i != but { if across == 1 { now_x[points_from + i] = now_x[points_from + i] + d; } else { now_y[points_from + i] = now_y[points_from + i] + d; } }
+    }
+  }
+  // The points from `from` to before `end` go between the two reference points a and b.
+  proc go_along(across: u1, from: u32, end: u32, a0: u32, b0: u32) {
+    if from >= end { return; }
+    var a: u32 = points_from + a0;
+    var b: u32 = points_from + b0;
+    if sgt(across == 1 ? font_x[a] : font_y[a], across == 1 ? font_x[b] : font_y[b]) == 1 { a = points_from + b0; b = points_from + a0; }
+    let fa: u32 = across == 1 ? font_x[a] : font_y[a];
+    let fb: u32 = across == 1 ? font_x[b] : font_y[b];
+    let oa: u32 = across == 1 ? was_x[a] : was_y[a];
+    let ob: u32 = across == 1 ? was_x[b] : was_y[b];
+    let na: u32 = across == 1 ? now_x[a] : now_y[a];
+    let nb: u32 = across == 1 ? now_x[b] : now_y[b];
+    let rate: u32 = fa == fb ? 0 : div16(nb - na, fb - fa);
+    for i: u32 in 0..POINTS {
+      if from + i >= end { return; }
+      let k: u32 = points_from + from + i;
+      let o: u32 = across == 1 ? was_x[k] : was_y[k];
+      var v: u32 = na;
+      if sle(o, oa) == 1 { v = o + na - oa; }
+      else if sge(o, ob) == 1 { v = o + nb - ob; }
+      else if na != nb && fa != fb { v = na + mul16((across == 1 ? font_x[k] : font_y[k]) - fa, rate); }
+      if across == 1 { now_x[k] = v; } else { now_y[k] = v; }
+    }
+  }
+}

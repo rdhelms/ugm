@@ -1,0 +1,371 @@
+// Letters. A font's letters are from TrueType files (machines/truetype) or from pictures, and are drawn as pictures are, each with a border of one dot
+// that cannot be seen. How letters follow one another, and where lines break, derives from LÖVE 11.5 (src/modules/graphics/Font.cpp; Zlib).
+
+extend love {
+  const FONTS: u32 = MIB * 262144;
+  mem fonts: u8[FONTS];           // TrueType files: the library knows where each is
+  reg tt_task: u2;
+  reg tt_face: u32;
+  reg tt_size: u32;
+  reg tt_plain: u1;
+  reg tt_sharp: u1;
+  reg tt_code: u32;
+  reg tt_code2: u32;
+  reg tt_to: u32;
+  reg tt_limit: u32;
+  reg tt_known: u1;
+  reg tt_wide: u32;
+  reg tt_high: u32;
+  reg tt_left: u32;
+  reg tt_top: u32;
+  reg tt_advance: u32;
+  reg tt_rise: u32;
+  reg tt_fall: u32;
+  reg tt_line: u32;
+  reg tt_widest: u32;
+  reg tt_count: u32;
+  reg tt_kern: u32;
+  inst tt: truetype(FROM = FONTS, TO = DOTS, source = fonts, target = dots, task = tt_task, face = tt_face, size = tt_size, plain = tt_plain, sharp = tt_sharp,
+    code = tt_code, code2 = tt_code2, to = tt_to, limit = tt_limit, known = tt_known, wide = tt_wide, high = tt_high, left = tt_left, top = tt_top,
+    advance = tt_advance, rise = tt_rise, fall = tt_fall, line = tt_line, widest = tt_widest, count = tt_count, kern = tt_kern);
+
+  // A font in Lua is the table: its number, where its sources are in `dots`, how far below the line's top its letters stand, how far it is to the next line,
+  // its ways (tex_ways). In `dots`: how many sources, and for each 6 words: 0 a file or 1 pictures; where the file is; the size; 1 without the
+  // file's programs, 2 dots are covered or not, 4 there are pairs of letters; for pictures, where the table of them is and how many entries it has, less 1.
+  reg font: u32;                  // the one that is used
+  fn font_at() -> u32 { return part_int(font, 3); }
+  // An entry of such a table has 8 words: a character and 1, or 2^31 and the first of a pair; the second of a pair; where the picture is, with the border;
+  // its size, without it; from the letter's place to its left and its upper edge; how far it is to the next letter.
+  fn entry_of(at_map: u32, mask: u32, a: u32, b: u32) -> u32 {
+    var i: u32 = (a * 31 + b * 7) & mask;
+    for n: u32 in 0..65536 {
+      let e: u32 = at_map + i * 8;
+      if dots[e] == 0 { return 0; }
+      if dots[e] == a && dots[e + 1] == b { return e; }
+      i = (i + 1) & mask;
+    }
+    return 0;
+  }
+
+  // The letters that were drawn lately. Their pictures are in the first POOL words of `dots`.
+  const POOL: u32 = DOTS / 16;
+  const LETTERS: u32 = 8192;
+  mem le_key: u64[LETTERS];       // font and character, and 1; or a pair: 2^62
+  mem le_at: u32[LETTERS];
+  mem le_wide: u32[LETTERS];
+  mem le_high: u32[LETTERS];
+  mem le_left: u32[LETTERS];
+  mem le_top: u32[LETTERS];
+  mem le_step: u32[LETTERS];
+  reg le_n: u32;
+  reg pool_n: u32;
+  proc forget_letters() {
+    for i: u32 in 0..LETTERS { le_key[i] = 0; }
+    le_n = 0;
+    pool_n = 0;
+  }
+  fn place_of(k: u64) -> u32 {
+    var i: u32 = ((k ^ (k >> 21) * 31 ^ (k >> 42) * 17)[31:0] * 0x9E3779B1) >> 19;
+    for n: u32 in 0..LETTERS {
+      if le_key[i] == k || le_key[i] == 0 { return i; }
+      i = (i + 1) & (LETTERS - 1);
+    }
+    return i;
+  }
+  reg asks: u4;                   // a letter is being made: which source of the font is asked, and 1
+  reg letter: u32;                // its place, when `found`
+  reg found: u1;
+  // Finds a letter; or begins to make it, and it has to be asked for again.
+  proc find_letter(c: u32) {
+    let k: u64 = cat(1'd0, part_int(font, 2), c[20:0], 10'd1);
+    let i: u32 = place_of(k);
+    letter = i;
+    found = le_key[i] == k;
+    if found == 1 { return; }
+    if le_n >= LETTERS / 4 * 3 { forget_letters(); return; }
+    let sources: u32 = dots[font_at()];
+    if c == 9 && asks == 1 && tt_known == 0 {
+      // A tab that the first file does not have is as far as 4 spaces.
+      asks = 14;
+      ask_file(0, 32);
+      return;
+    }
+    if asks == 14 {
+      asks = 0;
+      keep_letter(i, k, 0, 0, 0, 0, 0, tt_advance * 4);
+      return;
+    }
+    if asks != 0 && tt_known == 0 && zext(asks, 32) < sources && zext(asks, 32) < 9 {
+      // This file does not have it.
+      ask_source(zext(asks, 32), c, k, i);
+      return;
+    }
+    if asks == 0 { ask_source(0, c, k, i); return; }
+    if tt_known == 0 && asks != 1 && asks != 15 { asks = 15; ask_file(0, c); return; }         // none has it: the first one's sign for that
+    // It is made.
+    asks = 0;
+    if tt_wide != 0 && tt_high != 0 && tt_to + (tt_wide + 2) * (tt_high + 2) > tt_limit {
+      if pool_n != 0 { forget_letters(); return; }
+      tt_wide = 0;                // it is larger than all the room there is
+    }
+    keep_letter(i, k, tt_to, tt_wide, tt_high, tt_left, tt_top, tt_advance);
+    if tt_wide != 0 && tt_high != 0 { pool_n = pool_n + (tt_wide + 2) * (tt_high + 2); }
+  }
+  proc keep_letter(i: u32, k: u64, from: u32, w: u32, h: u32, l: u32, t: u32, s: u32) {
+    le_key[i] = k; le_at[i] = from; le_wide[i] = h == 0 ? 0 : w; le_high[i] = h; le_left[i] = l; le_top[i] = t; le_step[i] = s;
+    le_n = le_n + 1;
+    found = 1;
+  }
+  proc ask_source(first: u32, c: u32, k: u64, i: u32) {
+    let f: u32 = font_at();
+    for n: u32 in 0..8 {
+      let s: u32 = first + n;
+      if s < dots[f] {
+        let r: u32 = f + 1 + s * 6;
+        if dots[r] == 0 { ask_file(s, c); asks = (s + 1)[3:0]; return; }
+        let e: u32 = entry_of(dots[r + 4], dots[r + 5], c + 1, 0);
+        if c == 9 && e == 0 {
+          let space: u32 = entry_of(dots[r + 4], dots[r + 5], 33, 0);
+          asks = 0;
+          keep_letter(i, k, 0, 0, 0, 0, 0, space == 0 ? 0 : dots[space + 7] * 4);
+          return;
+        }
+        if e != 0 {
+          asks = 0;
+          keep_letter(i, k, dots[e + 2], dots[e + 3], dots[e + 4], dots[e + 5], dots[e + 6], dots[e + 7]);
+          return;
+        }
+      }
+    }
+    asks = 0;
+    if dots[f + 1] == 0 { asks = 15; ask_file(0, c); } else { keep_letter(i, k, 0, 0, 0, 0, 0, 0); }
+  }
+  proc ask_file(s: u32, c: u32) {
+    let r: u32 = font_at() + 1 + s * 6;
+    tt_face = dots[r + 1];
+    tt_size = dots[r + 2];
+    tt_plain = dots[r + 3][0];
+    tt_sharp = dots[r + 3][1];
+    tt_code = c;
+    tt_to = pool_n;
+    tt_limit = POOL;
+    tt_task = 2;
+  }
+  // How much nearer than others a letter stands to the one before it.
+  reg nearer: u32;
+  proc find_pair(a: u32, b: u32) {
+    found = 1;
+    nearer = 0;
+    let f: u32 = font_at();
+    if dots[f + 4][2] == 0 && dots[f] < 2 { return; }
+    if dots[f + 1] == 1 {
+      let e: u32 = entry_of(dots[f + 5], dots[f + 6], 0x80000000 | a, b);
+      if e != 0 { nearer = dots[e + 7]; }
+      return;
+    }
+    if dots[f + 4][2] == 0 { return; }
+    let k: u64 = cat(1'd0, 1'd1, part_int(font, 2)[17:0], a[20:0], b[20:0], 2'd1);
+    let i: u32 = place_of(k);
+    if le_key[i] == k { nearer = le_step[i]; return; }
+    if le_n >= LETTERS / 4 * 3 { forget_letters(); found = 0; return; }
+    if pairs == 0 {
+      pairs = 1;
+      found = 0;
+      tt_face = dots[f + 2]; tt_size = dots[f + 3]; tt_plain = dots[f + 4][0]; tt_sharp = dots[f + 4][1];
+      tt_code = a; tt_code2 = b;
+      tt_task = 3;
+      return;
+    }
+    pairs = 0;
+    keep_letter(i, k, 0, 0, 0, 0, 0, tt_advance);
+    nearer = tt_advance;
+  }
+  reg pairs: u1;
+
+  // ----- a text, character by character
+
+  reg t_at: u32;                  // in the string: the next byte
+  reg t_x: u64;                   // how far the line is
+  reg t_y: u64;
+  reg t_before: u32;              // the character before
+  reg t_code: u32;                // the character that is there, and how many bytes it has, 0 if that is no UTF-8
+  reg t_bytes: u32;
+  proc read_code(s: u32) {
+    let n: u32 = text_n(s);
+    let a: u8 = text_byte(s, t_at);
+    let left_n: u32 = n - t_at;
+    t_bytes = 0;
+    if a < 0x80 { t_code = zext(a, 32); t_bytes = 1; return; }
+    let b: u8 = text_byte(s, t_at + 1);
+    let c: u8 = text_byte(s, t_at + 2);
+    let d: u8 = text_byte(s, t_at + 3);
+    if a >= 0xC2 && a < 0xE0 && left_n >= 2 && b[7:6] == 2 { t_code = cat(21'd0, a[4:0], b[5:0]); t_bytes = 2; }
+    else if a >= 0xE0 && a < 0xF0 && left_n >= 3 && b[7:6] == 2 && c[7:6] == 2 {
+      t_code = cat(16'd0, a[3:0], b[5:0], c[5:0]);
+      if t_code >= 0x800 && (t_code < 0xD800 || t_code >= 0xE000) { t_bytes = 3; }
+    } else if a >= 0xF0 && a < 0xF5 && left_n >= 4 && b[7:6] == 2 && c[7:6] == 2 && d[7:6] == 2 {
+      t_code = cat(11'd0, a[2:0], b[5:0], c[5:0], d[5:0]);
+      if t_code >= 0x10000 && t_code < 0x110000 { t_bytes = 4; }
+    }
+  }
+  // Goes on over a text and draws it, if it is to be seen: 0 when it has to be asked again, 1 at the end, 2 when the text is no UTF-8.
+  reg t_state: u2;
+  proc go_over(s: u32, seen: u1, more: u64) {
+    t_state = 0;
+    for i: u32 in 0..4096 {
+      if t_state == 0 && working() == 0 && resting + spent < 262144 {
+        if t_at >= text_n(s) { t_state = 1; } else { go_on(s, seen, more); }
+      }
+    }
+  }
+  proc go_on(s: u32, seen: u1, more: u64) {
+    read_code(s);
+    if t_bytes == 0 { t_state = 2; return; }
+    if t_code == 10 {
+      if seen == 0 && f64_lt(t_y, t_x) == 1 { t_y = t_x; }          // for a text's width: that of the widest line
+      if seen == 1 { t_y = f64_add(t_y, part(font, 5)); }
+      t_x = t_start;
+      t_before = 0;
+      t_at = t_at + 1;
+      return;
+    }
+    if t_code == 13 { t_at = t_at + 1; return; }
+    find_letter(t_code);
+    if found == 0 { return; }
+    let l: u32 = letter;
+    find_pair(t_before, t_code);
+    if found == 0 { return; }
+    if nearer != 0 { t_x = f64_add(t_x, real(nearer)); }
+    if seen == 1 && le_wide[l] != 0 { draw_letter(l); }
+    t_x = f64_add(t_x, real(le_step[l]));
+    if t_code == 32 && more != 0 { t_x = f64_whole(f64_add(t_x, more), 1); }
+    t_before = t_code;
+    t_at = t_at + t_bytes;
+  }
+  reg t_start: u64;
+  proc draw_letter(l: u32) {
+    tex_on = 1;
+    tex_at = le_at[l];
+    tex_w = le_wide[l] + 2;
+    tex_h = le_high[l] + 2;
+    tex_ways = part_int(font, 6)[7:0];
+    let x: u64 = f64_add(t_x, real(le_left[l] - 1));
+    let y: u64 = f64_add(t_y, f64_add(part(font, 4), real(0 - le_top[l] - 1)));
+    let x2: u64 = f64_add(x, real(tex_w));
+    let y2: u64 = f64_add(y, real(tex_h));
+    corner(0, x, y, 0, 0);
+    corner(1, x, y2, 0, real(tex_h));
+    corner(2, x2, y2, real(tex_w), real(tex_h));
+    corner(3, x2, y, real(tex_w), 0);
+    many = 0;
+    draw_quad();
+  }
+  proc start_text(x: u64, y: u64, before: u32) { t_at = 0; t_x = x; t_y = y; t_start = x; t_before = before; second = 1; asks = 0; pairs = 0; }
+
+  // Where a line that begins at t_at ends when it can be no wider than `room`: gives the byte after its last, the first of the next line, its width, and whether
+  // there is a next line.
+  reg w_wide: u64;
+  reg w_before_blank: u64;
+  reg w_blanks: u64;              // of the blanks at its end
+  reg w_blank: u32;               // the byte after its last blank, or 0
+  reg w_from: u32;
+  proc wrap_on(s: u32, room: u64) {
+    if t_at >= text_n(s) { end_line(t_at, t_at, f64_sub(w_wide, w_blanks), 0); return; }
+    read_code(s);
+    if t_bytes == 0 { t_state = 2; otherwise(); return; }
+    if t_code == 10 { end_line(t_at, t_at + 1, f64_sub(w_wide, w_blanks), 1); return; }
+    if t_code == 13 { t_at = t_at + 1; return; }
+    find_letter(t_code);
+    if found == 0 { return; }
+    let l: u32 = letter;
+    find_pair(t_before, t_code);
+    if found == 0 { return; }
+    let far: u64 = real(le_step[l] + nearer);
+    let sum_w: u64 = f64_add(w_wide, far);
+    if t_code != 32 && f64_lt(room, sum_w) == 1 {
+      if t_before == 0 && t_x == 0 { end_line(t_at, t_at + t_bytes, 0, 1); }       // not even one letter has room: it is left out
+      else if w_blank != 0 { end_line(w_blank, w_blank, w_before_blank, 1); }
+      else { end_line(t_at, t_at, w_wide, 1); }
+      return;
+    }
+    if t_before != 32 && t_code == 32 { w_before_blank = w_wide; }
+    w_wide = sum_w;
+    t_before = t_code;
+    t_x = F_ONE;                  // there is a letter
+    if t_code == 32 { w_blank = t_at + 1; w_blanks = f64_add(w_blanks, far); } else { w_blanks = 0; }
+    t_at = t_at + t_bytes;
+  }
+  proc end_line(end: u32, next: u32, w: u64, more: u1) {
+    answer_int(0, end);
+    answer_int(1, next);
+    answer(2, w);
+    val[call_at + 3] = zext(more, 64);
+    tag[call_at + 3] = lua.BOOL;
+    t_state = 1;
+    give(4);
+  }
+
+  proc letter_call(f: u8) {
+    match f {
+      70 => {                    // love.graphics.print, for a string and numbers
+        if second == 0 {
+          if is_text(0) == 0 || font == 0 || numbers(1, 10, 1) == 0 { otherwise(); return; }
+          let wide: u64 = num_or(4, F_ONE);
+          place(num(1), num(2), num(3), wide, num_or(5, wide), num(6), num(7), num(8), num(9));
+          start_text(0, 0, 0);
+        }
+        for i: u32 in 0..4 { ink[i] = shape_ink[i]; }
+        see_ink();
+        go_over(row(0), 1, 0);
+        if t_state == 1 { nothing(); } else if t_state == 2 { otherwise(); }
+      }
+      71 => { font = row(0); nothing(); }
+      72 => {                    // (string, x, y, character before, what blanks are wider, red, green, blue, opacity): a part of a text; where it ends
+        if second == 0 { start_text(num(1), num(2), int(3)); }
+        ink[0] = cut_ink(num(7)); ink[1] = cut_ink(num(5)); ink[2] = cut_ink(num(6)); ink[3] = cut_ink(num(8));
+        see_ink();
+        go_over(row(0), 1, num(4));
+        if t_state != 0 { answer(0, t_x); answer(1, t_y); answer_int(2, t_before); give(t_state == 1 ? 3 : 0); }
+      }
+      73 => {                    // (string): how wide it is
+        if second == 0 { start_text(0, 0, 0); }
+        go_over(row(0), 0, 0);
+        if t_state != 0 { if t_state == 2 { nothing(); } else { give_number(f64_lt(t_y, t_x) == 1 ? t_x : t_y); } }
+      }
+      74 => {                    // (string, from, width): a line of it
+        if second == 0 { start_text(0, 0, 0); t_at = int(1); w_from = t_at; w_wide = 0; w_before_blank = 0; w_blanks = 0; w_blank = 0; t_state = 0; }
+        for i: u32 in 0..1024 { if t_state == 0 && working() == 0 { wrap_on(row(0), num(2)); } }
+      }
+      75 => {                    // (where, size, how): about a file; nothing if it is no TrueType font
+        if second == 0 {
+          tt_face = int(0); tt_size = int(1); tt_plain = 0; tt_sharp = 0;
+          tt_task = 1;
+          second = 1;
+          return;
+        }
+        if tt_known == 0 { nothing(); return; }
+        answer_int(0, tt_rise); answer_int(1, tt_fall); answer_int(2, tt_line); answer_int(3, tt_widest); answer_int(4, tt_count); answer_int(5, zext(tt_kern != 0, 32));
+        give(6);
+      }
+      76 => {                    // (string, where): a font's file
+        let s: u32 = row(0);
+        for i: u32 in 0..4096 { if so_far < text_n(s) { fonts[int(1) + so_far] = text_byte(s, so_far); so_far = so_far + 1; } }
+        if so_far >= text_n(s) { nothing(); }
+      }
+      77 => {                    // (character): how far the next is, how wide and high it is, from its place to its left and upper edge, where the picture is
+        find_letter(int(0));
+        if found == 1 {
+          answer_int(0, le_step[letter]); answer_int(1, le_wide[letter]); answer_int(2, le_high[letter]); answer_int(3, le_left[letter]); answer_int(4, le_top[letter]);
+          answer_int(5, le_at[letter]);
+          give(6);
+        }
+      }
+      78 => {                    // (where, size, character): whether a file has it
+        if second == 0 { tt_face = int(0); tt_size = int(1); tt_code = int(2); tt_plain = 1; tt_to = 0; tt_limit = 0; tt_task = 2; second = 1; return; }
+        give_truth(tt_known);
+      }
+      79 => { find_pair(int(0), int(1)); if found == 1 { give_int(nearer); } }
+      _ => { nothing(); }
+    }
+  }
+}

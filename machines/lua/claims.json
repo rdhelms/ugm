@@ -69,6 +69,28 @@
       }
     },
     {
+      "id": "luajit-prints-as-the-original",
+      "subject": "lua_bench_jit",
+      "statement": "On the WebAssembly tier (src/wasm.ts), LuaJIT's form of Lua prints for each of 9 programs exactly the text that LuaJIT 2.1.1700008891 prints, the LuaJIT inside LÖVE 11.5, with its compiler to machine code turned off: results of its operators and of the functions of its libraries, the library bit among them, for pseudo-random values, its pseudo-random numbers, the messages of errors, environments and coroutines. Results of the mathematical functions are compared to 13 digits. The first 128 bits of the SHA-256 of the text are compared.",
+      "evidence": "trace",
+      "source": {
+        "name": "What LuaJIT prints for UGM's programs (checks/lua-luajit.ts), recorded by test/lua.test.ts, which builds it from its source",
+        "url": "https://github.com/LuaJIT/LuaJIT/tree/43d0a19158ceabaa51b0462c1ebc97612b420a2e",
+        "revision": "43d0a19158ceabaa51b0462c1ebc97612b420a2e",
+        "licence": "The original: MIT, fetched when a test runs and never stored here. UGM's programs: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/LuaJIT/LuaJIT/tree/43d0a19158ceabaa51b0462c1ebc97612b420a2e"
+        }
+      },
+      "check": "lua-luajit",
+      "expect": {
+        "unit": "program",
+        "total": 9,
+        "passing": 9
+      }
+    },
+    {
       "id": "pico8-angles",
       "subject": "lua_bench_pico8",
       "statement": "On the WebAssembly tier (src/wasm.ts), the form of Lua that PICO-8 has gives the sines and arc tangents that PICO-8 itself printed: all 4,096 sines of the angles from 0 to a quarter turn in steps of 1/16384 of a turn, and all 2,049 arc tangents of the numbers from 0 to 1 in steps of 1/2048.",

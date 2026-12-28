@@ -1,6 +1,6 @@
 // Lua with an embedder for checks: it writes what the program prints to a memory, and gives it the time.
 
-component lua_bench(PICO8: u1 = 0) {
+component lua_bench(PICO8: u1 = 0, JIT: u1 = 0) {
   in length: u32;
   out stopped: u1;
   out failed: u1;
@@ -14,7 +14,7 @@ component lua_bench(PICO8: u1 = 0) {
   reg call_at: u32;
   reg top: u32;
   reg answers: u16;
-  inst vm: lua(STEPS = 64, HEAP = 2097152, PROGRAM = 1048576, CODE = 262144, CONSTANTS = 131072, VARIABLES = 65536, PICO8 = PICO8,
+  inst vm: lua(STEPS = 64, HEAP = 2097152, PROGRAM = 1048576, CODE = 262144, CONSTANTS = 131072, VARIABLES = 65536, PICO8 = PICO8, JIT = JIT,
     val = val, tag = tag, program = program, doing = doing, call_at = call_at, top = top, answers = answers);
   comb {
     vm.length = length;
@@ -58,6 +58,19 @@ component lua_bench_pico8 {
   out stopped: u1;
   out failed: u1;
   inst bench: lua_bench(PICO8 = 1);
+  comb {
+    bench.length = length;
+    stopped = bench.stopped;
+    failed = bench.failed;
+  }
+}
+
+// The same with LuaJIT's form.
+component lua_bench_jit {
+  in length: u32;
+  out stopped: u1;
+  out failed: u1;
+  inst bench: lua_bench(JIT = 1);
   comb {
     bench.length = length;
     stopped = bench.stopped;
