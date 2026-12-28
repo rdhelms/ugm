@@ -103,6 +103,9 @@ const byte = (c: Chance): number => c.one([0, 255, c.below(256)]);
 const colour = (c: Chance): number => ((byte(c) << 24) | (byte(c) << 16) | (byte(c) << 8) | byte(c)) >>> 0;
 const corners = (n: number, corner: (i: number) => Uint8Array): Uint8Array => joined(...Array.from({ length: n }, (_, i) => corner(i)));
 const spot = (c: Chance, z = 0): Uint8Array => reals(place(c), place(c), z, 1);
+// Places at which no line or point lies between two dots; and whole ones, which programs mostly use.
+const aside = (c: Chance): Uint8Array => reals(place(c) + 1 / 32, place(c) + 1 / 32, 0, 1);
+const whole = (c: Chance): Uint8Array => reals(c.below(SIDE), c.below(SIDE), 0, 1);
 const LIT = XYZRHW | DIFFUSE;
 
 type Draw = (on: On, c: Chance) => void;
@@ -131,9 +134,10 @@ const shapes = pictures('Direct3D: shapes', 1, 4, {
   'a fan': (on, c) => { on.set(['SHADEMODE', c.from(1, 2)], ['CULLMODE', c.from(1, 3)]); on.draw(LIT, FAN, 4, corners(6, () => joined(spot(c), words(colour(c))))); },
   'an upright rectangle': (on, c) => { const [x, y, w, h] = [c.below(200) / 8, c.below(200) / 8, c.below(200) / 8, c.below(200) / 8]; on.draw(LIT, STRIP, 2, corners(4, (i) => joined(reals(x + (i & 1) * w, y + (i >> 1) * h, 0, 1), words(colour(c))))); },
   'one side alone': (on, c) => { on.set(['CULLMODE', c.from(2, 3)]); on.draw(LIT, TRIANGLES, 6, corners(18, () => joined(spot(c), words(colour(c))))); },
-  'lines': (on, c) => { on.set(['SHADEMODE', c.from(1, 2)]); on.draw(LIT, LINES, 6, corners(12, () => joined(spot(c), words(colour(c))))); on.draw(LIT, LINE_STRIP, 3, corners(4, () => joined(spot(c), words(colour(c))))); },
-  'points': (on, c) => { on.draw(LIT, POINTS, 20, corners(20, () => joined(spot(c), words(colour(c))))); },
-  'outlines and corners': (on, c) => { on.set(['CULLMODE', 1], ['SHADEMODE', 1], ['FILLMODE', c.from(1, 2)]); on.draw(LIT, TRIANGLES, 3, corners(9, () => joined(spot(c), words(colour(c))))); },
+  'lines': (on, c) => { on.set(['SHADEMODE', c.from(1, 2)]); on.draw(LIT, LINES, 6, corners(12, () => joined(aside(c), words(colour(c))))); on.draw(LIT, LINE_STRIP, 3, corners(4, () => joined(aside(c), words(colour(c))))); },
+  'lines between whole places': (on, c) => { on.draw(LIT, LINES, 6, corners(12, () => joined(whole(c), words(colour(c))))); },
+  'points': (on, c) => { for (const at of [aside, whole]) on.draw(LIT, POINTS, 10, corners(10, () => joined(at(c), words(colour(c))))); },
+  'outlines and corners': (on, c) => { on.set(['CULLMODE', 1], ['SHADEMODE', 1], ['FILLMODE', c.from(1, 2)]); on.draw(LIT, TRIANGLES, 3, corners(9, () => joined(aside(c), words(colour(c))))); },
   'triangles from numbered corners': (on, c) => {
     on.set(['CULLMODE', 1]);
     const [data, room, numbers] = [on.p.space(4), on.p.space(4), on.p.space(4)];
@@ -163,14 +167,26 @@ const fragments = pictures('Direct3D: what becomes of a dot', 2, 5, {
   'planes that cut': (on, c) => { on.set(['CULLMODE', 1], ['LIGHTING', 0], ['CLIPPLANEENABLE', 3]); for (const i of [0, 1]) on.do('SetClipPlane', i, reals(c.from(-2, 2), c.from(-2, 2), 0, c.below(9) / 8)); on.draw(XYZ | DIFFUSE, TRIANGLES, 3, corners(9, () => joined(reals(c.from(-20, 20) / 16, c.from(-20, 20) / 16, 0.5), words(colour(c))))); },
   'fog that corners have': (on, c) => { on.set(['CULLMODE', 1], ['FOGENABLE', 1], ['FOGCOLOR', 0xFF8000]); on.draw(LIT | SPECULAR, TRIANGLES, 3, corners(9, () => joined(spot(c), words(colour(c), colour(c))))); },
   'fog by the depth of each dot': (on, c) => { on.set(['CULLMODE', 1], ['FOGENABLE', 1], ['FOGCOLOR', 0xFF8000], ['FOGTABLEMODE', c.from(1, 3)], ['FOGSTART', f(0.125)], ['FOGEND', f(0.75)], ['FOGDENSITY', f(c.from(4, 24) / 8)]); on.draw(LIT, TRIANGLES, 3, some(c, 3, () => c.below(17) / 16)); },
+  'states kept together': (on, c) => {
+    const block = on.p.space(4);
+    let y = 0;
+    const show = (): void => { y += 6; on.draw(LIT, STRIP, 2, corners(4, (i) => joined(reals((i & 1) * SIDE, y + (i >> 1) * 5, 0, 1), words(0)))); };
+    const use = (v = colour(c)): void => on.set(['TEXTUREFACTOR', v]);
+    on.stage(0, ['COLOROP', 2], ['COLORARG1', 3]);
+    use(); on.do('BeginStateBlock'); use(); on.do('EndStateBlock', block); show();
+    on.do('ApplyStateBlock', { at: block }); show();
+    use(); on.do('CaptureStateBlock', { at: block }); show();
+    use(); show(); on.do('ApplyStateBlock', { at: block }); show();
+  },
   'the second colour': (on, c) => { on.set(['CULLMODE', 1], ['SPECULARENABLE', 1]); on.draw(LIT | SPECULAR, TRIANGLES, 3, corners(9, () => joined(spot(c), words(colour(c), colour(c))))); },
 });
 
 // A projection that makes what is far away small: 60 degrees, from 1/2 to 20.
 const FAR = [1.7320508, 0, 0, 0, 0, 1.7320508, 0, 0, 0, 0, 20 / 19.5, 1, 0, 0, -10 / 19.5, 0];
 const distant = (c: Chance): Uint8Array => reals(c.from(-32, 32) / 16, c.from(-32, 32) / 16, c.from(8, 80) / 16);
-const FORMS: [number, number][] = [[A8R8G8B8, 4], [X8R8G8B8, 4], [R5G6B5, 2], [X1R5G5B5, 2], [A1R5G5B5, 2], [A4R4G4B4, 2], [A8, 1], [L8, 1], [A8L8, 2], [X4R4G4B4, 2], [A4L4, 1], [R3G3B2, 1], [A8R3G3B2, 2]];
-const mapped = (c: Chance, most = 1): Uint8Array => reals(c.from(-16 * (most - 1), 16 * most) / 16, c.from(-16 * (most - 1), 16 * most) / 16);
+const FORMS: [number, number][] = [[A8R8G8B8, 4], [X8R8G8B8, 4], [R5G6B5, 2], [X1R5G5B5, 2], [A1R5G5B5, 2], [A4R4G4B4, 2], [A8, 1], [L8, 1], [A8L8, 2], [X4R4G4B4, 2], [0x31545844, 0.5], [0x33545844, 1], [0x35545844, 1], [R3G3B2, 1], [A8R3G3B2, 2]];
+// Places in a texture, none of which lies between two texels.
+const mapped = (c: Chance, most = 1): Uint8Array => reals(c.from(-16 * (most - 1), 16 * most) / 16 + 0.013, c.from(-16 * (most - 1), 16 * most) / 16 + 0.017);
 const sheet = (c: Chance, n: number, most = 1, w = (): number => 1): Uint8Array => corners(3 * n, () => joined(reals(place(c), place(c), 0, w()), words(colour(c)), mapped(c, most)));
 const square = (on: On, c: Chance, side = 8, form = FORMS[0]): There => { const t = on.texture(side, side, 1, form[0], () => noise(c.below(100000), side * side * form[1])); on.do('SetTexture', 0, t); return t; };
 const OPS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 24, 25, 26];
@@ -193,7 +209,7 @@ const textures = pictures('Direct3D: textures', 3, 5, {
 const forms: Sheet = {
   name: 'Direct3D: forms of texels',
   make(p) {
-    for (const [i, form] of [...FORMS, [0x31545844, 0.5], [0x33545844, 1], [0x35545844, 1]].entries()) {
+    for (const [i, form] of FORMS.entries()) {
       const on = new On(p);
       on.wipe(0x203040);
       on.do('BeginScene');
@@ -243,8 +259,10 @@ const kept: Sheet = {
     p.end('the rest of what it has');
     on.do('SetTransform', WORLD, reals(1, 2, 3, 4, 5, 6, 7, 8, 9, 1, 2, 3, 4, 5, 6, 7)); on.tell('MultiplyTransform', WORLD, reals(2, 0, 0, 1, 0, 1, 0, 0, 0, 3, 1, 0, 0, 0, 0, 1)); on.tell('GetTransform', WORLD, p.tell(64, 'reals'));
     p.end('a matrix times another');
-    for (const [form, use, kind, wanted] of [[X8R8G8B8, 0, 3, A8R8G8B8], [X8R8G8B8, 0, 3, R5G6B5], [X8R8G8B8, 0, 3, A4R4G4B4], [X8R8G8B8, 0, 3, L8], [X8R8G8B8, 0, 3, 0x31545844], [X8R8G8B8, 0, 3, 20], [X8R8G8B8, 1, 3, A8R8G8B8], [X8R8G8B8, 1, 3, L8], [X8R8G8B8, 2, 1, D16], [X8R8G8B8, 2, 1, D24S8], [X8R8G8B8, 2, 1, X8R8G8B8]]) on.tells('D3', on.direct3d, 'CheckDeviceFormat', 0, 1, form, use, kind, wanted);
+    for (const [form, use, kind, wanted] of [[X8R8G8B8, 0, 3, A8R8G8B8], [X8R8G8B8, 0, 3, R5G6B5], [X8R8G8B8, 0, 3, A4R4G4B4], [X8R8G8B8, 0, 3, L8], [X8R8G8B8, 0, 3, 0x31545844], [X8R8G8B8, 0, 3, 20], [X8R8G8B8, 1, 3, A8R8G8B8], [X8R8G8B8, 2, 1, D16], [X8R8G8B8, 2, 1, D24S8], [X8R8G8B8, 2, 1, X8R8G8B8]]) on.tells('D3', on.direct3d, 'CheckDeviceFormat', 0, 1, form, use, kind, wanted);
     p.end('the forms that can be used');
+    for (const [form] of [...FORMS, [A4L4]]) on.tells('D3', on.direct3d, 'CheckDeviceFormat', 0, 1, X8R8G8B8, 0, 3, form);
+    p.end('the forms that a texture can have');
     const block = p.space(4);
     on.set(['FOGCOLOR', 5]); on.tell('BeginStateBlock'); on.tell('BeginStateBlock'); on.set(['FOGCOLOR', 9]); on.stage(1, ['COLOROP', 7]); on.tell('EndStateBlock', block); on.tell('EndStateBlock', block); on.tell('GetRenderState', RS.FOGCOLOR, p.tell(4)); on.tell('ApplyStateBlock', { at: block }); on.tell('GetRenderState', RS.FOGCOLOR, p.tell(4)); on.tell('GetTextureStageState', 1, TS.COLOROP, p.tell(4));
     on.set(['FOGCOLOR', 11]); on.tell('CaptureStateBlock', { at: block }); on.set(['FOGCOLOR', 12]); on.tell('ApplyStateBlock', { at: block }); on.tell('GetRenderState', RS.FOGCOLOR, p.tell(4)); on.tell('DeleteStateBlock', { at: block });
