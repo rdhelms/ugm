@@ -1,0 +1,317 @@
+// The shapes of LÖVE: rectangles, ellipses, arcs, polygons, lines and points. A filled shape is triangles around its first corner; a line is a strip
+// of them, with a border one dot wide where it fades when it is smooth. Derived from LÖVE 11.5 (src/modules/graphics/Graphics.cpp and
+// Polyline.cpp; Zlib, revision in about.json).
+
+extend love {
+  const CORNERS: u32 = 16384;
+  mem corner_x: u64[CORNERS];    // a shape's, in LÖVE's coordinates
+  mem corner_y: u64[CORNERS];
+  reg corners: u32;
+  reg line_width: u64;
+  reg line_smooth: u1;
+  reg line_join: u2;             // 0 miter, 1 bevel, 2 none
+  reg point_size: u64;
+  proc more_corners(x: u64, y: u64) {
+    if corners < CORNERS { corner_x[corners] = x; corner_y[corners] = y; corners = corners + 1; }
+  }
+
+  // Shapes have the colour that corners have: a number of 0 to 255 for each part.
+  mem shape_ink: u32[4];
+  proc use_shape_ink(opaque: u1) {
+    for i: u32 in 0..4 { ink[i] = i == 3 && opaque == 0 ? 0 : shape_ink[i]; }
+    see_ink();
+  }
+  proc fill_corners() {
+    tex_on = 0;
+    many = 0;
+    use_shape_ink(1);
+    if corners < 3 { return; }
+    if corners == 5 && corner_x[4] == corner_x[0] && corner_y[4] == corner_y[0] { corners = 4; }
+    for i: u32 in 0..4 { if i < corners { set_corner(i, i); } }
+    if corners == 4 && turned_at(0) == 1 { round_corners(4); draw_quad(); return; }
+    round_corners(3);
+    for i: u32 in 1..CORNERS {
+      if i + 1 >= corners { return; }
+      set_corner(1, i);
+      set_corner(2, i + 1);
+      round_corners(3);
+      triangle(0, 1, 2);
+    }
+  }
+  fn turned_at(i: u32) -> u1 {
+    return f64_eq(f64_add(corner_x[i], corner_x[i + 2]), f64_add(corner_x[i + 1], corner_x[i + 3])) == 1
+      && f64_eq(f64_add(corner_y[i], corner_y[i + 2]), f64_add(corner_y[i + 1], corner_y[i + 3])) == 1;
+  }
+  proc set_corner(i: u32, k: u32) {
+    px[i] = map_x(corner_x[k], corner_y[k]);
+    py[i] = map_y(corner_x[k], corner_y[k]);
+  }
+  proc rectangle_corners(x: u64, y: u64, w: u64, h: u64) {
+    corners = 0;
+    more_corners(x, y); more_corners(x, f64_add(y, h)); more_corners(f64_add(x, w), f64_add(y, h)); more_corners(f64_add(x, w), y); more_corners(x, y);
+  }
+  // How many corners an ellipse has.
+  fn round_count(rx: u64, ry: u64) -> u32 {
+    let n: u32 = whole(f64_sqrt(f64_mul(f64_mul(f64_mul(f64_add(rx, ry), F_HALF), 0x4034000000000000), scales[depth])))[31:0];
+    return slt(n, 8) == 1 ? 8 : n;
+  }
+  fn whole(v: u64) -> u64 { return f64_nan(v) == 1 ? 0 : (v[63] == 1 ? 0 - f64_int(v) : f64_int(v)); }
+  // Rounded to a binary32, as LÖVE keeps its numbers.
+  fn single(v: u64) -> u64 { return f64_from_f32(f32_from_f64(v)); }
+  proc ellipse_corners(x: u64, y: u64, rx: u64, ry: u64, n: u32, fill: u1) {
+    corners = 0;
+    if fill == 1 { more_corners(x, y); }
+    let step: u64 = single(f64_div(0x401921FB60000000, real(n)));
+    var angle: u64 = 0;
+    for i: u32 in 0..CORNERS {
+      let first: u32 = fill == 1 ? 1 : 0;
+      if i >= n { more_corners(corner_x[first], corner_y[first]); return; }
+      more_corners(f64_add(x, f64_mul(rx, f64_cos(angle))), f64_add(y, f64_mul(ry, f64_sin(angle))));
+      angle = single(f64_add(angle, step));
+    }
+  }
+  proc arc_corners(x: u64, y: u64, radius: u64, from: u64, to: u64, n: u32, form: u2) {   // 0 like a piece of pie, 1 open, 2 closed
+    corners = 0;
+    if form == 0 { more_corners(x, y); }
+    let step: u64 = single(f64_div(f64_sub(to, from), real(n)));
+    if f64_eq(step, 0) == 1 { corners = 0; return; }
+    var angle: u64 = from;
+    for i: u32 in 0..CORNERS {
+      if i > n {
+        if form == 0 { more_corners(x, y); } else if form == 2 { more_corners(corner_x[0], corner_y[0]); }
+        return;
+      }
+      more_corners(f64_add(x, f64_mul(radius, f64_cos(angle))), f64_add(y, f64_mul(radius, f64_sin(angle))));
+      angle = single(f64_add(angle, step));
+    }
+  }
+  const F_HALF_PI: u64 = 0x3FF921FB60000000;
+  proc round_rectangle_corners(x: u64, y: u64, w: u64, h: u64, rx0: u64, ry0: u64, count: u32) {
+    let small: u64 = 0x3F947AE147AE147B;           // 0.02
+    let less: u64 = 0x3F847AE147AE147B;            // 0.01
+    let half_w: u64 = f64_sub(f64_mul(w, F_HALF), less);
+    let half_h: u64 = f64_sub(f64_mul(h, F_HALF), less);
+    let rx: u64 = f64_lt(w, small) == 0 && f64_lt(half_w, rx0) == 1 ? half_w : rx0;
+    let ry: u64 = f64_lt(h, small) == 0 && f64_lt(half_h, ry0) == 1 ? half_h : ry0;
+    let n: u32 = slt(count, 8) == 1 ? 1 : count >> 2;
+    let step: u64 = f64_div(F_HALF_PI, real(n + 1));
+    corners = 0;
+    for quarter: u32 in 0..4 {
+      var angle: u64 = f64_mul(real(quarter), F_HALF_PI);
+      for i: u32 in 0..CORNERS / 4 {
+        if i < n + 2 {
+          let c: u64 = f64_cos(angle);
+          let s: u64 = f64_sin(angle);
+          // From the left's middle over the top to the right, and back.
+          let at_x: u64 = quarter == 0 || quarter == 3 ? f64_add(x, f64_mul(rx, f64_sub(F_ONE, c))) : f64_sub(f64_add(x, w), f64_mul(rx, f64_add(F_ONE, c)));
+          let at_y: u64 = quarter < 2 ? f64_add(y, f64_mul(ry, f64_sub(F_ONE, s))) : f64_sub(f64_add(y, h), f64_mul(ry, f64_add(F_ONE, s)));
+          more_corners(at_x, at_y);
+          angle = f64_add(angle, step);
+        }
+      }
+    }
+    more_corners(corner_x[0], corner_y[0]);
+  }
+
+  // ----- points
+
+  proc draw_point(x: u64, y: u64) {
+    let half: u64 = f64_mul(point_size, F_HALF);
+    let l: u64 = f64_sub(map_x(x, y), half); let r: u64 = f64_add(map_x(x, y), half);
+    let t: u64 = f64_sub(map_y(x, y), half); let b: u64 = f64_add(map_y(x, y), half);
+    px[0] = l; py[0] = t; px[1] = l; py[1] = b; px[2] = r; py[2] = b; px[3] = r; py[3] = t;
+    many = 0;
+    draw_quad();
+  }
+
+  // ----- lines: a strip of corners along both sides of the line, two for each of its own
+
+  const STRIP: u32 = 65536;
+  mem strip_x: u64[STRIP];       // a corner of the strip, and
+  mem strip_y: u64[STRIP];
+  mem out_x: u64[STRIP];         // which way and how far it is from the line
+  mem out_y: u64[STRIP];
+  reg strip_n: u32;
+  proc more_strip(x: u64, y: u64, nx: u64, ny: u64) {
+    if strip_n + 1 < STRIP {
+      strip_x[strip_n] = f64_add(x, nx); strip_y[strip_n] = f64_add(y, ny); out_x[strip_n] = nx; out_y[strip_n] = ny;
+      strip_x[strip_n + 1] = f64_sub(x, nx); strip_y[strip_n + 1] = f64_sub(y, ny); out_x[strip_n + 1] = f64_neg(nx); out_y[strip_n + 1] = f64_neg(ny);
+      strip_n = strip_n + 2;
+    }
+  }
+  proc more_pair(x: u64, y: u64, ax: u64, ay: u64, bx: u64, by: u64) {
+    if strip_n + 1 < STRIP {
+      strip_x[strip_n] = f64_add(x, ax); strip_y[strip_n] = f64_add(y, ay); out_x[strip_n] = ax; out_y[strip_n] = ay;
+      strip_x[strip_n + 1] = f64_add(x, bx); strip_y[strip_n + 1] = f64_add(y, by); out_x[strip_n + 1] = bx; out_y[strip_n + 1] = by;
+      strip_n = strip_n + 2;
+    }
+  }
+  reg seg_x: u64;                // the part of the line before
+  reg seg_y: u64;
+  reg seg_n: u64;                // how long it is
+  reg nor_x: u64;                // from it to the line's side
+  reg nor_y: u64;
+  fn length(x: u64, y: u64) -> u64 { return f64_sqrt(sum(x, x, y, y)); }
+  proc line_part(ax: u64, ay: u64, bx: u64, by: u64, half: u64) {
+    let sx1: u64 = f64_sub(bx, ax);
+    let sy1: u64 = f64_sub(by, ay);
+    let n: u64 = length(sx1, sy1);
+    if line_join == 2 {
+      more_strip(ax, ay, nor_x, nor_y);
+      nor_x = f64_neg(f64_mul(sy1, f64_div(half, n)));
+      nor_y = f64_mul(sx1, f64_div(half, n));
+      more_strip(ax, ay, nor_x, nor_y);
+      return;
+    }
+    if f64_eq(n, 0) == 1 { return; }
+    let nx: u64 = f64_neg(f64_mul(sy1, f64_div(half, n)));
+    let ny: u64 = f64_mul(sx1, f64_div(half, n));
+    let det: u64 = f64_sub(f64_mul(seg_x, sy1), f64_mul(seg_y, sx1));
+    if f64_lt(f64_div(f64_abs(det), f64_mul(seg_n, n)), 0x3FA99999A0000000) == 1 {
+      // As good as straight on, or back.
+      more_strip(ax, ay, nor_x, nor_y);
+      if f64_lt(sum(seg_x, sx1, seg_y, sy1), 0) == 1 { more_strip(ax, ay, f64_neg(nor_x), f64_neg(nor_y)); }
+    } else {
+      let far: u64 = f64_div(f64_sub(f64_mul(f64_sub(nx, nor_x), sy1), f64_mul(f64_sub(ny, nor_y), sx1)), det);
+      let dx: u64 = f64_add(nor_x, f64_mul(seg_x, far));
+      let dy: u64 = f64_add(nor_y, f64_mul(seg_y, far));
+      if line_join == 0 { more_strip(ax, ay, dx, dy); } else if f64_lt(0, det) == 1 {
+        more_pair(ax, ay, dx, dy, f64_neg(nor_x), f64_neg(nor_y));
+        more_pair(ax, ay, dx, dy, f64_neg(nx), f64_neg(ny));
+      } else {
+        more_pair(ax, ay, nor_x, nor_y, f64_neg(dx), f64_neg(dy));
+        more_pair(ax, ay, nx, ny, f64_neg(dx), f64_neg(dy));
+      }
+    }
+    seg_x = sx1; seg_y = sy1; seg_n = n; nor_x = nx; nor_y = ny;
+  }
+  proc line_corner(i: u32, x: u64, y: u64, full: u1) {
+    px[i] = map_x(x, y);
+    py[i] = map_y(x, y);
+    for k: u32 in 0..4 { pc[i * 4 + k] = k == 3 && full == 0 ? 0 : shape_ink[k]; }
+  }
+  // The corners 0 to 3 are two neighbours on one side and two on the other: 0 1 2 and 1 2 3 are triangles.
+  proc strip_part() {
+    round_corners(4);
+    planes(0, 1, 2);
+    triangle(0, 1, 2);
+    planes(1, 2, 3);
+    triangle(1, 2, 3);
+  }
+  proc draw_line() {
+    if corners < 2 { return; }
+    let half: u64 = f64_mul(line_width, F_HALF);
+    let dot: u64 = f64_div(F_ONE, f64_lt(scales[depth], 0x3EB0C6F7A0B5ED8D) == 1 ? 0x3EB0C6F7A0B5ED8D : scales[depth]);
+    let wide: u64 = line_smooth == 1 ? f64_sub(half, f64_mul(dot, 0x3FD3333340000000)) : half;
+    let last: u32 = corners - 1;
+    let loops: u1 = f64_eq(corner_x[0], corner_x[last]) & f64_eq(corner_y[0], corner_y[last]);
+    if loops == 1 {
+      seg_x = f64_sub(corner_x[0], corner_x[last - 1]);
+      seg_y = f64_sub(corner_y[0], corner_y[last - 1]);
+    } else {
+      seg_x = f64_sub(corner_x[1], corner_x[0]);
+      seg_y = f64_sub(corner_y[1], corner_y[0]);
+    }
+    seg_n = length(seg_x, seg_y);
+    nor_x = f64_neg(f64_mul(seg_y, f64_div(wide, seg_n)));
+    nor_y = f64_mul(seg_x, f64_div(wide, seg_n));
+    strip_n = 0;
+    for i: u32 in 0..CORNERS { if i < last { line_part(corner_x[i], corner_y[i], corner_x[i + 1], corner_y[i + 1], wide); } }
+    let ex: u64 = corner_x[last];
+    let ey: u64 = corner_y[last];
+    if loops == 1 { line_part(ex, ey, corner_x[1], corner_y[1], wide); } else { line_part(ex, ey, f64_add(ex, seg_x), f64_add(ey, seg_y), wide); }
+    if strip_n < 4 { return; }
+    tex_on = 0;
+    use_shape_ink(1);
+    // The line itself.
+    if line_join == 2 {
+      for i: u32 in 0..STRIP / 4 { if i * 4 + 5 < strip_n { many = 0; whole_part(i * 4 + 2); } }
+    } else {
+      many = 0;
+      for i: u32 in 0..STRIP / 2 { if i * 2 + 3 < strip_n { whole_part(i * 2); } }
+    }
+    if line_smooth == 0 { return; }
+    many = 1;
+    if line_join == 2 { fade_parts(dot); return; }
+    // Its border: along the upper side, along the lower one, and at the ends.
+    for i: u32 in 0..STRIP / 2 { if i * 2 + 3 < strip_n { fade_side(i * 2, i * 2 + 2, dot, loops); } }
+    for i: u32 in 0..STRIP / 2 { if i * 2 + 3 < strip_n { fade_side(i * 2 + 3, i * 2 + 1, dot, loops); } }
+    if loops == 0 { fade_end(strip_n - 2, strip_n - 1, dot); fade_end(1, 0, dot); }
+  }
+  proc whole_part(i: u32) {
+    for k: u32 in 0..4 { line_corner(k, strip_x[i + k], strip_y[i + k], 1); }
+    round_corners(4);
+    triangle(0, 1, 2);
+    triangle(1, 2, 3);
+  }
+  // How far outside of corner i the border ends: one dot, and at the line's ends another one along the line.
+  fn fade_x(i: u32, dot: u64, loops: u1) -> u64 {
+    let at: u64 = f64_add(strip_x[i], f64_mul(out_x[i], f64_div(dot, length(out_x[i], out_y[i]))));
+    return loops == 1 || (i > 1 && i + 2 < strip_n) ? at : f64_add(at, along_x(i, dot));
+  }
+  fn fade_y(i: u32, dot: u64, loops: u1) -> u64 {
+    let at: u64 = f64_add(strip_y[i], f64_mul(out_y[i], f64_div(dot, length(out_x[i], out_y[i]))));
+    return loops == 1 || (i > 1 && i + 2 < strip_n) ? at : f64_add(at, along_y(i, dot));
+  }
+  fn next_to(i: u32) -> u32 { return i < 2 ? 2 : strip_n - 4; }
+  fn along_x(i: u32, dot: u64) -> u64 {
+    let a: u32 = i < 2 ? 0 : strip_n - 2;
+    let b: u32 = next_to(i);
+    let dx: u64 = f64_sub(border_x(a, dot), border_x(b, dot));
+    let dy: u64 = f64_sub(border_y(a, dot), border_y(b, dot));
+    let n: u64 = length(dx, dy);
+    return f64_eq(n, 0) == 1 ? 0 : f64_mul(dx, f64_div(dot, n));
+  }
+  fn along_y(i: u32, dot: u64) -> u64 {
+    let a: u32 = i < 2 ? 0 : strip_n - 2;
+    let b: u32 = next_to(i);
+    let dx: u64 = f64_sub(border_x(a, dot), border_x(b, dot));
+    let dy: u64 = f64_sub(border_y(a, dot), border_y(b, dot));
+    let n: u64 = length(dx, dy);
+    return f64_eq(n, 0) == 1 ? 0 : f64_mul(dy, f64_div(dot, n));
+  }
+  fn border_x(i: u32, dot: u64) -> u64 { return f64_add(strip_x[i], f64_mul(out_x[i], f64_div(dot, length(out_x[i], out_y[i])))); }
+  fn border_y(i: u32, dot: u64) -> u64 { return f64_add(strip_y[i], f64_mul(out_y[i], f64_div(dot, length(out_x[i], out_y[i])))); }
+  proc fade_side(i: u32, j: u32, dot: u64, loops: u1) {
+    line_corner(0, strip_x[i], strip_y[i], 1);
+    line_corner(1, fade_x(i, dot, loops), fade_y(i, dot, loops), 0);
+    line_corner(2, strip_x[j], strip_y[j], 1);
+    line_corner(3, fade_x(j, dot, loops), fade_y(j, dot, loops), 0);
+    strip_part();
+  }
+  proc fade_end(i: u32, j: u32, dot: u64) {
+    line_corner(0, strip_x[i], strip_y[i], 1);
+    line_corner(1, fade_x(i, dot, 0), fade_y(i, dot, 0), 0);
+    line_corner(2, strip_x[j], strip_y[j], 1);
+    line_corner(3, fade_x(j, dot, 0), fade_y(j, dot, 0), 0);
+    strip_part();
+  }
+  // Without joins, each part of the line has a border of its own.
+  proc fade_parts(dot: u64) {
+    for i: u32 in 0..STRIP / 4 {
+      if i * 4 + 5 < strip_n {
+        let k: u32 = i * 4 + 2;
+        fade_edge(k, k + 1, k + 2, k + 1, dot);
+        fade_edge(k + 1, k + 3, k + 2, k + 1, dot);
+        fade_edge(k + 3, k + 2, k + 2, k + 1, dot);
+        fade_edge(k + 2, k, k + 2, k + 1, dot);
+      }
+    }
+  }
+  proc fade_edge(a: u32, b: u32, next: u32, other: u32, dot: u64) {
+    let k: u32 = next - 2;
+    let s_x: u64 = f64_sub(strip_x[k], strip_x[next]); let s_y: u64 = f64_sub(strip_y[k], strip_y[next]);
+    let a_x: u64 = f64_sub(strip_x[k], strip_x[other]); let a_y: u64 = f64_sub(strip_y[k], strip_y[other]);
+    let s: u64 = f64_div(dot, length(s_x, s_y));
+    let t: u64 = f64_div(dot, length(a_x, a_y));
+    line_corner(0, strip_x[a], strip_y[a], 1);
+    line_corner(1, strip_x[b], strip_y[b], 1);
+    for i: u32 in 0..2 {
+      let c: u32 = (i == 0 ? a : b) - k;           // which corner of the part it is: 1 is on the other side, 2 at the other end
+      let to: u64 = c[1] == 1 ? f64_neg(s) : s;
+      let aside: u64 = c[0] == 1 ? f64_neg(t) : t;
+      line_corner(2 + i, f64_add(strip_x[k + c], sum(s_x, to, a_x, aside)), f64_add(strip_y[k + c], sum(s_y, to, a_y, aside)), 0);
+    }
+    strip_part();
+  }
+}

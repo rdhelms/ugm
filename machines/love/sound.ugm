@@ -1,0 +1,439 @@
+// Sounds: files of sound become samples, and the sounds that play become what is heard. Each sample is a number in `dots` for both ears: the left one in
+// bits 15 to 0, the right one in bits 31 to 16. The library's part of it (library-sound.ugm) knows which sound is where.
+//
+// A file is decoded a packet at a time while the program runs. What a `line` decodes goes either to a place that has room for all of it, or round and round in
+// a ring, where a voice reads it again.
+//
+// It differs from OpenAL, which LÖVE uses, in how it makes samples of another rate: with a straight line from each sample to the next.
+extend love {
+  const CODED: u32 = MIB * 524288;
+  mem coded: u8[CODED];          // the files that are being decoded
+
+  // ----- lines
+
+  const LINES: u32 = 32;
+  mem line_kind: u2[LINES];      // 0 none, 1 an MP3 file, 2 an Ogg file with Vorbis in it, 3 what a program puts there itself
+  mem line_from: u32[LINES];     // where in `coded` the sound begins
+  mem line_limit: u32[LINES];
+  mem line_to: u32[LINES];       // where in `dots` its samples go
+  mem line_ring: u32[LINES];     // how many there are in the ring, a power of 2, or 0 if there is room for all
+  mem line_made: u32[LINES];     // how many samples have been put there
+  mem line_read: u32[LINES];     // up to which one they have been heard
+  mem line_first: u32[LINES];    // which of the file's samples comes first,
+  mem line_end: u32[LINES];      // before which one it ends,
+  mem line_start: u32[LINES];    // and with which one it is to begin, only this time
+  mem line_loops: u1[LINES];
+  mem line_over: u1[LINES];
+  mem line_fresh: u1[LINES];     // nothing of it has been decoded
+  mem line_known: u1[LINES];     // it is known which of the file's samples comes next:
+  mem line_place: u32[LINES];    // this one
+  // Where it goes on: before the last packet that was decoded, because a Vorbis packet only completes the one before.
+  mem line_data: u32[LINES];
+  mem line_parts: u32[LINES];
+  mem line_left: u32[LINES];
+  mem line_ears: u2[LINES];
+
+  reg frame_task: u1;
+  reg frame_from: u32;
+  reg frame_limit: u32;
+  reg frame_voice: u32;
+  reg frame_fresh: u1;
+  reg frame_n: u32;
+  reg frame_rate: u32;
+  mem frame_made: u16[2304];
+  inst layer_3: mp3(FROM = CODED, VOICES = LINES, source = coded, task = frame_task, from = frame_from, limit = frame_limit, voice = frame_voice,
+    fresh = frame_fresh, made = frame_made, made_n = frame_n, rate = frame_rate);
+  reg ogg_task: u2;
+  reg ogg_from: u32;
+  reg ogg_limit: u32;
+  reg ogg_ears: u32;
+  reg ogg_rate: u32;
+  reg ogg_n: u32;
+  reg ogg_over: u1;
+  reg ogg_data: u32;
+  reg ogg_parts: u32;
+  reg ogg_left: u32;
+  reg ogg_kept: u32;
+  mem ogg_made: u16[8192];
+  inst xiph: vorbis(FROM = CODED, source = coded, task = ogg_task, from = ogg_from, limit = ogg_limit, ears = ogg_ears, rate = ogg_rate,
+    made = ogg_made, made_n = ogg_n, over = ogg_over, data_at = ogg_data, parts_at = ogg_parts, parts_n = ogg_left, kept_n = ogg_kept);
+
+  reg feeding: u8;               // the line that is being decoded
+  reg feed_part: u3;
+  const PICK: u3 = 0;
+  const HEADERS: u3 = 1;
+  const PACKET: u3 = 2;
+  const PACKED: u3 = 3;
+  const LAY: u3 = 4;
+  reg ogg_line: u8;              // the line whose file the Vorbis decoder has read the start of, or 255
+  reg ogg_first_data: u32;       // where its first packet of sound is
+  reg ogg_first_parts: u32;
+  reg ogg_first_left: u32;
+  reg again_only: u1;            // the packet is only decoded because the next one needs it
+  reg page_at: u32;              // the page from which on the place in the file is not known yet
+  reg was_data: u32;
+  reg was_parts: u32;
+  reg was_left: u32;
+  reg lay_at: u32;
+  reg lay_n: u32;
+
+  fn lead(k: u32) -> u32 { return line_ring[k] == 0 ? 16384 : line_made[k] - line_read[k]; }
+  proc pick() {
+    var lowest: u32 = 32768;
+    for k: u32 in 0..LINES {
+      if line_kind[k] != 0 && line_kind[k] != 3 && line_over[k] == 0 && lead(k) < lowest { lowest = lead(k); feeding = k[7:0]; }
+    }
+    if lowest == 32768 { return; }
+    let k: u32 = zext(feeding, 32);
+    if line_kind[k] == 1 {
+      if line_fresh[k] == 1 { mp3_to_start(k); }
+      feed_part = PACKET;
+    } else if ogg_line == feeding && line_fresh[k] == 0 { feed_part = PACKET; }
+    else { ogg_line = feeding; ogg_from = line_from[k]; ogg_limit = line_limit[k]; ogg_task = 1; feed_part = HEADERS; }
+  }
+  fn coded_long(a: u32) -> u32 { return cat(coded[a + 3], coded[a + 2], coded[a + 1], coded[a]); }
+  proc mp3_to_start(k: u32) {
+    // Frames before the one with the first sample that is wanted fill what later ones refer to.
+    let wanted: u32 = line_start[k] / 1152;
+    let n: u32 = wanted < 4 ? 0 : wanted - 4;
+    var a: u32 = line_from[k];
+    for i: u32 in 0..1048576 {
+      if i < n && a + 4 < line_limit[k] {
+        let size: u32 = mp3_frame_size(cat(coded[a], coded[a + 1], coded[a + 2], coded[a + 3]));
+        a = a + (size == 0 ? 1 : size);
+      }
+    }
+    line_fresh[k] = 0;
+    line_known[k] = 1;
+    line_place[k] = n * 1152;
+    line_data[k] = a;
+    line_left[k] = 1;            // the next frame is the first
+  }
+  // The Vorbis decoder has read what comes before the sound.
+  proc headers_step(k: u32) {
+    if ogg_ears == 0 { line_over[k] = 1; ogg_line = 255; feed_part = PICK; return; }
+    ogg_first_data = ogg_data; ogg_first_parts = ogg_parts; ogg_first_left = ogg_left;
+    line_ears[k] = ogg_ears == 1 ? 1 : 2;
+    if line_fresh[k] == 1 {
+      line_fresh[k] = 0;
+      line_known[k] = 1;
+      line_place[k] = 0;
+      line_data[k] = ogg_data; line_parts[k] = ogg_parts; line_left[k] = ogg_left;
+      again_only = 0;
+      if line_start[k] > 65536 { page_to_start(k); }
+    } else { again_only = 1; }
+    ogg_data = line_data[k]; ogg_parts = line_parts[k]; ogg_left = line_left[k];
+    ogg_kept = 0;
+    ogg_over = 0;
+    feed_part = PACKET;
+  }
+  fn page_ends(a: u32) -> u32 {
+    let n: u32 = zext(coded[a + 26], 32);
+    var to: u32 = a + 27 + n;
+    for i: u32 in 0..255 { if i < n { to = to + zext(coded[a + 27 + i], 32); } }
+    return to;
+  }
+  // The last page that begins with a packet and ends before the sample that is wanted.
+  proc page_to_start(k: u32) {
+    var a: u32 = line_from[k];
+    for i: u32 in 0..1048576 {
+      if a + 27 < line_limit[k] {
+        if coded_long(a) == 0x5367674F {
+          let ends: u32 = coded_long(a + 6);
+          if ends != 0xFFFFFFFF && ends >= line_start[k] { return; }
+          if ends != 0xFFFFFFFF && ends != 0 && coded[a + 5][0] == 0 { page_at = a; line_data[k] = a; line_left[k] = 0; line_known[k] = 0; }
+          a = page_ends(a);
+        } else { a = a + 1; }
+      }
+    }
+  }
+  proc at_end(k: u32) {
+    if line_loops[k] == 1 && line_end[k] > line_first[k] { to_first(k); feed_part = PACKET; } else { line_over[k] = 1; feed_part = PICK; }
+  }
+  proc to_first(k: u32) {
+    line_start[k] = line_first[k];
+    if line_kind[k] == 1 { mp3_to_start(k); } else {
+      ogg_data = ogg_first_data; ogg_parts = ogg_first_parts; ogg_left = ogg_first_left;
+      ogg_kept = 0;
+      ogg_over = 0;
+      line_known[k] = 1;
+      line_place[k] = 0;
+    }
+  }
+  proc packet_step(k: u32) {
+    if line_kind[k] == 0 || line_over[k] == 1 || (line_ring[k] != 0 && lead(k) + 8192 > line_ring[k]) { feed_part = PICK; return; }
+    if line_kind[k] == 1 {
+      frame_from = line_data[k]; frame_limit = line_limit[k]; frame_voice = k; frame_fresh = line_left[k][0];
+      frame_task = 1;
+    } else {
+      was_data = ogg_data; was_parts = ogg_parts; was_left = ogg_left;
+      ogg_task = 2;
+    }
+    feed_part = PACKED;
+  }
+  proc packed_step(k: u32) {
+    lay_at = 0;
+    if line_kind[k] == 1 {
+      line_data[k] = frame_from;
+      line_left[k] = 0;
+      lay_n = frame_n;
+      if frame_n == 0 { at_end(k); return; }
+    } else {
+      if ogg_over == 1 { at_end(k); return; }
+      line_data[k] = was_data; line_parts[k] = was_parts; line_left[k] = was_left;
+      lay_n = ogg_n;
+      if again_only == 1 { again_only = 0; feed_part = PACKET; return; }
+      if line_known[k] == 0 {
+        // The number in a page's header says which sample comes after the last packet that ends in the page.
+        var last: u1 = 1;
+        for i: u32 in 0..255 { if i < ogg_left && coded[ogg_parts + i] != 255 { last = 0; } }
+        if last == 1 { line_known[k] = 1; line_place[k] = coded_long(page_at + 6); }
+        feed_part = PACKET;
+        return;
+      }
+    }
+    feed_part = LAY;
+  }
+  proc lay_step(k: u32) {
+    for i: u32 in 0..64 {
+      if lay_at < lay_n {
+        if line_place[k] >= line_end[k] { lay_at = lay_n; at_end(k); return; }
+        if line_place[k] >= line_start[k] {
+          let to: u32 = line_to[k] + (line_ring[k] == 0 ? line_made[k] : line_made[k] & (line_ring[k] - 1));
+          if line_kind[k] == 1 { dots[to] = cat(frame_made[lay_at * 2 + 1], frame_made[lay_at * 2]); }
+          else if line_ears[k] == 1 { dots[to] = cat(ogg_made[lay_at], ogg_made[lay_at]); }
+          else { dots[to] = cat(ogg_made[lay_at * 2 + 1], ogg_made[lay_at * 2]); }
+          line_made[k] = line_made[k] + 1;
+        }
+        line_place[k] = line_place[k] + 1;
+        lay_at = lay_at + 1;
+      }
+    }
+    if lay_at >= lay_n { feed_part = line_ring[k] == 0 ? PICK : PACKET; }
+  }
+  proc feed() {
+    if frame_task == 1 || ogg_task != 0 { return; }
+    let k: u32 = zext(feeding, 32);
+    match feed_part {
+      PICK => { if ticks[5:0] == 0 || line_ring[k] == 0 { pick(); } }
+      HEADERS => { headers_step(k); }
+      PACKET => { packet_step(k); }
+      PACKED => { packed_step(k); }
+      _ => { lay_step(k); }
+    }
+  }
+
+  // ----- voices
+
+  const VOICES: u32 = 64;
+  mem voice_on: u2[VOICES];      // 1 it plays, 2 it waits
+  mem voice_at: u32[VOICES];     // where in `dots` its samples are
+  mem voice_n: u32[VOICES];      // how many there are,
+  mem voice_line: u8[VOICES];    // and the line that makes them, or 255
+  mem voice_place: u64[VOICES];  // which sample is next, in parts of 2^32
+  mem voice_step: u64[VOICES];
+  mem voice_left: u32[VOICES];   // how loud it is for each ear, in parts of 65536
+  mem voice_right: u32[VOICES];
+  mem voice_loops: u1[VOICES];
+  reg sum_l: u32;
+  reg sum_r: u32;
+  reg out_l: u16;
+  reg out_r: u16;
+  fn on_the_way(a: u16, b: u16, share: u16) -> u32 {
+    let d: u64 = (sext(b, 64) - sext(a, 64)) * zext(share, 64);
+    return sext(a, 32) + d[47:16];
+  }
+  fn as_loud(v: u32, much: u32) -> u32 { let d: u64 = sext(v, 64) * zext(much, 64); return d[47:16]; }
+  proc speak(v: u32) {
+    let i: u32 = voice_place[v][63:32];
+    let k: u32 = zext(voice_line[v], 32) & (LINES - 1);
+    let by_line: u1 = voice_line[v] != 255;
+    let ring: u32 = by_line == 1 ? line_ring[k] : 0;
+    var one: u32 = 0;
+    var two: u32 = 0;
+    if ring != 0 {
+      line_read[k] = i;
+      if i + 1 >= line_made[k] {
+        if line_over[k] == 0 { return; }                       // what comes next is not there yet
+        if i >= line_made[k] { voice_on[v] = 0; return; }
+      }
+      one = dots[voice_at[v] + (i & (ring - 1))];
+      if i + 1 < line_made[k] { two = dots[voice_at[v] + ((i + 1) & (ring - 1))]; }
+    } else {
+      if i >= voice_n[v] {
+        if voice_loops[v] == 0 || voice_n[v] == 0 { voice_on[v] = 0; } else { voice_place[v] = voice_place[v] - (zext(voice_n[v], 64) << 32); }
+        return;
+      }
+      if by_line == 1 && line_over[k] == 0 && i + 1 >= line_made[k] { return; }
+      one = dots[voice_at[v] + i];
+      if i + 1 < voice_n[v] { two = dots[voice_at[v] + i + 1]; } else if voice_loops[v] == 1 { two = dots[voice_at[v]]; }
+    }
+    let share: u16 = voice_place[v][31:16];
+    sum_l = sum_l + as_loud(on_the_way(one[15:0], two[15:0], share), voice_left[v]);
+    sum_r = sum_r + as_loud(on_the_way(one[31:16], two[31:16], share), voice_right[v]);
+    voice_place[v] = voice_place[v] + voice_step[v];
+  }
+  fn in_range(v: u32) -> u16 {
+    if v[31] == 0 { return v > 32767 ? 0x7FFF : v[15:0]; }
+    return v < 0xFFFF8000 ? 0x8000 : v[15:0];
+  }
+  proc hear() {
+    feed();
+    if ticks[4:0] != 0 { return; }
+    sum_l = 0;
+    sum_r = 0;
+    for v: u32 in 0..VOICES { if voice_on[v] == 1 { speak(v); } }
+    out_l = in_range(sum_l);
+    out_r = in_range(sum_r);
+  }
+
+  // ----- what the library asks for
+
+  // A number in `bytes` as a sample: format 0 of 8 bits, 1 of 16, 2 of 24, 3 of 32, 4 a binary32, 5 mu-law, 6 A-law.
+  fn sample_at(at: u32, what: u32) -> u16 {
+    match what {
+      0 => { return cat(bytes[at] ^ 0x80, 8'd0); }
+      1 => { return cat(bytes[at + 1], bytes[at]); }
+      2 => { return cat(bytes[at + 2], bytes[at + 1]); }
+      3 => { return cat(bytes[at + 3], bytes[at + 2]); }
+      4 => { return sample_of(f64_from_f32(cat(bytes[at + 3], bytes[at + 2], bytes[at + 1], bytes[at]))); }
+      5 => {
+        let u: u8 = ~bytes[at];
+        let much: u16 = ((zext(u[3:0], 16) * 8 + 132) << u[6:4]) - 132;
+        return u[7] == 1 ? 0 - much : much;
+      }
+      _ => {
+        let a: u8 = bytes[at] ^ 0x55;
+        let share: u16 = zext(a[3:0], 16) * 16 + 8;
+        let much: u16 = a[6:4] == 0 ? share : (share + 256) << (a[6:4] - 1);
+        return a[7] == 1 ? much : 0 - much;
+      }
+    }
+  }
+  const SAMPLE_BYTES: u32[8] = [1, 2, 3, 4, 4, 1, 1, 1];
+  // From -1 to 1, cut to a whole number.
+  fn sample_of(v: u64) -> u16 {
+    let up: u64 = f64_mul(v, 0x40DFFFC000000000);
+    if f64_lt(up, 0) == 1 { return f64_lt(up, 0xC0E0000000000000) == 1 ? 0x8000 : 0 - whole(f64_neg(up))[15:0]; }
+    return f64_lt(up, 0x40DFFFC000000000) == 1 ? whole(up)[15:0] : 0x7FFF;
+  }
+  fn loudness(v: u64) -> u32 { return f64_lt(0, v) == 0 ? 0 : (f64_lt(v, 0x4030000000000000) == 0 ? 0x100000 : whole(f64_mul(v, 0x40F0000000000000))[31:0]); }
+  reg found_n: u32;
+  reg found_at: u32;
+  proc sound_call(f: u8) {
+    match f {
+      90 => {                    // (to, how many): what is in `bytes` goes to `coded`
+        for i: u32 in 0..65536 { if so_far < int(1) { coded[int(0) + so_far] = bytes[so_far]; so_far = so_far + 1; } }
+        if so_far >= int(1) { nothing(); }
+      }
+      91 => {                    // (from, limit): of an MP3 file in `bytes`, how many frames there are and where the first is
+        if second == 0 { second = 1; found_n = 0; found_at = 0; so_far = int(0); }
+        for i: u32 in 0..4096 {
+          if so_far + 4 < int(1) {
+            let size: u32 = mp3_frame_size(cat(bytes[so_far], bytes[so_far + 1], bytes[so_far + 2], bytes[so_far + 3]));
+            if size == 0 || (found_n == 0 && so_far + size + 4 < int(1) &&
+                mp3_frame_size(cat(bytes[so_far + size], bytes[so_far + size + 1], bytes[so_far + size + 2], bytes[so_far + size + 3])) == 0) { so_far = so_far + 1; }
+            else { if found_n == 0 { found_at = so_far; } found_n = found_n + 1; so_far = so_far + size; }
+          }
+        }
+        if so_far + 4 >= int(1) {
+          let h: u32 = cat(bytes[found_at], bytes[found_at + 1], bytes[found_at + 2], bytes[found_at + 3]);
+          answer_int(0, found_n); answer_int(1, found_at); answer_int(2, mp3_frame_rate(h)); answer_int(3, h[7:6] == 3 ? 1 : 2);
+          answer_int(4, h[19] == 1 ? 1152 : 576);
+          give(5);
+        }
+      }
+      92 => {                    // (how many bytes): of an Ogg file in `bytes`, which sample comes after its last page
+        if second == 0 { second = 1; found_n = 0; so_far = int(0) < 27 ? 0 : int(0) - 27; }
+        for i: u32 in 0..4096 {
+          if so_far != 0 && found_n == 0 {
+            if bytes[so_far] == 0x4F && bytes[so_far + 1] == 0x67 && bytes[so_far + 2] == 0x67 && bytes[so_far + 3] == 0x53 && bytes[so_far + 9] != 255 { found_n = 1; }
+            else { so_far = so_far - 1; }
+          }
+        }
+        if so_far == 0 || found_n == 1 { give_int(cat(bytes[so_far + 9], bytes[so_far + 8], bytes[so_far + 7], bytes[so_far + 6])); }
+      }
+      93 => {                    // (format, channels, from, how many, to): samples of `bytes`
+        for i: u32 in 0..4096 {
+          if so_far < int(3) {
+            let size: u32 = SAMPLE_BYTES[int(0) & 7];
+            let a: u32 = int(2) + so_far * size * int(1);
+            let l: u16 = sample_at(a, int(0));
+            dots[int(4) + so_far] = cat(int(1) == 1 ? l : sample_at(a + size, int(0)), l);
+            so_far = so_far + 1;
+          }
+        }
+        if so_far >= int(3) { nothing(); }
+      }
+      94 => {                    // (line, kind, from, limit, to, ring, first, end, start, loops)
+        let k: u32 = int(0) & (LINES - 1);
+        line_kind[k] = int(1)[1:0]; line_from[k] = int(2); line_limit[k] = int(3); line_to[k] = int(4); line_ring[k] = int(5); line_first[k] = int(6);
+        line_end[k] = int(7); line_start[k] = int(8); line_loops[k] = yes(9);
+        line_made[k] = 0; line_read[k] = 0; line_over[k] = int(1) == 3 ? 1 : 0; line_fresh[k] = 1;
+        for v: u32 in 0..VOICES { if voice_line[v] == k[7:0] { voice_line[v] = 255; } }
+        if ogg_line == k[7:0] { ogg_line = 255; }
+        if feeding == k[7:0] { feed_part = PICK; again_only = 0; }
+        nothing();
+      }
+      95 => {                    // (line, whether to wait for the end): whether all of it is made, and how many samples there are
+        let k: u32 = int(0) & (LINES - 1);
+        if yes(1) == 1 && line_over[k] == 0 && line_kind[k] != 0 { return; }
+        answer_int(1, line_made[k]);
+        val[call_at] = zext(line_over[k], 64); tag[call_at] = lua.BOOL;
+        give(2);
+      }
+      96 => {                    // (line, how it loops or nil): it ends, or loops from now on or not
+        let k: u32 = int(0) & (LINES - 1);
+        if tag_of(1) == lua.NIL {
+          line_kind[k] = 0;
+          if feeding == k[7:0] { feed_part = PICK; again_only = 0; }
+          if ogg_line == k[7:0] { ogg_line = 255; }
+        } else {
+          line_loops[k] = yes(1);
+          if yes(1) == 1 && line_over[k] == 1 && line_kind[k] != 3 { line_over[k] = 0; line_fresh[k] = 1; line_start[k] = line_first[k]; ogg_line = 255; }
+        }
+        nothing();
+      }
+      97 => {                    // (voice, at, how many, line or 255, the first sample, whether it waits)
+        let v: u32 = int(0) & (VOICES - 1);
+        voice_at[v] = int(1); voice_n[v] = int(2); voice_line[v] = int(3)[7:0]; voice_place[v] = zext(int(4), 64) << 32; if yes(5) == 1 { voice_on[v] = 2; } else { voice_on[v] = 1; }
+        nothing();
+      }
+      98 => {                    // (voice, samples for each that is heard, how loud on the left, on the right, whether it loops)
+        let v: u32 = int(0) & (VOICES - 1);
+        voice_step[v] = whole(f64_mul(num(1), 0x41F0000000000000)); voice_left[v] = loudness(num(2)); voice_right[v] = loudness(num(3)); voice_loops[v] = yes(4);
+        nothing();
+      }
+      99 => {                    // (voice): 0 if it has ended, 1 if it plays, 2 if it waits; and which sample is next
+        let v: u32 = int(0) & (VOICES - 1);
+        answer_int(0, zext(voice_on[v], 32)); answer(1, f64_div(f64_from_int(0, voice_place[v]), 0x41F0000000000000));
+        give(2);
+      }
+      100 => { voice_on[int(0) & (VOICES - 1)] = int(1)[1:0]; nothing(); }          // (voice, 0, 1 or 2)
+      101 => {                   // a voice that is free, or nothing
+        for v: u32 in 0..VOICES { if voice_on[v] == 0 { give_int(v); return; } }
+        nothing();
+      }
+      102 => {                   // (line, from, how many): dots go to a ring
+        let k: u32 = int(0) & (LINES - 1);
+        for i: u32 in 0..65536 {
+          if so_far < int(2) { dots[line_to[k] + ((line_made[k] + so_far) & (line_ring[k] - 1))] = dots[int(1) + so_far]; so_far = so_far + 1; }
+        }
+        if so_far >= int(2) { line_made[k] = line_made[k] + int(2); nothing(); }
+      }
+      103 => {                   // (where, 0 the left one or 1 the right one): a sample
+        let d: u32 = dots[int(0)];
+        answer_int(0, sext(int(1) == 1 ? d[31:16] : d[15:0], 32));
+        give(1);
+      }
+      104 => {                   // (where, 0 the left one, 1 the right one or 2 both, sample)
+        let s: u16 = sample_of(num(2));
+        let d: u32 = dots[int(0)];
+        dots[int(0)] = cat(int(1) == 0 ? d[31:16] : s, int(1) == 1 ? d[15:0] : s);
+        nothing();
+      }
+      _ => { nothing(); }
+    }
+  }
+  fn sound_works() -> u1 { return 0; }
+}

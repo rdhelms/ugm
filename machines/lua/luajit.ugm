@@ -1,7 +1,7 @@
 // The part of the library that is written in Lua, for LuaJIT's form of the language: it comes after LIBRARY, and changes what that made
 // into the functions that a program finds in LuaJIT 2.1.
 
-const LIBRARY_JIT_BYTES: u32 = 16256;
+const LIBRARY_JIT_BYTES: u32 = 16562;
 const LIBRARY_JIT: u8[LIBRARY_JIT_BYTES] = [
   "-- ----- LuaJIT's form of the language -----", 10,
   10,
@@ -72,6 +72,7 @@ const LIBRARY_JIT: u8[LIBRARY_JIT_BYTES] = [
   10,
   "-- ----- strings and tables -----", 10,
   10,
+  "local s_pack, s_unpack, s_packsize = string.pack, string.unpack, string.packsize", 10,
   "string.pack, string.unpack, string.packsize = nil, nil, nil", 10,
   "table.pack, table.unpack = nil, nil", 10,
   "table.insert = shown(function(...)", 10,
@@ -450,9 +451,10 @@ const LIBRARY_JIT: u8[LIBRARY_JIT_BYTES] = [
   10,
   "-- What an embedder's program can do that others cannot. It takes this from the registry, where nothing else needs it.", 10,
   "debug.getregistry().embedder = {", 10,
-  "  userdata = new_userdata, bytes = native('bytes'), clocks = clocks, utf8 = utf8, joined = joined, search = search,", 10,
+  "  userdata = new_userdata, bytes = native('bytes'), clocks = clocks, utf8 = utf8, joined = joined, search = search, shown = shown, count = count,", 10,
+  "  a_number = a_number, an_integer = an_integer, a_string = a_string, a_table = a_table, argument_error = argument_error, pack = s_pack,", 10,
+  "  unpack = s_unpack, packsize = s_packsize, time = os.time,", 10,
   "  output = function(write) write_out = write end,", 10,
   "}", 10,
   "end", 10,
-  10,
 ];

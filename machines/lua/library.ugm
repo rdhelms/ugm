@@ -1,6 +1,6 @@
 // The part of the library that is written in Lua.
 
-const LIBRARY_BYTES: u32 = 89614;
+const LIBRARY_BYTES: u32 = 89715;
 const LIBRARY: u8[LIBRARY_BYTES] = [
   "local native = ...", 10,
   "local type, next, rawget, rawset = native('type'), native('next'), native('rawget'), native('rawset')", 10,
@@ -23,7 +23,7 @@ const LIBRARY: u8[LIBRARY_BYTES] = [
   "-- the uncommon cases of a function of the machine's own is seen as that function.", 10,
   "local public = {}", 10,
   "local function shown(f, name)", 10,
-  "  mark(f, MARK_SHOWN)", 10,
+  "  if select(7, funcinfo(f)) then mark(f, MARK_SHOWN) end      -- a function of the machine's own has no source and no mark", 10,
   "  if name then", 10,
   "    local g = native(name, f)", 10,
   "    public[f] = g", 10,
