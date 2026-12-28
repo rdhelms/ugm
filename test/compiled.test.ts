@@ -174,6 +174,39 @@ for (const [name, tier] of FAST) {
   });
 }
 
+// A machine that reads and writes 2, 3 and 4 neighbouring bytes of a memory, which the WebAssembly tier does with one instruction
+// where all of them lie in the memory: at places within it, across its end, beyond it, and around the largest number.
+const NEIGHBOURS = `
+component neighbours {
+  mem bytes: u8[40];
+  reg noise: u32 = 0x2F6E2B1;
+  reg seen: u32;
+  tick {
+    let a: u32 = noise[7] == 1 ? zext(noise[5:0], 32) : (noise[8] == 1 ? 40 - zext(noise[2:0], 32) : 0 - zext(noise[1:0], 32));
+    let v: u32 = noise * 0x9E3779B1;
+    match noise[11:9] {
+      0 => { bytes[a] = v[7:0]; bytes[a + 1] = v[15:8]; bytes[a + 2] = v[23:16]; bytes[a + 3] = v[31:24]; }
+      1 => { bytes[a] = v[7:0]; bytes[a + 1] = v[15:8]; }
+      2 => { bytes[a] = v[7:0]; bytes[a + 1] = v[15:8]; bytes[a + 2] = v[23:16]; }
+      3 => { bytes[a] = v[31:24]; bytes[a + 1] = v[23:16]; bytes[a + 2] = v[7:0]; bytes[a + 3] = 7; bytes[a + 1] = v[15:8]; }
+      4 => { seen = seen ^ cat(bytes[a + 3], bytes[a + 2], bytes[a + 1], bytes[a]); }
+      5 => { seen = seen + zext(cat(bytes[a + 1], bytes[a]), 32); }
+      6 => { seen = seen + zext(cat(bytes[a + 2], bytes[a + 1], bytes[a]), 32); }
+      _ => { seen = seen ^ cat(bytes[a], bytes[a + 1], bytes[a + 2], bytes[a + 3]); }
+    }
+    let x: u32 = noise ^ (noise << 13);
+    let y: u32 = x ^ (x >> 17);
+    noise = y ^ (y << 5);
+  }
+}
+`;
+
+for (const [name, tier] of FAST) {
+  test(`neighbouring bytes of a memory agree on the reference and ${name} tiers`, () => {
+    agree(tier, inline(NEIGHBOURS, 'neighbours'), [], 3000, 1, 'every tick');
+  });
+}
+
 // A machine whose signals are read under conditions on its registers: `big` only when the register phase is 1 as
 // the tick begins, so that the compiled tier computes it only in those ticks; `other` after a write of phase in the
 // same tick, `third` in a procedure called after that write, and `fourth` in a procedure that writes phase before
@@ -522,6 +555,10 @@ test('a fn that says which instruction computes it is compared with it, and one 
   }`);
   for (const [name, tier] of FAST_TIERS) assert.equal(sameAsInstruction(tier, larger('f32.max'), f(larger('f32.max'))), null, name);
   assert.match(sameAsInstruction(FAST_TIERS.at(-1)![1], larger('f32.min'), f(larger('f32.min')))!, /^f\(0x0, 0x80000000\) is 0x80000000, not 0x0$/);
+  const zeros = (none: number) => [{ file: 'same.ugm', text: `component same { reg r: u32; tick { r = zext(f(r), 32); } }
+  fn f(v: u32) -> u6 same_as i32.clz { var n: u6 = ${none}; for i: u6 in 0..32 { if (v >> i)[0] == 1 { n = 31 - i; } } return n; }` }];
+  for (const [name, tier] of FAST_TIERS) assert.equal(sameAsInstruction(tier, zeros(32), f(zeros(32))), null, name);
+  assert.match(sameAsInstruction(FAST_TIERS.at(-1)![1], zeros(31), f(zeros(31)))!, /^f\(0x0\) is 0x20, not 0x1f$/);
   assert.throws(() => elaborate(larger('f32.most'), 'same'), /no instruction named "f32.most"/);
   assert.throws(() => elaborate(larger('f64.max'), 'same'), /"f64.max" takes values of 64 and 64 bits and gives one of 64/);
 });

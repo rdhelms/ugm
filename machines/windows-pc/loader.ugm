@@ -17,7 +17,7 @@ extend windows_pc {
   mem m_entry: u32[MODULES];
   mem m_uses: u32[MODULES];
   reg modules_n: u32;
-  const LIBRARY: u32 = 0x70300000;             // the handle of Windows' library n is LIBRARY + n * 65536
+  const LIBRARIES_AT: u32 = 0x70300000;             // the handle of Windows' library n is LIBRARIES_AT + n * 65536
 
   fn header(base: u32) -> u32 { return base + g32(base + 0x3C); }
   // Part n of a module's list of parts: where it is, or 0 (1: resources, 5: relocations, 9: what each thread has of its own).
@@ -387,10 +387,10 @@ extend windows_pc {
   proc make_tables() {
     for i: u32 in 0..16 {
       pages[(TABLES >> 12) + i] = PAGE_READY;
-      pages[(GATE >> 12) + i] = PAGE_GATE;
       pages[(UNKNOWN_GATE >> 12) + i] = PAGE_GATE;
       pages[(TRAP_GATE >> 12) + i] = PAGE_GATE;
     }
+    for i: u32 in 0..(APIS >> 7) { pages[(GATE >> 12) + i] = PAGE_GATE; }
     idt_base = TABLES;
     idt_lim = 0x7FF;
     gdt_base = TABLES + 0x800;

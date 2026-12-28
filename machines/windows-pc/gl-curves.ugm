@@ -1,0 +1,347 @@
+// OpenGL's curves and surfaces (glMap, glEvalCoord, glEvalMesh), tables for colours (glPixelMap), and the two ways to be told what
+// would be drawn, in place of a picture: which named things lie in the view (GL_SELECT), and the corners themselves (GL_FEEDBACK).
+
+const SINGLE: u32[10] = [1; 10];
+
+extend windows_pc {
+  // ----- tables of colours ------------------------------------------------------------------------------------------
+
+  mem map_n: u32[10] = SINGLE;
+  mem maps: u32[10 * 256];
+  fn mapped(m: u32, v: u32) -> u32 { return part_255(maps[(m << 8) + (v & (map_n[m] - 1))]); }
+  proc table_command(op: u16) {
+    let a: u32 = ga[0];
+    match op {
+      glPixelMapfv | glPixelMapuiv | glPixelMapusv => {
+        let m: u32 = a - 0xC70;
+        if m > 9 { gl_fault(GL_ENUM); return; }
+        if ga[1] == 0 || ga[1] > 256 || (m < 6 && pow2(ga[1]) == 0) { gl_fault(GL_VALUE); return; }
+        map_n[m] = ga[1];
+        for i: u32 in 0..256 {
+          if i < ga[1] {
+            maps[(m << 8) + i] = op == glPixelMapfv ? g32(ga[2] + (i << 2)) : (op == glPixelMapuiv ? gl_number(8, ga[2] + (i << 2), m > 1, 1) : gl_number(7, ga[2] + (i << 1), m > 1, 1));
+          }
+        }
+      }
+      glGetPixelMapfv | glGetPixelMapuiv | glGetPixelMapusv => {
+        let m: u32 = a - 0xC70;
+        if m > 9 { gl_fault(GL_ENUM); return; }
+        for i: u32 in 0..256 {
+          if i < map_n[m] {
+            let v: u32 = maps[(m << 8) + i];
+            let e: u32 = m < 2 ? f32_int(v) : f64_add(f64_mul(f64_from_f32(v), op == glGetPixelMapuiv ? 0x41EFFFFFFFE00000 : 0x40EFFFE000000000), 0x4338000000000000)[31:0];
+            if op == glGetPixelMapusv { p16(ga[1] + (i << 1), e); } else { p32(ga[1] + (i << 2), op == glGetPixelMapfv ? v : e); }
+          }
+        }
+      }
+      glMap1f | glMap1d | glMap2f | glMap2d => { set_curve(op); }
+      glMapGrid1f => { if ga[0][31] == 1 || ga[0] == 0 { gl_fault(GL_VALUE); return; } gs[G_GRID1_N] = a; gs[G_GRID1] = ga[1]; gs[G_GRID1 + 1] = ga[2]; }
+      glMapGrid2f | glMapGrid2d => {
+        let d: u1 = op == glMapGrid2d;
+        gs[G_GRID2_N] = a;
+        gs[G_GRID2_N + 1] = d == 1 ? ga[5] : ga[3];
+        gs[G_GRID2] = d == 1 ? f32_from_f64(cat(ga[2], ga[1])) : ga[1];
+        gs[G_GRID2 + 1] = d == 1 ? f32_from_f64(cat(ga[4], ga[3])) : ga[2];
+        gs[G_GRID2 + 2] = d == 1 ? f32_from_f64(cat(ga[7], ga[6])) : ga[4];
+        gs[G_GRID2 + 3] = d == 1 ? f32_from_f64(cat(ga[9], ga[8])) : ga[5];
+      }
+      _ => { no_call(); }
+    }
+  }
+
+  // ----- curves and surfaces ----------------------------------------------------------------------------------------
+
+  // For each of the nine things that a curve can give (colour, number, normal, four kinds of places in textures, two of places), and for
+  // surfaces, how many points it has in each direction, from where to where it goes, and the points.
+  const ORDER: u32 = 10;
+  const CV_NUMBERS: u32[9] = [4, 1, 3, 1, 2, 3, 4, 3, 4];
+  mem cv_u: u32[18];
+  mem cv_v: u32[18];
+  mem cv_ends: u32[18 * 4];
+  mem cv_p: u32[9 * ORDER * 4 + 9 * ORDER * ORDER * 4];
+  fn curve_at(m: u32) -> u32 { return m < 9 ? m * ORDER * 4 : 9 * ORDER * 4 + (m - 9) * ORDER * ORDER * 4; }
+  proc set_curve(op: u16) {
+    let double_n: u1 = op == glMap1d || op == glMap2d;
+    let two: u1 = op == glMap2f || op == glMap2d;
+    let m: u32 = ga[0] - (two == 1 ? 0xDB0 : 0xD90);
+    if m > 8 { gl_fault(GL_ENUM); return; }
+    let w: u32 = double_n == 1 ? 2 : 1;
+    let to: u32 = two == 1 ? m + 9 : m;
+    let u_step: u32 = ga[1 + 2 * w];
+    let u_n: u32 = ga[2 + 2 * w];
+    let q: u32 = 3 + 2 * w;
+    let v_step: u32 = two == 1 ? ga[q + 2 * w] : 0;
+    let v_n: u32 = two == 1 ? ga[q + 2 * w + 1] : 1;
+    let p: u32 = two == 1 ? ga[q + 2 * w + 2] : ga[q];
+    if u_n == 0 || u_n > ORDER || v_n == 0 || v_n > ORDER { gl_fault(GL_VALUE); return; }
+    cv_u[to] = u_n;
+    cv_v[to] = v_n;
+    for i: u32 in 0..4 {
+      let j: u32 = (i < 2 ? 1 + i * w : q + (i - 2) * w);
+      cv_ends[(to << 2) + i] = i >= 2 && two == 0 ? 0 : (double_n == 1 ? f32_from_f64(cat(ga[j + 1], ga[j])) : ga[j]);
+    }
+    for i: u32 in 0..ORDER {
+      for j: u32 in 0..ORDER {
+        if i < u_n && j < v_n {
+          for l: u32 in 0..4 {
+            if l < CV_NUMBERS[m] {
+              let at_n: u32 = i * u_step + j * v_step + l;
+              cv_p[curve_at(to) + ((i * (two == 1 ? ORDER : 1) + j) << 2) + l] = double_n == 1 ? f32_from_f64(cat(g32(p + (at_n << 3) + 4), g32(p + (at_n << 3)))) : g32(p + (at_n << 2));
+            }
+          }
+        }
+      }
+    }
+  }
+  // How much each point counts at t: the terms of (t + (1 - t))^n, and their slopes.
+  mem cu_w: u32[ORDER];
+  mem cu_d: u32[ORDER];
+  mem cv_w: u32[ORDER];
+  mem cv_d: u32[ORDER];
+  mem wgt: u32[ORDER];
+  proc weigh(n: u32, t_n: u32) {
+    for i: u32 in 0..ORDER { wgt[i] = i == 0 ? ONE_32 : 0; }
+    let r_: u32 = f32_sub(ONE_32, t_n);
+    for k_n: u32 in 1..ORDER {
+      if k_n < n { for i: u32 in 0..ORDER { let j: u32 = k_n - i; if i <= k_n { wgt[j] = f32_add(f32_mul(wgt[j], r_), j == 0 ? 0 : f32_mul(wgt[j - 1], t_n)); } } }
+    }
+  }
+  proc weigh_all(m: u32, u: u32, v: u32) {
+    let e: u32 = m << 2;
+    let two: u1 = m >= 9;
+    let us: u32 = f32_div(f32_sub(u, cv_ends[e]), f32_sub(cv_ends[e + 1], cv_ends[e]));
+    let vs: u32 = two == 1 ? f32_div(f32_sub(v, cv_ends[e + 2]), f32_sub(cv_ends[e + 3], cv_ends[e + 2])) : 0;
+    let nu: u32 = cv_u[m];
+    let nv: u32 = two == 1 ? cv_v[m] : 1;
+    weigh(nu - 1, us);
+    for i: u32 in 0..ORDER { cu_d[i] = f32_sub(i == 0 ? 0 : wgt[i - 1], i + 1 >= nu ? 0 : wgt[i]); }
+    weigh(nu, us);
+    for i: u32 in 0..ORDER { cu_w[i] = wgt[i]; }
+    weigh(nv - 1, vs);
+    for i: u32 in 0..ORDER { cv_d[i] = f32_sub(i == 0 ? 0 : wgt[i - 1], i + 1 >= nv ? 0 : wgt[i]); }
+    weigh(nv, vs);
+    for i: u32 in 0..ORDER { cv_w[i] = wgt[i]; }
+  }
+  mem cv_got: u32[4];
+  proc point_of(m: u32, by_u: u1, by_v: u1) {  // cv_got: the point, or how fast it goes with u or with v
+    for l: u32 in 0..4 { cv_got[l] = 0; }
+    let n: u32 = CV_NUMBERS[m >= 9 ? m - 9 : m];
+    for i: u32 in 0..ORDER {
+      if i < cv_u[m] {
+        for j: u32 in 0..ORDER {
+          if j < (m >= 9 ? cv_v[m] : 1) {
+            let e: u32 = f32_mul(by_u == 1 ? cu_d[i] : cu_w[i], m < 9 ? ONE_32 : (by_v == 1 ? cv_d[j] : cv_w[j]));
+            for l: u32 in 0..4 { if l < n { cv_got[l] = f32_add(cv_got[l], f32_mul(e, cv_p[curve_at(m) + ((i * (m >= 9 ? ORDER : 1) + j) << 2) + l])); } }
+          }
+        }
+      }
+    }
+  }
+  reg cu_i: u32;               // which of the nine is counted next, and then the corner is given
+  reg cu_two: u32;             // 9 for a surface
+  reg cu_u: u32;
+  reg cu_v: u32;
+  mem cu_kept: u32[12];        // the colour, normal and place in a texture that the program gave, which a curve leaves as they are
+  proc begin_curve(op: u16) {
+    match op {
+      glEvalCoord1f => { so_kind = SO_CURVE; begin_point(0, ga[0], 0); }
+      glEvalCoord2f => { so_kind = SO_CURVE; begin_point(9, ga[0], ga[1]); }
+      glEvalPoint1 => { so_kind = SO_CURVE; begin_point(0, grid(0, ga[0]), 0); }
+      glEvalPoint2 => { so_kind = SO_CURVE; begin_point(9, grid(1, ga[0]), grid(2, ga[1])); }
+      _ => {
+        let two: u1 = op == glEvalMesh2;
+        if ga[0] < 0x1B00 || ga[0] > (two == 1 ? 0x1B02 : 0x1B01) { gl_fault(GL_ENUM); return; }
+        so_kind = SO_MESH;
+        so_as = two == 1 ? 1 : 0;
+        for i: u32 in 0..5 { so_v[i] = ga[i]; }
+        // so_v[5], [6]: the next point; [7]: the pass (the lines of a net go both ways), so_i: what comes next.
+        so_v[5] = ga[1];
+        so_v[6] = ga[3];
+        so_v[7] = 0;
+        so_i = 0;
+        cu_i = 11;
+      }
+    }
+  }
+  fn grid(which: u32, i: u32) -> u32 {
+    let at_n: u32 = which == 0 ? G_GRID1 : G_GRID2 + ((which - 1) << 1);
+    let n: u32 = which == 0 ? gs[G_GRID1_N] : gs[G_GRID2_N + which - 1];
+    if i == n { return gs[at_n + 1]; }
+    return f32_add(gs[at_n], f32_div(f32_mul(f32_from_i32(i), f32_sub(gs[at_n + 1], gs[at_n])), f32_from_i32(n)));
+  }
+  proc begin_point(two: u32, u: u32, v: u32) {
+    cu_two = two;
+    cu_u = u;
+    cu_v = v;
+    cu_i = 0;
+    for i: u32 in 0..4 { cu_kept[i] = gs[G_COLOR + i]; cu_kept[4 + i] = gs[G_TEXCOORD + i]; if i < 3 { cu_kept[8 + i] = gs[G_NORMAL + i]; } }
+  }
+  proc point_step() {
+    let i: u32 = cu_i;
+    let m: u32 = cu_two + i;
+    cu_i = i + 1;
+    if i < 9 {
+      if gs[(cu_two == 9 ? G_MAP2_ON : G_MAP1_ON) + i] == 0 || cv_u[m] == 0 { return; }
+      // The better of two that give the same thing counts.
+      if i == 7 && gs[(cu_two == 9 ? G_MAP2_ON : G_MAP1_ON) + 8] == 1 { return; }
+      weigh_all(m, cu_u, cu_v);
+      if i >= 7 && cu_two == 9 && gs[G_AUTO_NORMAL] == 1 {
+        point_of(m, 1, 0);
+        let ax: u32 = cv_got[0];
+        let ay: u32 = cv_got[1];
+        let az: u32 = cv_got[2];
+        point_of(m, 0, 1);
+        let x: u32 = f32_sub(f32_mul(ay, cv_got[2]), f32_mul(az, cv_got[1]));
+        let y: u32 = f32_sub(f32_mul(az, cv_got[0]), f32_mul(ax, cv_got[2]));
+        let z: u32 = f32_sub(f32_mul(ax, cv_got[1]), f32_mul(ay, cv_got[0]));
+        let l: u32 = f32_sqrt(dot3(x, y, z, x, y, z));
+        gs[G_NORMAL] = l == 0 ? x : f32_div(x, l);
+        gs[G_NORMAL + 1] = l == 0 ? y : f32_div(y, l);
+        gs[G_NORMAL + 2] = l == 0 ? z : f32_div(z, l);
+      }
+      point_of(m, 0, 0);
+      match i {
+        0 => { for l: u32 in 0..4 { gs[G_COLOR + l] = cv_got[l]; } }
+        1 => { gs[G_INDEX] = cv_got[0]; }
+        2 => { if cu_two == 0 || gs[G_AUTO_NORMAL] == 0 { for l: u32 in 0..3 { gs[G_NORMAL + l] = cv_got[l]; } } }
+        3 | 4 | 5 | 6 => { for l: u32 in 0..4 { gs[G_TEXCOORD + l] = l < CV_NUMBERS[i] ? cv_got[l] : (l == 3 ? ONE_32 : 0); } }
+        _ => {
+          for l: u32 in 0..4 { ga[l] = l < CV_NUMBERS[i] ? cv_got[l] : ONE_32; }
+          corner();
+        }
+      }
+      return;
+    }
+    for l: u32 in 0..4 { gs[G_COLOR + l] = cu_kept[l]; gs[G_TEXCOORD + l] = cu_kept[4 + l]; if l < 3 { gs[G_NORMAL + l] = cu_kept[8 + l]; } }
+    cu_i = 11;
+  }
+  proc curve_step() {
+    if so_kind == SO_CURVE { point_step(); if cu_i == 11 { so_kind = 0; } return; }
+    if cu_i != 11 { point_step(); return; }
+    let i1: u32 = so_v[1];
+    let i2: u32 = so_v[2];
+    let j1: u32 = so_v[3];
+    let j2: u32 = so_v[4];
+    let i: u32 = so_v[5];
+    let j: u32 = so_v[6];
+    if so_as == 0 {
+      if so_i == 0 { so_i = 1; ga[0] = so_v[0] == 0x1B00 ? 0 : 3; begin_shape(); return; }
+      if slt(i2, i) == 1 { end_shape(); so_kind = 0; return; }
+      so_v[5] = i + 1;
+      begin_point(0, grid(0, i), 0);
+      return;
+    }
+    if so_v[0] == 0x1B02 {
+      // Strips from row j to the next.
+      if slt(j, j2) == 0 { so_kind = 0; return; }
+      if so_i == 0 { so_i = 1; ga[0] = 8; begin_shape(); return; }
+      if slt(i2, i) == 1 { end_shape(); so_i = 0; so_v[5] = i1; so_v[6] = j + 1; return; }
+      if so_i == 1 { so_i = 2; begin_point(9, grid(1, i), grid(2, j)); } else { so_i = 1; so_v[5] = i + 1; begin_point(9, grid(1, i), grid(2, j + 1)); }
+      return;
+    }
+    // Lines, or points, along u for each j; and then lines along v for each i.
+    let across: u1 = so_v[7] == 0;
+    if so_i == 0 {
+      if slt(across == 1 ? j2 : i2, across == 1 ? j : i) == 1 {
+        if across == 1 && so_v[0] == 0x1B01 { so_v[7] = 1; so_v[5] = i1; so_v[6] = j1; } else { so_kind = 0; }
+        return;
+      }
+      so_i = 1;
+      ga[0] = so_v[0] == 0x1B00 ? 0 : 3;
+      begin_shape();
+      return;
+    }
+    if slt(across == 1 ? i2 : j2, across == 1 ? i : j) == 1 {
+      end_shape();
+      so_i = 0;
+      if across == 1 { so_v[5] = i1; so_v[6] = j + 1; } else { so_v[6] = j1; so_v[5] = i + 1; }
+      return;
+    }
+    if across == 1 { so_v[5] = i + 1; } else { so_v[6] = j + 1; }
+    begin_point(9, grid(1, i), grid(2, j));
+  }
+
+  // ----- what lies in the view --------------------------------------------------------------------------------------
+
+  const GL_NAMES: u32 = 128;
+  mem sl_names: u32[GL_NAMES];
+  reg sl_depth: u32;
+  reg sl_at: u32;              // where the program is told, and how many words there are
+  reg sl_most: u32;
+  reg sl_n: u32;
+  reg sl_hits: u32;
+  reg sl_hit: u1;              // something was drawn since the names changed, and between which depths
+  reg sl_near: u32;
+  reg sl_far: u32;
+  reg sl_over: u1;
+  reg fb_at: u32;
+  reg fb_most: u32;
+  reg fb_kind: u32;
+  reg fb_n: u32;
+  proc told_word(v: u32) { if sl_n < sl_most { p32(sl_at + (sl_n << 2), v); } else { sl_over = 1; } sl_n = sl_n + 1; }
+  proc end_hit() {
+    if sl_hit == 0 { return; }
+    sl_hit = 0;
+    sl_hits = sl_hits + 1;
+    told_word(sl_depth);
+    told_word(f64_add(f64_mul(f64_from_f32(sl_near), 0x41EFFFFFFFE00000), 0x4338000000000000)[31:0]);
+    told_word(f64_add(f64_mul(f64_from_f32(sl_far), 0x41EFFFFFFFE00000), 0x4338000000000000)[31:0]);
+    for i: u32 in 0..GL_NAMES { if i < sl_depth { told_word(sl_names[i]); } }
+  }
+  proc told_real(v: u32) { if fb_n < fb_most { p32(fb_at + (fb_n << 2), v); } fb_n = fb_n + 1; }
+  proc told_corner(v: u32) {
+    told_real(gv[v + V_PX]);
+    told_real(f32_sub(f32_from_i32(gl_tall), gv[v + V_PY]));
+    if fb_kind > 0x600 { told_real(gv[v + V_PZ]); }
+    if fb_kind == 0x604 { told_real(gv[v + 3]); }
+    if fb_kind > 0x601 { for i: u32 in 0..4 { told_real(gv[(ra_flat == 1 ? pg_flat * VW : v) + V_COLOUR + pg_side + i]); } }
+    if fb_kind > 0x602 { for i: u32 in 0..4 { told_real(gv[v + V_TEX + i]); } }
+  }
+  proc note_shape() {
+    if gs[G_RENDER_MODE] == 0x1C02 {
+      for i: u32 in 0..24 {
+        if i < pg_n {
+          let z: u32 = gv[pi[i] * VW + V_PZ];
+          sl_near = sl_hit == 0 ? z : f32_min(sl_near, z);
+          sl_far = sl_hit == 0 ? z : f32_max(sl_far, z);
+          sl_hit = 1;
+        }
+      }
+      return;
+    }
+    told_real(pg_kind == 1 ? 0x44E02000 : (pg_kind == 2 ? 0x44E04000 : 0x44E06000));   // GL_POINT_TOKEN, GL_LINE_TOKEN, GL_POLYGON_TOKEN
+    if pg_kind == 3 { told_real(f32_from_i32(pg_n)); }
+    for i: u32 in 0..24 { if i < pg_n { told_corner(pi[i] * VW); } }
+  }
+  proc name_command(op: u16) {
+    let a: u32 = ga[0];
+    match op {
+      glPassThrough => { if gs[G_RENDER_MODE] == 0x1C01 { told_real(0x44E00000); told_real(a); } }
+      glSelectBuffer => { if gs[G_RENDER_MODE] == 0x1C02 { gl_fault(GL_OPERATION); return; } sl_most = a; sl_at = ga[1]; }
+      glFeedbackBuffer => { if gs[G_RENDER_MODE] == 0x1C01 { gl_fault(GL_OPERATION); return; } fb_most = a; fb_kind = ga[1]; fb_at = ga[2]; }
+      glRenderMode => {
+        if a < 0x1C00 || a > 0x1C02 { gl_fault(GL_ENUM); return; }
+        if (a == 0x1C02 && sl_at == 0) || (a == 0x1C01 && fb_at == 0) { gl_fault(GL_OPERATION); return; }
+        if gs[G_RENDER_MODE] == 0x1C02 { end_hit(); gl_gives = sl_over == 1 ? NEVER : sl_hits; }
+        if gs[G_RENDER_MODE] == 0x1C01 { gl_gives = fb_n > fb_most ? NEVER : fb_n; }
+        gs[G_RENDER_MODE] = a;
+        sl_n = 0;
+        sl_hits = 0;
+        sl_hit = 0;
+        sl_over = 0;
+        sl_depth = 0;
+        fb_n = 0;
+      }
+      _ => {
+        if gs[G_RENDER_MODE] != 0x1C02 { return; }
+        end_hit();
+        match op {
+          glInitNames => { sl_depth = 0; }
+          glLoadName => { if sl_depth == 0 { gl_fault(GL_OPERATION); return; } sl_names[sl_depth - 1] = a; }
+          glPushName => { if sl_depth == GL_NAMES { gl_fault(GL_OVERFLOW); return; } sl_names[sl_depth] = a; sl_depth = sl_depth + 1; }
+          _ => { if sl_depth == 0 { gl_fault(GL_UNDERFLOW); return; } sl_depth = sl_depth - 1; }
+        }
+      }
+    }
+  }
+}

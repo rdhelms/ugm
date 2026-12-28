@@ -400,7 +400,17 @@ extend windows_pc {
         tn[0] = 0;
         for i: u32 in 0..256 { if i < n { add_char(0, zext(file[zip_at + 46 + i], 16)); } }
         make_path(0);
-        make_file(file[zip_at + 46 + n - 1] == 47 ? 16 : 32);
+        // An archive need not name the folders that its files lie in.
+        let whole: u32 = path_n;
+        for i: u32 in 0..256 {
+          if i < whole && path[i] == 92 {
+            path_n = i;
+            if find_path(path_n) == FILES_N { make_file(16); }
+          }
+        }
+        path_n = whole;
+        got = FILES_N;
+        if file[zip_at + 46 + n - 1] != 47 { make_file(32); } else if find_path(path_n) == FILES_N { make_file(16); }
         if got != FILES_N && f_kind[got] == 32 {
           f_size[got] = z32(zip_at + 24);
           f_packed[got] = z32(zip_at + 42) + 1;

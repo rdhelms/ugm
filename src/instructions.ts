@@ -1,6 +1,6 @@
 // The operations that a fn may say it computes ("same_as", syntax.ts), by the names of WebAssembly's instructions: the
-// widths of their operands and of their result, and their code. The operands and results are the bits of numbers of
-// IEEE 754, and a result that is no number is the one NAN here.
+// widths of their operands and of their result, and their code. The operands and results of those that begin with f are
+// the bits of numbers of IEEE 754, and a result that is no number is the one NAN here.
 
 import type { Width } from './ir.ts';
 
@@ -16,6 +16,8 @@ export const INSTRUCTIONS: ReadonlyMap<string, Instruction> = new Map([
   ...both(64, { eq: 0x61, ne: 0x62, lt: 0x63, gt: 0x64, le: 0x65, ge: 0x66 }, 2, 1),
   ...both(32, { ceil: 0x8d, floor: 0x8e, trunc: 0x8f, nearest: 0x90, sqrt: 0x91 }, 1),
   ...both(64, { ceil: 0x9b, floor: 0x9c, trunc: 0x9d, nearest: 0x9e, sqrt: 0x9f }, 1),
+  ['i32.clz', { params: [32], result: 6, code: 0x67 }],
+  ['i64.clz', { params: [64], result: 7, code: 0x79 }],
   ['f64.promote_f32', { params: [32], result: 64, code: 0xbb }],
   ['f32.demote_f64', { params: [64], result: 32, code: 0xb6 }],
 ]);

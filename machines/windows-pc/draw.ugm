@@ -1137,7 +1137,10 @@ extend windows_pc {
         start_fill(0, 0, 32767, 32767, brush_colour(arg(2)), PATCOPY);
         give(1);
       }
-      SetPixelFormat | ChoosePixelFormat | DescribePixelFormat | SwapBuffers => { give(0); }
+      ChoosePixelFormat => { form_call(0); }
+      DescribePixelFormat => { form_call(1); }
+      SetPixelFormat => { form_call(3); }
+      SwapBuffers => { form_call(4); }
       GetDeviceGammaRamp | SetDeviceGammaRamp => { give(0); }
       _ => { no_call(); }
     }

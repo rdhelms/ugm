@@ -853,7 +853,7 @@ extend windows_pc {
   // got: the place of what describes the resource (where it is and how long), or 0.
   proc find_resource(module: u32, kind: u32, name: u32) {
     let base: u32 = module == 0 ? m_base[0] : module;
-    let root: u32 = base >= LIBRARY && base < LIBRARY + 0x400000 ? 0 : module_part(base, 2);
+    let root: u32 = base >= LIBRARIES_AT && base < LIBRARIES_AT + 0x400000 ? 0 : module_part(base, 2);
     got = 0;
     if root == 0 { return; }
     let k_n: u32 = number_named(kind, wide);

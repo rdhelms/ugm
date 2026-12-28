@@ -36,8 +36,12 @@ extend windows_pc {
       other_call();
     } else if call < FIRST_OLEAUT32 {
       crt_call();
-    } else {
+    } else if call < FIRST_GLU32 {
       automation_call();
+    } else if call < FIRST_OPENGL32 {
+      glu_call();
+    } else {
+      gl_call();
     }
   }
   proc no_call() {
@@ -54,6 +58,7 @@ extend windows_pc {
       _ => { no_call(); }
     }
   }
+  const CONTEXT_PLACES: u32[8] = [0xB0, 0xAC, 0xA8, 0xA4, 0xC4, 0xB4, 0xA0, 0x9C];
   proc end_thread(n: u32, code: u32) {
     th_state[n] = TH_ENDED;
     th_exit[n] = code;
@@ -96,9 +101,9 @@ extend windows_pc {
   proc module_text(s: u32, base: u32) {
     tn[s] = 0;
     for i: u32 in 0..MODULES { if i < modules_n { if m_base[i] == base && m_state[i] != M_NONE { path_text(s, m_file[i]); return; } } }
-    if base >= LIBRARY && base < LIBRARY + 0x400000 {
+    if base >= LIBRARIES_AT && base < LIBRARIES_AT + 0x400000 {
       add_words(s, W_LIBRARIES);
-      let q: u32 = zext(lib_name[(base - LIBRARY) >> 16], 32);
+      let q: u32 = zext(lib_name[(base - LIBRARIES_AT) >> 16], 32);
       for i: u32 in 0..32 { if API_TEXT[q + i] == 58 { add_words(s, W_DLL); return; } add_char(s, zext(API_TEXT[q + i], 16)); }
     }
   }
@@ -157,7 +162,7 @@ extend windows_pc {
         if arg(0) == 0 { give(m_base[0]); return; }
         load_text(0, arg(0), wide);
         let l: u32 = library_named(0);
-        if l < 64 { give(LIBRARY + (l << 16)); return; }
+        if l < 64 { give(LIBRARIES_AT + (l << 16)); return; }
         let m: u32 = module_named(0);
         if m < MODULES && m_base[m] != 0 { give(m_base[m]); } else { fail(0, 126); }
       }
@@ -168,8 +173,8 @@ extend windows_pc {
       }
       GetProcAddress => {
         let h: u32 = arg(0);
-        if h >= LIBRARY && h < LIBRARY + 0x400000 {
-          find_function((h - LIBRARY) >> 16, arg(1));
+        if h >= LIBRARIES_AT && h < LIBRARIES_AT + 0x400000 {
+          find_function((h - LIBRARIES_AT) >> 16, arg(1));
         } else if h >= ABSENT && h < ABSENT + (ABSENT_N << 16) {
           // Its name may not stay where it is.
           var p: u32 = arg(1);
@@ -265,7 +270,7 @@ extend windows_pc {
       0 => {
         load_text(0, arg(0), wide);
         let l: u32 = library_named(0);
-        if l < 64 { give(LIBRARY + (l << 16)); return; }
+        if l < 64 { give(LIBRARIES_AT + (l << 16)); return; }
         let m: u32 = module_named(0);
         if m < MODULES {
           m_uses[m] = m_uses[m] + 1;
@@ -739,6 +744,38 @@ extend windows_pc {
       SwitchToThread => { if step == 0 { wait(0, ms, 1); } else { give(1); } }
       SetThreadAffinityMask => { give(1); }
       GetProcessAffinityMask => { p32(arg(1), 1); p32(arg(2), 1); give(1); }
+      SetProcessAffinityMask => { if arg(1)[0] == 1 { give(1); } else { fail(0, ERR_PARAMETER); } }
+      LeaveThread => { end_thread(thread, arg(0)); }
+      GetThreadContext | SetThreadContext => {
+        let n: u32 = thread_of(arg(0));
+        if n == THREADS { fail(0, ERR_HANDLE); return; }
+        let whole: u32 = g32(arg(1));
+        for i: u32 in 0..8 {
+          // The registers in the order that a CONTEXT has them in, from its byte 0x9C on.
+          let place: u32 = arg(1) + CONTEXT_PLACES[i];
+          if (i == 4 || i == 5 ? whole[0] : whole[1]) == 1 {
+            if call == SetThreadContext { th_r[(n << 3) + i] = g32(place); } else { p32(place, th_r[(n << 3) + i]); }
+          }
+        }
+        if whole[0] == 1 {
+          if call == SetThreadContext { th_ip[n] = g32(arg(1) + 0xB8); th_flags[n] = g32(arg(1) + 0xC0); }
+          else { p32(arg(1) + 0xB8, th_ip[n]); p32(arg(1) + 0xC0, th_flags[n]); p32(arg(1) + 0xBC, zext(sr[1], 32)); p32(arg(1) + 0xC8, zext(sr[2], 32)); }
+        }
+        give(1);
+      }
+      GetProcessTimes | GetThreadTimes => {
+        // It began with the computer, and all time since then was its own.
+        p64(arg(1), time_100ns() - zext(ms, 64) * 10000);
+        p64(arg(2), 0);
+        p64(arg(3), 0);
+        p64(arg(4), zext(ms, 64) * 10000);
+        give(1);
+      }
+      GetSystemTimeAdjustment => { p32(arg(0), 156250); p32(arg(1), 156250); p32(arg(2), 1); give(1); }
+      SetSystemTime => { fail(0, 1314); }         // it takes a privilege that a program does not have
+      AddVectoredExceptionHandler => { give(arg(1)); }   // it is never asked: a fault goes to the frames on the stack
+      RemoveVectoredExceptionHandler => { give(1); }
+      GetHandleInformation => { p32(arg(1), 0); give(1); }
       CreateEvent => { make_named(H_EVENT, arg(2) == 0 ? 0 : 1, arg(1) == 0 ? 0 : 1, arg(3)); }
       CreateMutex => { make_named(H_MUTEX, arg(1) == 0 ? 0 : 1, thread, arg(2)); }
       CreateSemaphore => { make_named(H_SEMAPHORE, arg(1), arg(2), arg(3)); }

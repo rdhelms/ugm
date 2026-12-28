@@ -488,6 +488,17 @@ extend windows_pc {
         }
         give(0);
       }
+      crt__fstat64 => {        // the same, with its size and its times in 64 bits
+        if fd_file(p) == FILES_N && is_console(p) == 0 { wrong(NEVER, E_BADF); return; }
+        for i: u32 in 0..14 { p32(q + (i << 2), 0); }
+        p16(q + 8, 1);
+        if is_console(p) == 1 { p32(q, p); p16(q + 6, 0x2000); p32(q + 16, p); give(0); return; }
+        let f: u32 = fd_file(p);
+        p16(q + 6, f_kind[f][0] == 1 ? 0x8124 : 0x81B6);
+        p32(q + 24, f_size[f]);
+        for i: u32 in 0..3 { p32(q + 32 + (i << 3), unix_time(f_time[f])); }
+        give(0);
+      }
       crt__fstat => {
         if is_console(p) == 1 { for i: u32 in 0..9 { p32(q + (i << 2), 0); } p32(q, p); p16(q + 6, 0x2000); p16(q + 8, 1); p32(q + 16, p); give(0); return; }
         if fd_file(p) == FILES_N { wrong(NEVER, E_BADF); return; }
