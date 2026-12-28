@@ -5,7 +5,7 @@
     {
       "id": "matches-mame-system16a",
       "subject": "system16a",
-      "statement": "On the WebAssembly tier (src/wasm.ts), the runs of checks/system16-mame.ts on this board, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for this board (segas16a.cpp) gives for them: every frame's picture as the monitor shows it, after the last frame the memory in which the processors keep what they read, and, in the runs of the sound, every sample from the third or an earlier one on, of the left or the right speaker. Two draw random tiles, characters and sprites, changed in every frame, one of them with the picture turned half round. Four play the YM2151 and the uPD7751 at random, each alone. One has the 68000 write and read the board's memories, chips and controls, and send the sound processor bytes. The check has 19 runs for the two boards together, 7 of them on this one. Not compared: what the watchdog does, the lamps and the coin counters, which are not described.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the runs of checks/system16-mame.ts on this board, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for this board (segas16a.cpp) gives for them: every frame's picture as the monitor shows it, after the last frame the memory in which the processors keep what they read, and, in the runs of the sound, every sample from the third or an earlier one on, of the left or the right speaker. Two draw random tiles, characters and sprites, changed in every frame, one of them with the picture turned half round. Four play the YM2151 and the uPD7751 at random, each alone. One has the 68000 write and read the board's memories, chips and controls, and send the sound processor bytes. One has a program of UGM's own in the 8751, which interrupts the 68000 and reads and writes the board's memories beside it. The check has 23 runs for the two boards together, 8 of them on this one. Not compared: what the watchdog does, the lamps and the coin counters, which are not described.",
       "evidence": "corpus",
       "source": {
         "name": "MAME's driver for this board (src/mame/sega/segas16a.cpp), built by test/mame.ts and run as the board's sets",
@@ -21,14 +21,14 @@
       "check": "system16-mame",
       "expect": {
         "unit": "run",
-        "total": 19,
-        "passing": 19
+        "total": 23,
+        "passing": 23
       }
     },
     {
       "id": "matches-mame-system16b",
       "subject": "system16b",
-      "statement": "On the WebAssembly tier (src/wasm.ts), the runs of checks/system16-mame.ts on this board, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for this board (segas16b.cpp) gives for them: every frame's picture as the monitor shows it, after the last frame the memory in which the processors keep what they read, and, in the runs of the sound, every sample from the third or an earlier one on, of the left or the right speaker. Four draw random tiles, characters, sprites of every size and shadows, changed in every frame, one of them with the picture turned half round. Four play the YM2151 and the uPD7759 at random, each alone. Four, one for each kind of the board, have the 68000 write and read the board's memories, chips and controls, and send the sound processor bytes. The check has 19 runs for the two boards together, 12 of them on this one. Not compared: the simulated circuit through which MAME can pass the sound of these boards, which is off here, and the watchdog, the lamps and the coin counters, which are not described.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the runs of checks/system16-mame.ts on this board, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for this board (segas16b.cpp) gives for them: every frame's picture as the monitor shows it, after the last frame the memory in which the processors keep what they read, and, in the runs of the sound, every sample from the third or an earlier one on, of the left or the right speaker. Four draw random tiles, characters, sprites of every size and shadows, changed in every frame, one of them with the picture turned half round. Four play the YM2151 and the uPD7759 at random, each alone. Four, one for each kind of the board, have the 68000 write and read the board's memories, chips and controls, and send the sound processor bytes. Three have a program of UGM's own in the 8751, which interrupts the 68000 and reads and writes the board's memories beside it. The check has 23 runs for the two boards together, 15 of them on this one. Not compared: the simulated circuit through which MAME can pass the sound of these boards, which is off here, and the watchdog, the lamps and the coin counters, which are not described.",
       "evidence": "corpus",
       "source": {
         "name": "MAME's driver for this board (src/mame/sega/segas16b.cpp), built by test/mame.ts and run as the board's sets",
@@ -44,8 +44,8 @@
       "check": "system16-mame",
       "expect": {
         "unit": "run",
-        "total": 19,
-        "passing": 19
+        "total": 23,
+        "passing": 23
       }
     },
     {

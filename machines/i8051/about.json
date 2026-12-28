@@ -1,0 +1,45 @@
+{
+  "machine": "i8051",
+  "name": "Intel 8051 microcontroller",
+  "summary": "Intel's one-chip computer of 1980, whose one chip holds the program, 128 bytes of RAM, two timers and four ports, each bit of which a program can change alone.",
+  "partOf": [
+    "Sega System 16",
+    "Sega Hang-On board"
+  ],
+  "parts": {
+    "i8051": {
+      "name": "8051",
+      "about": "The registers, the flags, the ports, the timers, the interrupts and what each instruction does.",
+      "members": {
+        "ram": "The registers, the stack and the RAM"
+      }
+    },
+    "i8051_bench": {
+      "name": "8051 test bench",
+      "about": "The processor with a memory outside, for running its tests.",
+      "members": {
+        "cpu": "Processor (8051)",
+        "rom": "Program memory",
+        "outside": "Memory outside"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's MCS-51 (mcs51.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/mcs51/mcs51.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Steve Ellenoff, Manuel Abadia, Couriersud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's MCS-51 (mcs51.h)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/mcs51/mcs51.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Steve Ellenoff, Manuel Abadia, Couriersud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

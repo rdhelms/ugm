@@ -1,0 +1,53 @@
+// The second processor that Sega put on some boards beside the 68000, an 8751 (machines/i8051) of 8 MHz with a program of its own, for a board whose tick is 0.1 us.
+//
+// `move` 2 asks for a byte of the memory outside at `a` and 1 gives it `dout`, until the board has `moved` it: the processor stands still for so long, and then makes up for the time. With THERE = 0 it does nothing,
+// for a board on which only some games have it.
+//
+// Derived from what MAME's segas16a.cpp, segas16b.cpp and segahang.cpp (BSD-3-Clause, revision mame0270) connect it to; see about.json derivedFrom.
+component sega_own_processor(THERE: u1 = 1) {
+  in blank: u1;           // the vertical blank, its INT0; not the one at power-on, which gives no interrupt (MAME's start)
+  in int1: u1;
+  in p1_in: u8;
+  in moved: u1;
+  in din: u8;
+  out move: u2;
+  out a: u16;
+  out dout: u8;
+  out p1: u8;
+  out p1_turns: u1;       // turns over with each write of its port 1
+
+  const DUE: u8 = 15;     // a tick of the processor, six periods of its crystal, is 7.5 ticks
+
+  mem program: u8[4096];
+
+  inst cpu: i8051;
+  reg due: u8;
+  reg shown: u1;
+
+  comb {
+    move = due < DUE ? 2'd0 : cpu.read == 1 ? 2'd2 : cpu.write == 1 ? 2'd1 : 2'd0;
+    a = cpu.address;
+    dout = cpu.data;
+    p1 = cpu.p1;
+    p1_turns = cpu.p1_turns;
+    cpu.clock_enable = due >= DUE && (move == 0 || moved == 1);
+    cpu.res = 0;
+    cpu.program = cpu.pc_out < 0x1000 ? program[cpu.pc_out[11:0]] : 8'hFF;
+    cpu.bus_in = din;
+    cpu.int0 = blank & shown;
+    cpu.int1 = int1;
+    cpu.p0_in = 0xFF;
+    cpu.p1_in = p1_in;
+    cpu.p2_in = 0xFF;
+    cpu.p3_in = 0xFF;
+  }
+
+  tick {
+    if THERE == 1 {
+      if blank == 0 {
+        shown = 1;
+      }
+      due = cpu.clock_enable == 1 ? due - DUE + 2 : due > 250 ? due : due + 2;
+    }
+  }
+}

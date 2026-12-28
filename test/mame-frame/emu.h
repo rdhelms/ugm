@@ -31,6 +31,7 @@ using offs_t = uint32_t;
 #define ATTR_FORCE_INLINE
 #define ATTR_COLD
 #define UNEXPECTED(x) (x)
+#define DEVICE_SELF 0
 #define NAME(x) 0
 #define STRUCT_MEMBER(x, member) 0
 #define FUNC(x) &x, #x
@@ -124,6 +125,7 @@ struct address_map {
   address_map &noprw() { return *this; }
   address_map &nopw() { return *this; }
   address_map &share(const char *) { return *this; }
+  address_map &region(int, offs_t) { return *this; }
   address_map &view(memory_view &) { return *this; }
 };
 struct address_map_constructor {
@@ -191,6 +193,7 @@ struct running_machine {
   std::string describe_context() const { return ""; }
   int time() const { return 0; }
   bool side_effects_disabled() const { return false; }
+  u32 rand() const { return 0; }
   int disable_side_effects() const { return 0; }
 };
 
@@ -261,7 +264,14 @@ struct device_state_entry {
 };
 template <typename... T> std::string string_format(T &&...) { return ""; }
 
-namespace util { struct disasm_interface { virtual ~disasm_interface() {} }; }
+namespace util {
+struct disasm_interface { virtual ~disasm_interface() {} };
+struct read_stream {};
+struct write_stream {};
+// How much of a file was read or written: here nothing.
+template <typename... T> std::pair<std::error_condition, size_t> read(T &&...) { return {}; }
+template <typename... T> std::pair<std::error_condition, size_t> write(T &&...) { return {}; }
+}
 
 struct validity_checker {};
 class device_t {
@@ -292,6 +302,15 @@ public:
 
 protected:
   u32 m_clock;
+};
+
+class device_nvram_interface {
+public:
+  device_nvram_interface(const machine_config &, device_t &) {}
+  virtual ~device_nvram_interface() {}
+  virtual void nvram_default() {}
+  virtual bool nvram_read(util::read_stream &) { return false; }
+  virtual bool nvram_write(util::write_stream &) { return false; }
 };
 
 class device_video_interface {
@@ -419,6 +438,9 @@ private:
 struct optional_memory_region {
   optional_memory_region(device_t &, const char *) {}
   bool operator==(std::nullptr_t) const { return true; }
+  bool found() const { return false; }
+  u32 bytes() const { return 0; }
+  u8 *base() const { return nullptr; }
   const optional_memory_region *operator->() const { return this; }
   u16 &as_u16() const { static u16 none; return none; }
 };

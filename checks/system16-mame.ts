@@ -2,6 +2,7 @@
 // programs of UGM's own for the 68000, the Z80 and the uPD7751, with tiles, sprites and samples that UGM makes.
 
 import { assemble8048 } from './asm8048.ts';
+import { assemble8051 } from './asm8051.ts';
 import { abs, Asm68k, imm } from './asm68k.ts';
 import { checkOf, extent, setOf, type BoardCheck, type BoardRun } from './mame-board.ts';
 import { blanksProgram, random, type Words, type Write } from './m68k-blanks.ts';
@@ -20,13 +21,14 @@ const MAP = [[2, 0x00], [1, 0x10], [1, 0x12], [2, 0x20], [0, 0x28], [1, 0x2a], [
 const MAPPER = 0xfe0000, PORTS = 0xc40000, OUTSIDE = 0x2d0000, SECOND = 0x100000, THIRD = 0x120000;
 
 const isA = (all: Sets, name: string): boolean => setOf(all, name).root.startsWith('system16a');
+const isOwn = (all: Sets, name: string): boolean => setOf(all, name).root.includes('OWN = 1');
 const board = (all: Sets, name: string): string => /BOARD = (\d)/.exec(setOf(all, name).root)?.[1] ?? '2';
 
 // Before all else: the map, the picture and the sound on.
 function begin(a: Asm68k, all: Sets, name: string): void {
   if (isA(all, name)) a.move('w', imm(0xa0), abs(PORTS + 6)).move('w', imm(0x10), abs(PORTS + 2)).move('w', imm(7), abs(PORTS + 4));
   else {
-    MAP.forEach(([size, at], k) => a.move('w', imm(size), abs(MAPPER + 0x20 + 4 * k)).move('w', imm(at), abs(MAPPER + 0x22 + 4 * k)));
+    if (!isOwn(all, name)) MAP.forEach(([size, at], k) => a.move('w', imm(size), abs(MAPPER + 0x20 + 4 * k)).move('w', imm(at), abs(MAPPER + 0x22 + 4 * k)));
     a.move('w', imm(0x20), abs(OUTSIDE));
   }
 }
@@ -266,13 +268,177 @@ function busRun(all: Sets, name: string, seed: number, frames: number): BoardRun
   return { name: `the bus, ${name}`, set: name, frames, held: Array.from({ length: frames }, () => [r(65536), r(65536)]), storages: { maincpu, soundcpu: LISTENER, sprites: new Uint8Array(extent(setOf(all, name), 'sprites')).fill(0xff) } }; // of a sprite whose lines never end MAME never stops drawing one
 }
 
+// The program of System 16B's 8751: it holds the 68000 in reset while it lays the map, and in each vertical blank it puts the switches that it sees and its count into the 68000's RAM, reads a word that
+// the 68000 wrote and puts its opposite beside it, sends the Z80 its count, and interrupts the 68000.
+const OWN_B = assemble8051(`
+        AJMP start
+.org $03
+        AJMP blank
+start:  MOV SP, #$40
+        MOV P1, #$ff
+        MOV R0, #$02
+        MOV A, #3
+        MOVX @R0, A
+        MOV DPTR, #map
+        MOV R0, #$10
+lay:    CLR A
+        MOVC A, @A+DPTR
+        MOVX @R0, A
+        INC DPTR
+        INC R0
+        CJNE R0, #$20, lay
+        MOV R0, #$02
+        CLR A
+        MOVX @R0, A
+        SETB IT0
+        SETB EX0
+        SETB EA
+here:   SJMP here
+blank:  INC R7
+        MOV R0, #0
+        MOV A, P1
+        MOVX @R0, A
+        INC R0
+        MOV A, R7
+        MOVX @R0, A
+        MOV R1, #$0a
+        MOV R2, #$01
+        ACALL place
+        MOV R0, #5
+        MOV A, #1
+        MOVX @R0, A
+        MOV R1, #$07
+        MOV R2, #$02
+        ACALL place
+        MOV R0, #5
+        MOV A, #2
+        MOVX @R0, A
+        ACALL rest
+        MOV R0, #0
+        MOVX A, @R0
+        CPL A
+        MOV R3, A
+        INC R0
+        MOVX A, @R0
+        CPL A
+        MOVX @R0, A
+        DEC R0
+        MOV A, R3
+        MOVX @R0, A
+        MOV R1, #$0a
+        MOV R2, #$03
+        ACALL place
+        MOV R0, #5
+        MOV A, #1
+        MOVX @R0, A
+        MOV R0, #3
+        MOV A, R7
+        MOVX @R0, A
+        MOV R0, #4
+        MOV A, #3
+        MOVX @R0, A
+        RETI
+place:  MOV A, #$10             ; the word R7 from R2 * 512 on in the 68000's RAM at 200000
+        MOVX @R1, A
+        INC R1
+        MOV A, R2
+        MOVX @R1, A
+        INC R1
+        MOV A, R7
+        MOVX @R1, A
+rest:   MOV R4, #20
+wait:   DJNZ R4, wait
+        RET
+map:    .byte ${MAP.flat().join(', ')}
+`, 0x1000);
+
+// The program of System 16A's: in each vertical blank it reads and writes bytes of the 68000's RAM, its characters, its colours, its ROM and its switches, and interrupts it; and it counts its INT1.
+const OWN_A = assemble8051(`
+        AJMP start
+.org $03
+        AJMP blank
+.org $13
+        INC R6
+        RETI
+start:  MOV SP, #$40
+        MOV R4, #100
+        ACALL rest
+        MOV P1, #$07
+        SETB IT0
+        SETB IT1
+        SETB EX0
+        SETB EX1
+        SETB PX1
+        SETB EA
+here:   SJMP here
+blank:  INC R7
+        MOV DPL, R7
+        MOV DPH, #$44
+        MOVX A, @DPTR
+        CPL A
+        MOV DPH, #$46
+        MOVX @DPTR, A
+        MOV DPTR, #$9000
+        MOVX A, @DPTR
+        MOV R0, #$10
+        ACALL keep
+        MOV DPTR, #$1fe
+        MOV P1, #$2f            ; the first 64 KiB of ROM
+        MOVX A, @DPTR
+        MOV P1, #$07
+        INC R0
+        ACALL keep
+        MOV P1, #$0f            ; the tiles and the characters
+        MOV DPTR, #$8f02
+        MOVX A, @DPTR
+        ADD A, R7
+        MOVX @DPTR, A
+        MOV DPTR, #$7ffd
+        MOVX @DPTR, A
+        MOV P1, #$1f            ; the colours
+        MOV DPTR, #$0ffc
+        MOVX A, @DPTR
+        ADD A, #$55
+        MOVX @DPTR, A
+        MOV P1, #$07
+        INC R0
+        ACALL keep
+        MOV A, R6
+        INC R0
+        ACALL keep
+        MOV P1, #$03            ; level 4
+        MOV R4, #33
+        ACALL rest
+        MOV P1, #$07
+        RETI
+keep:   MOV DPL, R0
+        MOV DPH, #$48
+        MOVX @DPTR, A
+        RET
+rest:   DJNZ R4, rest
+        RET
+`, 0x1000);
+
+// The board's own second processor beside the 68000. The 68000 writes what that one reads, and reads what it wrote.
+function ownRun(all: Sets, name: string, seed: number, frames: number): BoardRun {
+  const r = random(seed);
+  const inA = isA(all, name), at = inA ? A : B, set = setOf(all, name);
+  const blanks = Array.from({ length: frames }, (_, k): Write[] => [
+    [at.ram + 0x404 + 2 * k, r(65536)], [at.ram + 0x406 + 2 * k, r(65536)], ...some(r, 6, at.colours, 2048, () => r(65536)), ...(inA ? [[PORTS + 2, 0x50], [PORTS + 2, 0x10 | r(2) << 6]] as Write[] : []),
+  ]);
+  const reads = [at.controls, at.ram + 0x202, at.ram + 0x602, at.ram + 0x604, ...(inA ? [at.controls + 2, at.controls + 4, at.controls + 6, at.ram + 0x810, at.ram + 0x812, at.text + 0xf02, at.tiles + 0x7ffc, at.colours + 0xffc] : [])];
+  const maincpu = new Uint8Array(extent(set, 'maincpu'));
+  maincpu.set(main(all, name, [table(at.colours, words(r, 2048))], blanks, reads));
+  return { name: `the 8751, ${name}`, set: name, frames, held: Array.from({ length: frames }, () => Array.from({ length: inA ? 4 : 2 }, () => r(65536))), storages: { maincpu, soundcpu: LISTENER, own: inA ? OWN_A : OWN_B, sprites: new Uint8Array(extent(set, 'sprites')).fill(0xff) } };
+}
+
 const f = Math.fround;
 const whole = (sample: number): number => Math.trunc(Math.max(-1, Math.min(1, sample)) * 32767);
 
 export const SYSTEM16: BoardCheck = {
   id: 'system16-mame',
   machine: 'sega-system16',
-  files: ['sega-system16/system16a', 'sega-system16/system16b', 'sega-16bit/picture', 'sega-16bit/mapper', 'sega-16bit/arithmetic', 'm68000/m68000', 'z80/z80', 'ym2151/ym2151', 'ym3812/ym3812', 'y8950/y8950', 'upd7759/upd7759', 'i8048/i8048', 'i8255/i8255', 'cabinet/cabinet'].map((name) => `machines/${name}.ugm`),
+  files: ['sega-system16/system16a', 'sega-system16/system16b', 'sega-16bit/picture', 'sega-16bit/mapper', 'sega-16bit/arithmetic', 'm68000/m68000', 'z80/z80', 'ym2151/ym2151', 'ym3812/ym3812', 'y8950/y8950', 'upd7759/upd7759', 'i8048/i8048', 'i8051/i8051', 'i8255/i8255', 'sega-16bit/own', 'cabinet/cabinet'].map((name) => `machines/${name}.ugm`),
   ports: ['SERVICE', 'P1', 'UNUSED', 'P2', 'DSW2', 'DSW1'].map((tag) => ({ tag, bits: 8 })),
   frameTicks: (root) => (root.startsWith('system16a') ? 166672 : 166520),
   memory: (set) => {
@@ -286,6 +452,7 @@ export const SYSTEM16: BoardCheck = {
     pictureRun(all, 'aliensyn', 1, 15), pictureRun(all, 'timescan', 2, 15), pictureRun(all, 'aurail', 3, 15, true), pictureRun(all, 'toryumon', 4, 15), pictureRun(all, 'shinobi', 5, 15), pictureRun(all, 'afightera', 6, 15, true),
     fmRun(all, 'aliensyn', 7, 20), fmRun(all, 'fantzone', 8, 20), fmRun(all, 'shinobi', 9, 20), speechRun(all, 'shinobi', 10, 20), speechRun(all, 'quartet2a', 11, 20), voiceRun(all, 'shinobi5', 12, 40), voiceRun(all, 'aurail', 13, 40), voiceRun(all, 'toryumon', 14, 40),
     busRun(all, 'shinobi5', 15, 20), busRun(all, 'aliensyn', 16, 20), busRun(all, 'fantzn2x', 17, 20), busRun(all, 'ultracin', 18, 20), busRun(all, 'shinobi', 19, 20),
+    ownRun(all, 'altbeast', 20, 20), ownRun(all, 'goldnaxe', 21, 20), ownRun(all, 'tturfu', 22, 20), ownRun(all, 'quartet', 23, 20),
   ],
   seen: [
     { pictures: 'fdf79e13f4f622806fa42ef015a014ef44ee6a104634ad43f37796faf34fadc5', memory: '283466c38585ec5ef2c5a6b7dedaae94ee398eb2b678f429cd349d310b1c5639' },
@@ -307,6 +474,10 @@ export const SYSTEM16: BoardCheck = {
     { pictures: '5db8ff2a3fe3a0f72efc9fd4a8e76f8b902f1881c0f8b9a1d1e6f458652d0464', memory: '46015bed8902f8a9e44b87d0013d2088db4d24ae6325a9491467ccc6409fe8c7' },
     { pictures: 'b5839a4d97eefe9f4529f4b28e26a6e614e320248ba831a6ce268634b9ec3c10', memory: 'e03d2a064b8c8bc97c5fa757c30574775a47726251f29eaad2462988f0482e1a' },
     { pictures: 'db8cd0bc64147f1c53cda246ae90030c3450cfd58f6155c1dfe5dca9805b0d64', memory: 'cbccd0dccf6a07e0a17877a7d3f8548c3d5759bb6918254ddf12fc3ed8f1b0b6' },
+    { pictures: '18417769784990ef0844b0a266950a5207750b30c976a83f80d39963d60fbeac', memory: '0ebadf80c72e98df21d91bc98dd6f9f78c7c2a2d6d7c9c6623b2b4ded2a2fff5' },
+    { pictures: 'fd3ccfb96d92b4e082a50ae8c8473ef4e89c75dfb4d9c84dbdb8675881b4adc0', memory: '13319aa4aca0100c4f34f320d4e1d17d4bef76a2503a183fd646d7420cafa56b' },
+    { pictures: 'a832ff9ace9aa39b06e1c5abc494f8ae73fce3b421cc7f5b9b3fcf49c8256644', memory: 'c4b6d80d9332a1e44c26e00839793a7e46144aa9a6d7c4b144dee6061c5156b4' },
+    { pictures: '85e84f252f5bb322c91acf39b17321a7a33b259d80cec26ce96c54b9c49322f4', memory: '00e5b07de5e832f977789fcbd256bd6e30a2da911da9c1a1900349efb33f5849' },
   ],
 };
 

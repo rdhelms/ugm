@@ -1,0 +1,536 @@
+// Intel's 8051 microcontroller and its relatives with the same registers (8031, 8751), one tick per half of a machine
+// cycle, which is six periods of the crystal: in each half the chip reads one byte of the program memory. The program
+// memory is outside this component: `pc_out` is the address that the half reads, and `program` the byte at it, from the
+// chip's own ROM or from outside.
+//
+// An instruction takes one, two or four cycles, and does all that it does in the last half of the last: MOVX with `read` or
+// `write` is 1 there for the memory outside, whose address is `address`. A cycle ends with the timers and with a look at
+// INT0 and INT1, and an instruction with a look at the interrupts, of which one takes two cycles. As in Intel's manual,
+// none comes right after RETI or after an instruction that writes IE or IP.
+//
+// `clock_enable` 0 holds every register, so that a machine with a shorter tick can run the processor; then `read`, `write` and
+// `taken` stand until it is 1.
+//
+// Derived from MAME's MCS-51 (BSD-3-Clause; see about.json derivedFrom). Where MAME differs from Intel's manual, this is as
+// the manual says: MUL sets OV if the product needs more than eight bits, SUBB sets OV if the difference with the borrow does
+// not fit in a signed byte, a timer with GATE runs while its INT pin is high, an interrupt takes its two cycles, and the
+// flag of an interrupt that a level requests follows the pin. What the manual leaves open is as in MAME: the opcode A5 does
+// nothing, an address without a register reads as FF, and DIV by 0 leaves A and B. RAM has 128 bytes; the addresses above, which
+// only an indirect access reaches, read as FF. Not described: the serial port, of which SCON and SBUF are registers that hold what the
+// program writes, and the lower power of PCON.
+component i8051 {
+  in clock_enable: u1;
+  in res: u1;
+  in program: u8;
+  in bus_in: u8;      // what MOVX reads
+  in int0: u1;        // 1 while the pin is pulled low
+  in int1: u1;
+  in p0_in: u8;       // the pins as others drive them, 1 where nothing pulls one down
+  in p1_in: u8;
+  in p2_in: u8;
+  in p3_in: u8;       // bit 4 T0, bit 5 T1
+  out pc_out: u16;
+  out address: u16;
+  out read: u1;
+  out write: u1;
+  out data: u8;       // what MOVX writes
+  out p0: u8;         // the latches
+  out p1: u8;
+  out p2: u8;
+  out p3: u8;
+  out last: u1;       // the last half of an instruction
+  out p1_turns: u1;   // turns over with each write of P1
+  out taken: u5;      // for one tick, the interrupt that the processor now takes: INT0, timer 0, INT1, timer 1, serial
+
+  mem ram: u8[128];   // four banks of R0 to R7, sixteen bytes whose bits have addresses, and the rest with the stack
+  reg pc: u16;
+  reg a: u8;
+  reg b: u8;
+  reg c: u1;          // the program status word
+  reg ac: u1;
+  reg f0: u1;
+  reg rs: u2;
+  reg ov: u1;
+  reg f1: u1;
+  reg sp: u8 = 7;
+  reg dptr: u16;
+  reg port0: u8 = 0xff;
+  reg port1: u8 = 0xff;
+  reg port1_turns: u1;
+  reg port2: u8 = 0xff;
+  reg port3: u8 = 0xff;
+  reg pcon: u8;
+  reg tcon: u8;       // from bit 7: TF1, TR1, TF0, TR0, IE1, IT1, IE0, IT0
+  reg tmod: u8;
+  reg tl0: u8;
+  reg tl1: u8;
+  reg th0: u8;
+  reg th1: u8;
+  reg scon: u8;
+  reg sbuf: u8;
+  reg ie: u8;
+  reg ip: u8;
+  reg serving: u2;    // bit 0 an interrupt of low priority, bit 1 one of high priority, until RETI
+  reg int0_last: u1;
+  reg int1_last: u1;
+  reg t0_last: u1;
+  reg t1_last: u1;
+
+  reg half: u3;       // the halves of the instruction that are over
+  reg op: u8;
+  reg first: u8;      // the bytes after the opcode
+  reg second: u8;
+  reg taking: u5;     // the interrupt that the next two cycles take
+  reg blocked: u1;    // no interrupt comes right after this instruction
+
+  wire one: u8;       // the first byte after the opcode, also while it is read
+  wire bank: u7;      // the address of the register that the opcode names, or of R0 or R1
+  wire pointer: u8;   // the byte that R0 or R1 holds
+
+  fn halves(o: u8) -> u3 {
+    let row: u4 = o[7:4];
+    var two: u1 = 0;
+    match o[3:0] {
+      0 => { two = row != 0; }
+      1 => { two = 1; }
+      2 => { two = row < 4 || row == 7 || row == 8 || row == 9 || row > 0xd; }
+      3 => { two = row > 3 && row != 0xb && row != 0xc && row != 0xd; }
+      4 => {
+        if row == 8 || row == 0xa { return 7; }
+        two = row == 0xb;
+      }
+      5 => { two = row == 7 || row == 8 || row == 0xb || row == 0xd; }
+      6 | 7 => { two = row == 8 || row == 0xa || row == 0xb; }
+      _ => { two = row == 8 || row == 0xa || row == 0xb || row == 0xd; }
+    }
+    return cat(1'd0, two, 1'd1);
+  }
+
+  // The bytes after the opcode.
+  fn operands(o: u8) -> u2 {
+    let row: u4 = o[7:4];
+    match o[3:0] {
+      0 => {
+        if row == 0 || row > 0xd { return 0; }
+        return row < 4 || row == 9 ? 2 : 1;
+      }
+      1 => { return 1; }
+      2 => {
+        if row < 2 { return 2; }
+        return row < 4 || row > 0xd ? 0 : 1;
+      }
+      3 => { return row == 4 || row == 5 || row == 6 ? 2 : 0; }
+      4 => {
+        if row == 0xb { return 2; }
+        return (row > 1 && row < 8) || row == 9 ? 1 : 0;
+      }
+      5 => {
+        if row == 0xa { return 0; }
+        return row == 7 || row == 8 || row == 0xb || row == 0xd ? 2 : 1;
+      }
+      _ => {
+        if row == 0xb { return 2; }
+        return row == 7 || row == 8 || row == 0xa || (row == 0xd && o[3]) ? 1 : 0;
+      }
+    }
+  }
+
+  fn parity(v: u8) -> u1 {
+    let x: u8 = v ^ (v >> 4);
+    let y: u8 = x ^ (x >> 2);
+    return y[0] ^ y[1];
+  }
+
+  // The registers with an address. An instruction that changes what it reads gets a port's latch, any other the pins.
+  fn special(at: u8, latch: u1) -> u8 {
+    match at {
+      0x80 => { return port0 & (latch ? 8'hff : p0_in); }
+      0x81 => { return sp; }
+      0x82 => { return dptr[7:0]; }
+      0x83 => { return dptr[15:8]; }
+      0x87 => { return pcon; }
+      0x88 => { return tcon; }
+      0x89 => { return tmod; }
+      0x8a => { return tl0; }
+      0x8b => { return tl1; }
+      0x8c => { return th0; }
+      0x8d => { return th1; }
+      0x90 => { return port1 & (latch ? 8'hff : p1_in); }
+      0x98 => { return scon; }
+      0x99 => { return sbuf; }
+      0xa0 => { return port2 & (latch ? 8'hff : p2_in); }
+      0xa8 => { return ie; }
+      0xb0 => { return port3 & (latch ? 8'hff : p3_in & cat(4'd15, !int1, !int0, 2'd3)); }
+      0xb8 => { return ip; }
+      0xd0 => { return cat(c, ac, f0, rs, ov, f1, parity(a)); }
+      0xe0 => { return a; }
+      0xf0 => { return b; }
+      _ => { return 0xff; }
+    }
+  }
+
+  fn direct(at: u8, latch: u1) -> u8 { return at[7] ? special(at, latch) : ram[at[6:0]]; }
+  fn indirect(at: u8) -> u8 { return at[7] ? 8'hff : ram[at[6:0]]; }
+  // The byte that has the bit with this address, and the bit.
+  fn holder(bit: u8) -> u8 { return bit[7] ? cat(bit[7:3], 3'd0) : cat(4'd2, bit[6:3]); }
+  fn bit_at(bit: u8, latch: u1) -> u1 { return (direct(holder(bit), latch) >> bit[2:0])[0]; }
+
+  // The operand that the low half of the opcode names.
+  fn operand(latch: u1) -> u8 {
+    match op[3:0] {
+      4 => { return one; }
+      5 => { return direct(one, latch); }
+      6 | 7 => { return indirect(pointer); }
+      _ => { return ram[bank]; }
+    }
+  }
+
+  comb {
+    last = taking == 0 && !res && half != 0 && half == halves(op);
+    one = half == 1 ? program : first;
+    bank = op[3] ? cat(2'd0, rs, op[2:0]) : cat(2'd0, rs, 2'd0, op[0]);
+    pointer = ram[bank];
+    pc_out = last && (op == 0x83 || op == 0x93) ? (op[4] ? dptr : pc) + zext(a, 16) : pc;
+    read = last && op[7:4] == 0xe && op[3:2] == 0 && op[1:0] != 1;
+    write = last && op[7:4] == 0xf && op[3:2] == 0 && op[1:0] != 1;
+    address = op[1] ? cat(port2, pointer) : dptr;
+    data = a;
+    p0 = port0;
+    p1 = port1;
+    p2 = port2;
+    p3 = port3;
+    taken = !res && half == 3 ? taking : 0;
+    p1_turns = port1_turns;
+  }
+
+  proc set_special(at: u8, v: u8) {
+    match at {
+      0x80 => { port0 = v; }
+      0x81 => { sp = v; }
+      0x82 => { dptr[7:0] = v; }
+      0x83 => { dptr[15:8] = v; }
+      0x87 => { pcon = v; }
+      0x88 => { tcon = v; }
+      0x89 => { tmod = v; }
+      0x8a => { tl0 = v; }
+      0x8b => { tl1 = v; }
+      0x8c => { th0 = v; }
+      0x8d => { th1 = v; }
+      0x90 => { port1 = v; port1_turns = ~port1_turns; }
+      0x98 => { scon = v; }
+      0x99 => { sbuf = v; }
+      0xa0 => { port2 = v; }
+      0xa8 => { ie = v; blocked = 1; }
+      0xb0 => { port3 = v; }
+      0xb8 => { ip = v; blocked = 1; }
+      0xd0 => { c = v[7]; ac = v[6]; f0 = v[5]; rs = v[4:3]; ov = v[2]; f1 = v[1]; }
+      0xe0 => { a = v; }
+      0xf0 => { b = v; }
+      _ => {}
+    }
+  }
+
+  proc set_direct(at: u8, v: u8) {
+    if at[7] { set_special(at, v); } else { ram[at[6:0]] = v; }
+  }
+
+  proc set_indirect(at: u8, v: u8) {
+    if !at[7] { ram[at[6:0]] = v; }
+  }
+
+  proc set_bit(bit: u8, v: u1) {
+    let mask: u8 = 8'd1 << bit[2:0];
+    let old: u8 = direct(holder(bit), 1);
+    set_direct(holder(bit), v ? old | mask : old & ~mask);
+  }
+
+  // Into the operand that the low half of the opcode names; `one` is no address there but for the direct ones.
+  proc store(v: u8) {
+    match op[3:0] {
+      4 => { a = v; }
+      5 => { set_direct(one, v); }
+      6 | 7 => { set_indirect(pointer, v); }
+      _ => { ram[bank] = v; }
+    }
+  }
+
+  proc add(v: u8, carry: u1) {
+    let sum: u9 = cat(1'd0, a) + cat(1'd0, v) + cat(8'd0, carry);
+    let low: u5 = cat(1'd0, a[3:0]) + cat(1'd0, v[3:0]) + cat(4'd0, carry);
+    ov = (a[7] == v[7]) && (sum[7] != a[7]);
+    a = sum[7:0];
+    c = sum[8];
+    ac = low[4];
+  }
+
+  proc subtract(v: u8) {
+    let rest: u9 = cat(1'd0, a) - cat(1'd0, v) - cat(8'd0, c);
+    let low: u5 = cat(1'd0, a[3:0]) - cat(1'd0, v[3:0]) - cat(4'd0, c);
+    ov = (a[7] != v[7]) && (rest[7] != a[7]);
+    a = rest[7:0];
+    c = rest[8];
+    ac = low[4];
+  }
+
+  proc adjust() {
+    var sum: u9 = cat(1'd0, a);
+    if ac || a[3:0] > 9 { sum = sum + 6; }
+    if c || sum[8] || sum[7:4] > 9 { sum = sum + 0x60; }
+    a = sum[7:0];
+    if sum[8] { c = 1; }
+  }
+
+  proc jump_if(jumps: u1, by: u8) {
+    if jumps { pc = pc + sext(by, 16); }
+  }
+
+  proc push(v: u8) {
+    sp = sp + 1;
+    set_indirect(sp, v);
+  }
+
+  proc call(to: u16) {
+    push(pc[7:0]);
+    push(pc[15:8]);
+    pc = to;
+  }
+
+  proc pull() {
+    let high: u8 = indirect(sp);
+    pc = cat(high, indirect(sp - 1));
+    sp = sp - 2;
+  }
+
+  // The opcodes whose low half is 0 to 3: jumps, bits and the memory outside.
+  proc control() {
+    match op {
+      0x10 => { if bit_at(one, 1) { jump_if(1, second); set_bit(one, 0); } }
+      0x20 => { jump_if(bit_at(one, 0), second); }
+      0x30 => { jump_if(!bit_at(one, 0), second); }
+      0x40 => { jump_if(c, one); }
+      0x50 => { jump_if(!c, one); }
+      0x60 => { jump_if(a == 0, one); }
+      0x70 => { jump_if(a != 0, one); }
+      0x80 => { jump_if(1, one); }
+      0x90 => { dptr = cat(one, second); }
+      0xa0 => { c = c || !bit_at(one, 0); }
+      0xb0 => { c = c && !bit_at(one, 0); }
+      0xc0 => { push(direct(one, 0)); }
+      0xd0 => { let v: u8 = indirect(sp); set_direct(one, v); sp = sp - 1; }
+      0x02 => { pc = cat(one, second); }
+      0x12 => { call(cat(one, second)); }
+      0x22 => { pull(); }
+      0x32 => {
+        pull();
+        if serving[1] { serving[1] = 0; } else { serving[0] = 0; }
+        blocked = 1;
+      }
+      0x42 => { set_direct(one, direct(one, 1) | a); }
+      0x52 => { set_direct(one, direct(one, 1) & a); }
+      0x62 => { set_direct(one, direct(one, 1) ^ a); }
+      0x72 => { c = c || bit_at(one, 0); }
+      0x82 => { c = c && bit_at(one, 0); }
+      0x92 => { set_bit(one, c); }
+      0xa2 => { c = bit_at(one, 0); }
+      0xb2 => { set_bit(one, !bit_at(one, 1)); }
+      0xc2 => { set_bit(one, 0); }
+      0xd2 => { set_bit(one, 1); }
+      0x03 => { a = cat(a[0], a[7:1]); }
+      0x13 => { let low: u1 = a[0]; a = cat(c, a[7:1]); c = low; }
+      0x23 => { a = cat(a[6:0], a[7]); }
+      0x33 => { let high: u1 = a[7]; a = cat(a[6:0], c); c = high; }
+      0x43 => { set_direct(one, direct(one, 1) | second); }
+      0x53 => { set_direct(one, direct(one, 1) & second); }
+      0x63 => { set_direct(one, direct(one, 1) ^ second); }
+      0x73 => { pc = dptr + zext(a, 16); }
+      0x83 | 0x93 => { a = program; }
+      0xa3 => { dptr = dptr + 1; }
+      0xb3 => { c = !c; }
+      0xc3 => { c = 0; }
+      0xd3 => { c = 1; }
+      0xe0 | 0xe2 | 0xe3 => { a = bus_in; }
+      _ => {}
+    }
+  }
+
+  // The opcodes with low half 4 whose row does not work with A and a byte.
+  proc accumulator() {
+    match op[7:4] {
+      0 => { a = a + 1; }
+      1 => { a = a - 1; }
+      7 => { a = one; }
+      8 => {
+        ov = b == 0;
+        c = 0;
+        if b != 0 {
+          let rest: u8 = a % b;
+          a = a / b;
+          b = rest;
+        }
+      }
+      0xa => {
+        let product: u16 = zext(a, 16) * zext(b, 16);
+        a = product[7:0];
+        b = product[15:8];
+        ov = product[15:8] != 0;
+        c = 0;
+      }
+      0xb => { jump_if(a != one, second); c = a < one; }
+      0xc => { a = cat(a[3:0], a[7:4]); }
+      0xd => { adjust(); }
+      0xe => { a = 0; }
+      _ => { a = ~a; }
+    }
+  }
+
+  // The opcodes with low half 5 to 15 whose row does not work with A and a byte.
+  proc move() {
+    let v: u8 = operand(op[7:4] < 2 || op[7:4] == 0xd);
+    match op[7:4] {
+      0 => { store(v + 1); }
+      1 => { store(v - 1); }
+      7 => { store(op[3:0] == 5 ? second : one); }
+      8 => { set_direct(op[3:0] == 5 ? second : one, v); }
+      0xa => { if op[3:0] != 5 { store(direct(one, 0)); } }
+      0xb => {
+        let left: u8 = op[3:0] == 5 ? a : v;
+        let right: u8 = op[3:0] == 5 ? v : one;
+        jump_if(left != right, second);
+        c = left < right;
+      }
+      0xc => { let old: u8 = a; a = v; store(old); }
+      0xd => {
+        if op[3:1] == 3 {
+          store(cat(v[7:4], a[3:0]));
+          a[3:0] = v[3:0];
+        } else {
+          store(v - 1);
+          jump_if(v != 1, op[3:0] == 5 ? second : one);
+        }
+      }
+      0xe => { a = v; }
+      _ => { store(a); }
+    }
+  }
+
+  proc execute() {
+    if op[3:0] == 1 {
+      let to: u16 = cat(pc[15:11], op[7:5], one);
+      if op[4] { call(to); } else { pc = to; }
+      return;
+    }
+    if op[3:0] < 4 { control(); return; }
+    match op[7:4] {
+      2 => { add(operand(0), 0); }
+      3 => { add(operand(0), c); }
+      4 => { a = a | operand(0); }
+      5 => { a = a & operand(0); }
+      6 => { a = a ^ operand(0); }
+      9 => { subtract(operand(0)); }
+      _ => { if op[3:0] == 4 { accumulator(); } else { move(); } }
+    }
+  }
+
+  // One step of a timer in the modes 0 to 2; `carry` is bit 0 of what it gives, then the low and the high register.
+  fn counted(mode: u2, high: u8, low: u8) -> u17 {
+    match mode {
+      0 => {
+        let sum: u14 = cat(1'd0, high, low[4:0]) + 1;
+        return cat(sum[12:5], 3'd0, sum[4:0], sum[13]);
+      }
+      1 => {
+        let sum: u17 = cat(1'd0, high, low) + 1;
+        return cat(sum[15:0], sum[16]);
+      }
+      _ => { return cat(high, low == 0xff ? high : low + 1, low == 0xff); }
+    }
+  }
+
+  proc count() {
+    let split: u1 = tmod[1:0] == 3;
+    // Timer 1 first: what it does depends on nothing that timer 0 changes but TF1, which it leaves alone if timer 0 is split.
+    let step1: u1 = split || (tcon[6] && (!tmod[7] || !int1) && (!tmod[6] || (t1_last && !p3_in[5])));
+    if step1 && tmod[5:4] != 3 {
+      let next: u17 = counted(tmod[5:4], th1, tl1);
+      th1 = next[16:9];
+      tl1 = next[8:1];
+      if next[0] && !split { tcon[7] = 1; }
+    }
+    if tcon[4] && (!tmod[3] || !int0) && (!tmod[2] || (t0_last && !p3_in[4])) {
+      if split {
+        tl0 = tl0 + 1;
+        if tl0 == 0 { tcon[5] = 1; }
+      } else {
+        let next: u17 = counted(tmod[1:0], th0, tl0);
+        th0 = next[16:9];
+        tl0 = next[8:1];
+        if next[0] { tcon[5] = 1; }
+      }
+    }
+    if split && tcon[6] {
+      th0 = th0 + 1;
+      if th0 == 0 { tcon[7] = 1; }
+    }
+    t0_last = p3_in[4];
+    t1_last = p3_in[5];
+  }
+
+  proc look() {
+    if !tcon[0] { tcon[1] = int0; } else if int0 && !int0_last { tcon[1] = 1; }
+    if !tcon[2] { tcon[3] = int1; } else if int1 && !int1_last { tcon[3] = 1; }
+    int0_last = int0;
+    int1_last = int1;
+  }
+
+  // The first of these interrupts, as the bit that `taking` has for it.
+  fn lowest(v: u5) -> u5 { return v & (~v + 1); }
+
+  proc choose() {
+    let waiting: u5 = ie[7] ? cat(scon[1] || scon[0], tcon[7], tcon[3], tcon[5], tcon[1]) & ie[4:0] : 0;
+    if (waiting & ip[4:0]) != 0 {
+      if !serving[1] { taking = lowest(waiting & ip[4:0]); }
+    } else if serving == 0 {
+      taking = lowest(waiting);
+    }
+  }
+
+  proc interrupt() {
+    if (taking & ip[4:0]) != 0 { serving[1] = 1; } else { serving[0] = 1; }
+    if taking[0] { call(0x03); if tcon[0] { tcon[1] = 0; } }
+    if taking[1] { call(0x0b); tcon[5] = 0; }
+    if taking[2] { call(0x13); if tcon[2] { tcon[3] = 0; } }
+    if taking[3] { call(0x1b); tcon[7] = 0; }
+    if taking[4] { call(0x23); }
+    taking = 0;
+  }
+
+  proc reset() {
+    pc = 0; a = 0; b = 0; sp = 7; dptr = 0;
+    c = 0; ac = 0; f0 = 0; rs = 0; ov = 0; f1 = 0;
+    port0 = 0xff; port1 = 0xff; port2 = 0xff; port3 = 0xff;
+    pcon = 0; tcon = 0; tmod = 0; tl0 = 0; tl1 = 0; th0 = 0; th1 = 0; scon = 0; ie = 0; ip = 0;
+    serving = 0; int0_last = int0; int1_last = int1; t0_last = p3_in[4]; t1_last = p3_in[5];
+    half = 0; taking = 0; blocked = 0;
+  }
+
+  tick {
+    if clock_enable {
+      if res { reset(); return; }
+      let ends: u1 = half[0];
+      if taking != 0 {
+        if half == 3 { interrupt(); half = 0; } else { half = half + 1; }
+        if ends { count(); look(); }
+        return;
+      }
+      if half == 0 { op = program; pc = pc + 1; }
+      if half == 1 {
+        first = program;
+        if operands(op) != 0 { pc = pc + 1; }
+      }
+      if half == 2 && operands(op) == 2 { second = program; pc = pc + 1; }
+      if last { blocked = 0; execute(); half = 0; } else { half = half + 1; }
+      if ends { count(); look(); }
+      if last && !blocked { choose(); }
+    }
+  }
+}
