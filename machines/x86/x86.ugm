@@ -146,6 +146,20 @@
 // CMPXCHG8B and the instructions of MMX, which the Pentium has; RDPMC; and what of the Pentium Pro only an operating
 // system sees.
 
+// The zeros above the highest 1 of x: 64 for 0.
+fn zeros_before64(x: u64) -> u7 same_as i64.clz {
+  if x == 0 { return 64; }
+  var n: u7 = 0;
+  var v: u64 = x;
+  if v[63:32] == 0 { n = n + 32; v = v << 32; }
+  if v[63:48] == 0 { n = n + 16; v = v << 16; }
+  if v[63:56] == 0 { n = n + 8; v = v << 8; }
+  if v[63:60] == 0 { n = n + 4; v = v << 4; }
+  if v[63:62] == 0 { n = n + 2; v = v << 2; }
+  if v[63] == 0 { n = n + 1; }
+  return n;
+}
+
 component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: u2 = 0, TICK: u1 = 0, CLOCKS: u8 = 0, RAM_BITS: u5 = 1, ROM_BITS: u5 = 1) {
   in din: u(8 << BUS); // what memory, a port or the interrupting device drives on the data bus, taken as a cycle ends
   in ready: u1;        // READY: a cycle's last T-state ends only in a clock in which this is 1
@@ -2932,18 +2946,6 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
 
   fn fnan(c: u3) -> u1 {
     return c == FC_QNAN || c == FC_SNAN;
-  }
-
-  fn zeros_before64(x: u64) -> u7 same_as i64.clz {
-    var n: u7 = 0;
-    var v: u64 = x;
-    if v[63:32] == 0 { n = n + 32; v = v << 32; }
-    if v[63:48] == 0 { n = n + 16; v = v << 16; }
-    if v[63:56] == 0 { n = n + 8; v = v << 8; }
-    if v[63:60] == 0 { n = n + 4; v = v << 4; }
-    if v[63:62] == 0 { n = n + 2; v = v << 2; }
-    if v[63] == 0 { n = n + 1; }
-    return n;
   }
 
   fn zeros_before128(x: u128) -> u8 {
