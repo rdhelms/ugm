@@ -15,7 +15,7 @@ const INF64: u64 = 0x7FF0000000000000;
 fn f32_nan(a: u32) -> u1 { return a[30:0] > 0x7F800000; }
 fn f64_nan(a: u64) -> u1 { return a[62:0] > 0x7FF0000000000000; }
 
-fn clz32(v: u32) -> u6 {
+fn clz32(v: u32) -> u6 same_as i32.clz {
   var n: u6 = 0;
   var x: u32 = v;
   if x == 0 { return 32; }
@@ -26,7 +26,7 @@ fn clz32(v: u32) -> u6 {
   if x[31] == 0 { n = n + 1; }
   return n;
 }
-fn clz64(v: u64) -> u7 {
+fn clz64(v: u64) -> u7 same_as i64.clz {
   return v[63:32] == 0 ? 32 + zext(clz32(v[31:0]), 7) : zext(clz32(v[63:32]), 7);
 }
 fn popcnt32(v: u32) -> u6 {

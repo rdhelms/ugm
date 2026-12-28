@@ -1,0 +1,282 @@
+// How OpenGL and Windows meet: the forms of dots that a window or a bitmap can have, contexts, and lists made of a font's letters.
+
+extend windows_pc {
+  // ----- forms of dots ----------------------------------------------------------------------------------------------
+
+  // Windows' own renderer has 36 forms: 12 of 32 bits a dot for windows and bitmaps, and 6 each of 24, 16, 8 and 4 for bitmaps alone.
+  // Among those of a size come first the ones with colours, then with alpha too, then with numbers of a palette. Every other one has 16
+  // bits of depth in place of 32; for windows every other pair is shown when the program says so (PFD_DOUBLEBUFFER).
+  const FORMS: u32 = 36;
+  fn form_bits(n: u32) -> u32 { return n <= 12 ? 32 : (n <= 18 ? 24 : (n <= 24 ? 16 : (n <= 30 ? 8 : 4))); }
+  fn form_type(n: u32) -> u32 { return n <= 12 ? (n - 1) >> 2 : ((n - 13) % 6) >> 1; }     // 0 colours, 1 with alpha, 2 numbers
+  fn form_double(n: u32) -> u32 { return n <= 12 ? ((n - 1) >> 1) & 1 : 0; }
+  fn form_depth(n: u32) -> u32 { return n[0] == 1 ? 32 : 16; }
+  // Red, green and blue: how many bits, and from which on; and those of the accumulation buffer.
+  const FORM_PARTS: u8[60] = [
+    8, 16, 8, 8, 8, 0, 64, 16, 16, 16, 64, 16,
+    8, 16, 8, 8, 8, 0, 64, 16, 16, 16, 64, 16,
+    5, 10, 5, 5, 5, 0, 32, 11, 11, 10, 32, 8,
+    3, 0, 3, 3, 2, 6, 32, 11, 11, 10, 32, 8,
+    1, 0, 1, 1, 1, 2, 16, 5, 6, 5, 16, 4
+  ];
+  proc tell_form(n: u32, p: u32, size: u32) {
+    let t_n: u32 = form_type(n);
+    let bits: u32 = form_bits(n);
+    let row: u32 = (n <= 12 ? 0 : (n + 5) / 6 - 2) * 12;
+    for i: u32 in 0..40 {
+      if i < size {
+        let a: u32 = i - 10;
+        var v: u32 = 0;
+        if i == 0 { v = 40; }
+        else if i == 2 { v = 1; }
+        else if i == 4 { v = n <= 12 ? (form_double(n) == 1 ? 0x65 : 0x7C) : 0x78; }
+        else if i == 5 { v = n <= 12 ? (form_double(n) == 1 ? 0x84 : 0x80) : 0; }
+        else if i == 8 { v = t_n == 2 ? 1 : 0; }
+        else if i == 9 { v = bits; }
+        else if a < 6 { v = zext(FORM_PARTS[row + a], 32); }
+        else if i == 16 { v = t_n == 1 ? 8 : 0; }
+        else if i == 18 && t_n != 2 { v = zext(FORM_PARTS[row + (t_n == 1 ? 10 : 6)], 32); }
+        else if i > 18 && i < 22 && t_n != 2 { v = zext(FORM_PARTS[row + (t_n == 1 ? 11 : i - 12)], 32); }
+        else if i == 22 && t_n == 1 { v = zext(FORM_PARTS[row + 11], 32); }
+        else if i == 23 { v = form_depth(n); }
+        else if i == 24 { v = 8; }
+        p8(p + i, v);
+      }
+    }
+  }
+  // The form that is nearest to what a program asks for.
+  fn form_for(p: u32) -> u32 {
+    let flags_n: u32 = g32(p + 4);
+    let t_n: u32 = g8(p + 8) == 1 ? 2 : (g8(p + 16) != 0 ? 1 : 0);
+    let shallow: u32 = g8(p + 23) <= 16 ? 1 : 0;
+    if flags_n[2] == 1 || flags_n[3] == 0 { return 1 + (t_n << 2) + (flags_n[0] == 1 && flags_n[30] == 0 ? 2 : 0) + shallow; }
+    let bits: u32 = g8(p + 9);
+    return (bits > 24 ? 1 + (t_n << 2) : (bits > 16 ? 13 + (t_n << 1) : (bits > 8 ? 19 + (t_n << 1) : (bits > 4 ? 25 + (t_n << 1) : 31 + (t_n << 1))))) + shallow;
+  }
+  mem w_form: u32[WINDOWS];    // the form that each window was given, or 0
+  const D_FORM: u32 = 39;      // and each device context of a bitmap
+  fn form_of(h: u32) -> u32 {
+    if is_kind(h, O_DC) == 0 { return 0; }
+    let d: u32 = o[object_at(h) << 3] << 6;
+    return dcs[d + D_WIN] == NEVER ? dcs[d + D_FORM] : w_form[dcs[d + D_WIN]];
+  }
+  proc form_call(what: u32) {  // 0 choose, 1 describe, 2 get, 3 set, 4 show the picture that is ready
+    let h: u32 = arg(0);
+    if is_kind(h, O_DC) == 0 { fail(0, 6); return; }
+    match what {
+      0 => { give(form_for(arg(1))); }
+      1 => {
+        if arg(1) == 0 || arg(1) > FORMS { fail(0, 87); return; }
+        if arg(3) != 0 { tell_form(arg(1), arg(3), min(arg(2), 40)); }
+        give(FORMS);
+      }
+      2 => { if form_of(h) == 0 { fail(0, 2000); } else { give(form_of(h)); } }
+      3 => {
+        let n: u32 = arg(1);
+        let d: u32 = o[object_at(h) << 3] << 6;
+        if n == 0 || n > FORMS || (form_of(h) != 0 && form_of(h) != n) { fail(0, 2000); return; }
+        if dcs[d + D_WIN] == NEVER { dcs[d + D_FORM] = n; } else { w_form[dcs[d + D_WIN]] = n; }
+        give(1);
+      }
+      _ => {
+        let d: u32 = o[object_at(h) << 3] << 6;
+        if gl_context != 0 && gl_double == 1 && dcs[d + D_WIN] == gl_window {
+          show_video();
+          gl_resize();
+        }
+        give(1);
+      }
+    }
+  }
+  reg gl_window: u32 = NEVER;  // the window that is drawn in, or NEVER
+  // The window may have another size than when it was drawn in last.
+  proc gl_resize() {
+    if gl_context == 0 || gl_window == NEVER { return; }
+    if w_used[gl_window] == 0 { return; }
+    if max(w_cw[gl_window], 1) == gl_wide && max(w_ch[gl_window], 1) == gl_tall { return; }
+    wide_n = w_cw[gl_window];
+    tall_n = w_ch[gl_window];
+    gl_new_picture();
+  }
+
+  // ----- contexts ---------------------------------------------------------------------------------------------------
+
+  mem gc_form: u32[CONTEXTS];
+  mem mx_kept: u32[CONTEXTS * 1536];
+  mem mx_kept_n: u32[CONTEXTS * 3];
+  const FIRST_CONTEXT: u32 = 0x10000;
+  fn context_place(h: u32) -> u32 { return h > FIRST_CONTEXT && h <= FIRST_CONTEXT + CONTEXTS ? h - FIRST_CONTEXT - 1 : CONTEXTS; }
+  reg textures_on: u1;
+  proc wgl_call() {
+    match call {
+      wglCreateContext | wglCreateLayerContext => {
+        let n: u32 = form_of(arg(0));
+        if n == 0 { fail(0, 2000); return; }
+        if textures_on == 0 { textures_on = 1; begin_textures(); }
+        for i: u32 in 0..CONTEXTS {
+          if gc_state[i] == 0 {
+            gc_state[i] = 1;
+            gc_form[i] = n;
+            give(FIRST_CONTEXT + i + 1);
+            return;
+          }
+        }
+        fail(0, 8);
+      }
+      wglDeleteContext => {
+        let i: u32 = context_place(arg(0));
+        if i == CONTEXTS { fail(0, 6); return; }
+        if gc_state[i] == 0 { fail(0, 6); return; }
+        if gl_context == i + 1 { leave_context(); }
+        gc_state[i] = 0;
+        // Textures and lists belong to all contexts together, and go with the last one.
+        var left_n: u32 = 0;
+        for j: u32 in 0..CONTEXTS { if gc_state[j] != 0 { left_n = 1; } }
+        if left_n == 0 {
+          for j: u32 in 0..TEXTURES { drop_levels(j); }
+          for j: u32 in 0..LISTS { if ls_name[j] != 0 { drop_list(j); } }
+          begin_textures();
+        }
+        give(1);
+      }
+      wglMakeCurrent => {
+        let i: u32 = context_place(arg(1));
+        if step == 0 {
+          if arg(1) != 0 && (i == CONTEXTS || form_of(arg(0)) == 0) { fail(0, 6); return; }
+          if gl_context != 0 { gl_show(); }
+          next();
+          return;
+        }
+        if gl_context != 0 { leave_context(); }
+        if arg(1) != 0 { enter_context(i, arg(0)); }
+        give(1);
+      }
+      wglGetCurrentContext => { give(gl_context == 0 ? 0 : FIRST_CONTEXT + gl_context); }
+      wglGetCurrentDC => { give(gl_context == 0 ? 0 : gl_dc); }
+      wglGetProcAddress | wglGetDefaultProcAddress => { fail(0, 127); }
+      wglShareLists => { give(1); }
+      wglChoosePixelFormat => { form_call(0); }
+      wglDescribePixelFormat => { form_call(1); }
+      wglGetPixelFormat => { form_call(2); }
+      wglSetPixelFormat => { form_call(3); }
+      wglSwapBuffers => { form_call(4); }
+      wglSwapLayerBuffers => { if arg(1)[0] == 1 { form_call(4); } else { give(0); } }
+      wglDescribeLayerPlane | wglSetLayerPaletteEntries | wglGetLayerPaletteEntries | wglRealizeLayerPalette | wglCopyContext => { fail(0, 87); }
+      wglUseFontBitmaps => { font_list(); }
+      _ => { no_call(); }
+    }
+  }
+  proc leave_context() {
+    gl_keep_context();
+    let i: u32 = gl_context - 1;
+    for j: u32 in 0..1536 { mx_kept[i * 1536 + j] = mxs[j]; }
+    for j: u32 in 0..3 { mx_kept_n[i * 3 + j] = mx_depth[j]; }
+    gl_context = 0;
+  }
+  proc enter_context(i: u32, h: u32) {
+    let d: u32 = o[object_at(h) << 3] << 6;
+    let w: u32 = dcs[d + D_WIN];
+    let n: u32 = gc_form[i];
+    let same: u1 = w != NEVER && w == gl_window && gl_wide != 0 && gl_form == n;
+    gl_context = i + 1;
+    gl_dc = h;
+    gl_window = w;
+    gl_form = n;
+    gl_double = form_double(n);
+    gl_alphas = form_type(n) == 1 ? 8 : 0;
+    gl_depths = form_depth(n);
+    gl_stencils = 8;
+    gl_in_shape = 0;
+    if same == 1 { gl_resize(); } else { gl_measure(); gl_new_picture(); }
+    if gc_state[i] == 1 {
+      gc_state[i] = 2;
+      gl_begin_context();
+      begin_matrices();
+      gs[G_VIEWPORT + 2] = wide_n;
+      gs[G_VIEWPORT + 3] = tall_n;
+      gs[G_SCISSOR + 2] = wide_n;
+      gs[G_SCISSOR + 3] = tall_n;
+      if gl_double == 0 { gs[G_DRAW_BUFFER] = 0x404; gs[G_READ_BUFFER] = 0x404; }
+    } else {
+      for j: u32 in 0..G_WORDS { gs[j] = gs_kept[i * G_WORDS + j]; }
+      for j: u32 in 0..1536 { mxs[j] = mx_kept[i * 1536 + j]; }
+      for j: u32 in 0..3 { mx_depth[j] = mx_kept_n[i * 3 + j]; }
+      mx_stale = 1;
+    }
+    gl_stale = 1;
+    if w == NEVER && gl_wide != 0 { take_picture(); }
+  }
+
+  // wglUseFontBitmaps: each letter becomes a list with the bits of its shape, one in each tick.
+  proc font_list() {
+    if step == 0 { k[0] = 0; next(); return; }
+    if k[0] == arg(2) { give(1); return; }
+    draw_on(arg(0));
+    look_of(dc_v(D_FONT));
+    let l: u32 = got;
+    let c: u32 = arg(1) + k[0];
+    let c16: u16 = wide == 1 ? c[15:0] : from_ansi(c[7:0]);
+    let far_n: u32 = char_step(l, c16);
+    find_glyph(l, glyph_of(lk_face[l], c16));
+    let g: u32 = got;
+    let w: u32 = gl_w[g];
+    let h: u32 = gl_h[g];
+    let row: u32 = (w + 7) >> 3;
+    if gl_mode != 0 { give(0); return; }
+    mk_from = 1;
+    mk_chain = 0;
+    mk_at = 0;
+    mk_left = 0;
+    list_room(64);
+    if got == 0 { give(0); return; }
+    let own: u32 = mk_chain;
+    take_block(max(row * h, 1) + 4);
+    if got == 0 { give(0); return; }
+    let bits: u32 = got + 4;
+    p32(got, 0);
+    p32(own, got);
+    for y: u32 in 0..256 {
+      if y < h {
+        for i: u32 in 0..32 {
+          if i < row {
+            var v: u32 = 0;
+            for j: u32 in 0..8 { let x: u32 = (i << 3) + j; if x < w { if cover[gl_at[g] + y * w + x] >= 128 { v = v | (32'd128 >> j); } } }
+            p8(bits + (h - 1 - y) * row + i, v);
+          }
+        }
+      }
+    }
+    ga[0] = w;
+    ga[1] = h;
+    ga[2] = f32_from_i32(0 - gl_x[g]);
+    ga[3] = f32_from_i32(h - gl_y[g]);
+    ga[4] = f32_from_i32(far_n);
+    ga[5] = 0;
+    ga[6] = bits;
+    for i: u32 in 0..6 { ga[7 + i] = i == 5 ? 1 : 0; }
+    ga_n = 13;
+    list_put(zext(glBitmap, 32));
+    p32(mk_at, FINISH);
+    mk_at = 0;
+    set_list(arg(3) + k[0], mk_from, mk_chain);
+    k[0] = k[0] + 1;
+  }
+
+  // What glGetString, gluGetString and gluErrorString give: texts that lie one after another in the program's memory.
+  const GL_TEXTS: u8[260] = [
+    "Microsoft Corporation", 0, "GDI Generic", 0, "1.1.0", 0, "GL_WIN_swap_hint GL_EXT_bgra", 0, "1.2.2.0 Microsoft Corporation", 0, "GL_EXT_bgra", 0,
+    "no error", 0, "invalid enumerant", 0, "invalid value", 0, "invalid operation", 0, "stack overflow", 0, "stack underflow", 0, "out of memory", 0, 0; 45
+  ];
+  reg gl_texts: u32;
+  fn text_place(n: u32) -> u32 {               // where text n begins
+    var i_n: u32 = 0;
+    for i: u32 in 0..260 { if i_n == n { return i; } if GL_TEXTS[i] == 0 { i_n = i_n + 1; } }
+    return 0;
+  }
+  proc ready_texts() {
+    if gl_texts != 0 { return; }
+    own_room(260);
+    gl_texts = got;
+    for i: u32 in 0..260 { p8(gl_texts + i, zext(GL_TEXTS[i], 32)); }
+  }
+}

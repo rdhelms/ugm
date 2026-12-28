@@ -120,6 +120,7 @@ extend windows_pc {
   fn to_555(c: u32) -> u32 { return cat(17'd0, c[23:19], c[15:11], c[7:3]); }
   // The dot at x, y of a bitmap.
   fn dot(at_n: u32, pitch: u32, bits: u32, x: u32, y: u32) -> u32 {
+    if bits[10] == 1 { return video[at_n + y * pitch + x]; }
     let a: u32 = at_n + y * pitch;
     match bits[7:0] {
       32 => { return g32(a + (x << 2)); }
@@ -131,6 +132,7 @@ extend windows_pc {
     }
   }
   proc put_dot(at_n: u32, pitch: u32, bits: u32, x: u32, y: u32, v: u32) {
+    if bits[10] == 1 { video[at_n + y * pitch + x] = v; return; }
     let a: u32 = at_n + y * pitch;
     match bits[7:0] {
       32 => { p32(a + (x << 2), v); }
@@ -384,8 +386,9 @@ extend windows_pc {
     let x0: u32 = jobs[jb + J_X];
     let y0: u32 = jobs[jb + J_Y];
     let y: u32 = j_y;
-    let plain: u1 = j_what[J_FROM] == 1 && j_what[7:0] == 0xCC && j_what[22:21] == 0 && j_what[18:9] == 0 && s_step_x == 0 && s_turn[0] == 0 && s_table == 0 && s_bits == d_bits && d_bits[7:0] >= 8;
-    let raw: u1 = j_what[J_FROM] == 1 && j_what[7:0] == 0xCC && j_what[22:21] == 0 && j_what[18:9] == 4 && s_step_x == 0 && s_turn[0] == 0 && d_bits[7:0] >= 8;
+    let plain: u1 = j_what[J_FROM] == 1 && j_what[7:0] == 0xCC && j_what[22:21] == 0 && j_what[18:9] == 0 && s_step_x == 0 && s_turn[0] == 0 && s_table == 0 && s_bits == d_bits && d_bits[7:0] >= 8 && d_bits[10] == 0;
+    let raw: u1 = j_what[J_FROM] == 1 && j_what[7:0] == 0xCC && j_what[22:21] == 0 && j_what[18:9] == 4 && s_step_x == 0 && s_turn[0] == 0 && d_bits[7:0] >= 8 && d_bits[10] == 0 && s_bits[10] == 0;
+    let pictured: u1 = j_what[J_FROM] == 1 && j_what[7:0] == 0xCC && j_what[22:21] == 0 && j_what[18:9] == 0 && s_step_x == 0 && s_turn[0] == 0 && s_table == 0 && s_bits == (d_bits | 0x400) && d_bits[7:0] == 32 && d_bits[10] == 0;
     if j_what[J_SHAPE] == 1 {
       shape_dots(n, y);
     } else if plain == 1 || raw == 1 || (s_table == 1 && j_what[22:21] == 0 && j_what[18:8] == 1 && j_what[7:0] == 0xCC && s_bits == 8 && d_bits == 8 && table_plain == 1 && s_step_x == 0 && s_turn[0] == 0) {
@@ -399,7 +402,12 @@ extend windows_pc {
         let from: u32 = s_at + sy * s_pitch + sx * size;
         copy_bytes(to, from, min(n, s_w > sx ? s_w - sx : 0) * size, s_at == d_at && to > from);
       }
-    } else if j_what[7:0] == 0xF0 && p_brush == 0 && j_what[18:8] == 0 && d_bits[7:0] >= 8 {
+    } else if pictured == 1 {
+      let sx: u32 = j_x - x0 + jobs[jb + J_SX];
+      let sy: u32 = source_y(y - y0);
+      n = left < 256 ? left : 256;
+      if sy < s_h && sx < s_w { copy_colours(d_at + y * d_pitch + (j_x << 2), s_at + sy * s_pitch + sx, min(n, s_w - sx)); }
+    } else if j_what[7:0] == 0xF0 && p_brush == 0 && j_what[18:8] == 0 && d_bits[7:0] >= 8 && d_bits[10] == 0 {
       n = left < 256 ? left : 256;
       fill_dots(d_at + y * d_pitch + j_x * zext(d_bits[7:3], 32), n);
     } else {
@@ -460,6 +468,25 @@ extend windows_pc {
         let l: u32 = down_n == 1 ? n - 1 - i : i;
         ram[at(to + l)] = g8(from + l)[7:0];
       }
+    }
+  }
+  // At most 256 colours from `video` to a bitmap in memory that has 32 bits a dot.
+  proc copy_colours(to: u32, from: u32, n: u32) {
+    back(to);
+    back(to + n * 4 - 1);
+    if to[31:12] == (to + n * 4 - 1)[31:12] && to[1:0] == 0 {
+      let a: u32 = at(to);
+      for i: u32 in 0..256 {
+        if i >= n { return; }
+        let v: u32 = video[from + i];
+        let p: u32 = a + i * 4;
+        ram[p] = v[7:0];
+        ram[p + 1] = v[15:8];
+        ram[p + 2] = v[23:16];
+        ram[p + 3] = 0;
+      }
+    } else {
+      for i: u32 in 0..256 { if i >= n { return; } p32(to + i * 4, video[from + i] & 0xFFFFFF); }
     }
   }
   proc fill_dots(to: u32, n: u32) {

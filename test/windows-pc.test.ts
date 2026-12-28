@@ -101,6 +101,39 @@ test('Windows PC: a program reads a file of its folder, and finds in a later run
   assert.equal(colour(last(again.run(SECOND)), 10, 10), 'ffff00');
 });
 
+test('Windows PC: a program finds the folder of a file whose .zip does not name the folder', async () => {
+  const program = windowed((p, paint) => {
+    const at = p.space(320);
+    paint(p.call('FindFirstFileA', 'pic*', at));
+    paint({ at }, 0, 0, 160);                          // the red of the colour is what the file is
+    paint({ at: at + 44 }, 0, 100, 160);               // the first letters of its name
+  });
+  const f = last((await running(zip([{ name: 'game/a.exe', bytes: program }, { name: 'game/pictures/small/one.bin', bytes: new Uint8Array(9) }]))).run(SECOND));
+  assert.deepEqual([colour(f, 0, 0), colour(f, 0, 199)], ['100000', '706963']); // FILE_ATTRIBUTE_DIRECTORY; p, i, c
+});
+
+test('Windows PC: what OpenGL draws comes to a window when the program shows it', async () => {
+  const p = new Program(known);
+  const dc = p.call('GetDC', p.call('CreateWindowExA', 0, 'STATIC', 'UGM', POPUP_VISIBLE_NOTIFY, 0, 0, 320, 200, 0, 0, 0, 0));
+  const form = new Uint8Array(40);
+  form.set([40, 0, 1, 0, 0x25, 0, 0, 0, 0, 32]);       // two pictures, of which one is shown, on a window
+  p.call('SetPixelFormat', dc, p.call('ChoosePixelFormat', dc, form), form);
+  p.call('wglMakeCurrent', dc, p.call('wglCreateContext', dc));
+  const f = (v: number): number => new Uint32Array(Float32Array.of(v).buffer)[0];
+  p.call('glClearColor', 0, 0, f(1), 0);
+  p.call('glClear', 0x4000);
+  p.call('glColor3f', f(1), 0, 0);
+  p.call('glRectf', f(-1), f(-1), 0, 0);               // the lower left quarter
+  p.call('Sleep', 1500);
+  p.call('SwapBuffers', dc);
+  p.call('Sleep', 60_000);
+  const s = await running(p.build());
+  const before = last(s.run(SECOND));
+  assert.notEqual(colour(before, 10, 190), 'ff0000');
+  const after = last(s.run(SECOND));
+  assert.deepEqual([colour(after, 10, 190), colour(after, 10, 10), colour(after, 310, 190), colour(after, 159, 100), colour(after, 160, 100)], ['ff0000', '0000ff', '0000ff', 'ff0000', '0000ff']);
+});
+
 test('Windows PC: a program that cannot go on says why, and one that ended says so', async () => {
   const said = async (more: (p: Program) => void): Promise<string> => {
     const p = new Program(new Map([...known, ['Anything', 'NOWHERE']]));

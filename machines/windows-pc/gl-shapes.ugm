@@ -1,0 +1,890 @@
+// OpenGL's shapes: the matrices that a corner's place goes through, light, fog, and what becomes of points, lines and polygons until
+// raster.ugm draws them. Direct3D's shapes go the same way from shape_step on.
+
+extend windows_pc {
+  // ----- matrices ---------------------------------------------------------------------------------------------------
+
+  // The three stacks: for models and the eye, for the picture's shape, and for textures. Numbers lie column by column.
+  const MX_MOST: u32[3] = [32, 10, 10];
+  mem mxs: u32[3 * 32 * 16];
+  mem mx_depth: u32[3];
+  mem mvp: u32[16];            // the second times the first
+  mem nm: u32[9];              // the inverse of the first's upper left 9 numbers, by which directions are turned_by
+  mem mby: u32[16];             // the matrix that is multiplied by
+  reg mx_stale: u1 = 1;
+  reg tx_matrix_on: u1;               // the texture matrix changes something
+  fn mx_at(m: u32) -> u32 { return (m << 9) + (mx_depth[m] << 4); }
+  fn dot3(a: u32, b: u32, c: u32, x: u32, y: u32, z: u32) -> u32 { return f32_add(f32_add(f32_mul(a, x), f32_mul(b, y)), f32_mul(c, z)); }
+  fn dot4(a: u32, b: u32, c: u32, d: u32, x: u32, y: u32, z: u32, w: u32) -> u32 { return f32_add(dot3(a, b, c, x, y, z), f32_mul(d, w)); }
+  proc begin_matrices() {
+    for m: u32 in 0..3 {
+      mx_depth[m] = 0;
+      for i: u32 in 0..16 { mxs[(m << 9) + i] = i % 5 == 0 ? ONE_32 : 0; }
+    }
+    mx_stale = 1;
+  }
+  mem mt: u32[16];
+  proc times_mb(at_n: u32) {   // the matrix there becomes itself times mby
+    for i: u32 in 0..16 { mt[i] = mxs[at_n + i]; }
+    for c: u32 in 0..4 {
+      for i: u32 in 0..4 {
+        mxs[at_n + (c << 2) + i] = dot4(mt[i], mt[i + 4], mt[i + 8], mt[i + 12], mby[c << 2], mby[(c << 2) + 1], mby[(c << 2) + 2], mby[(c << 2) + 3]);
+      }
+    }
+  }
+  proc set_mb_one() { for i: u32 in 0..16 { mby[i] = i % 5 == 0 ? ONE_32 : 0; } }
+  fn ratio(a: u64, b: u64) -> u32 { return f32_from_f64(f64_div(a, b)); }
+  fn gd(i: u32) -> u64 { return cat(ga[(i << 1) + 1], ga[i << 1]); }    // number i of those that a command has as doubles
+  proc matrix_command(op: u16) {
+    let m: u32 = gs[G_MATRIX_MODE] - 0x1700;
+    let at_n: u32 = mx_at(m);
+    mx_stale = 1;
+    match op {
+      glMatrixMode => { set_one_of(G_MATRIX_MODE, ga[0], 0x1700, 0x1702); }
+      glLoadIdentity => { for i: u32 in 0..16 { mxs[at_n + i] = i % 5 == 0 ? ONE_32 : 0; } }
+      glLoadMatrixf => { for i: u32 in 0..16 { mxs[at_n + i] = ga[i]; } }
+      glMultMatrixf => { for i: u32 in 0..16 { mby[i] = ga[i]; } times_mb(at_n); }
+      glPushMatrix => {
+        if mx_depth[m] + 1 == MX_MOST[m] { gl_fault(GL_OVERFLOW); return; }
+        for i: u32 in 0..16 { mxs[at_n + 16 + i] = mxs[at_n + i]; }
+        mx_depth[m] = mx_depth[m] + 1;
+      }
+      glPopMatrix => { if mx_depth[m] == 0 { gl_fault(GL_UNDERFLOW); return; } mx_depth[m] = mx_depth[m] - 1; }
+      glTranslatef => { for i: u32 in 0..4 { mxs[at_n + 12 + i] = dot4(mxs[at_n + i], mxs[at_n + 4 + i], mxs[at_n + 8 + i], mxs[at_n + 12 + i], ga[0], ga[1], ga[2], ONE_32); } }
+      glScalef => { for c: u32 in 0..3 { for i: u32 in 0..4 { mxs[at_n + (c << 2) + i] = f32_mul(mxs[at_n + (c << 2) + i], ga[c]); } } }
+      glRotatef => { set_mb_turn(ga[0], ga[1], ga[2], ga[3]); times_mb(at_n); }
+      glOrtho => {
+        if gd(0) == gd(1) || gd(2) == gd(3) || gd(4) == gd(5) { gl_fault(GL_VALUE); return; }
+        set_mb_one();
+        for i: u32 in 0..3 {
+          let a: u64 = gd(i << 1);
+          let b: u64 = gd((i << 1) + 1);
+          let d: u64 = f64_sub(b, a);
+          mby[i * 5] = ratio(i == 2 ? 0xC000000000000000 : 0x4000000000000000, d);
+          mby[12 + i] = ratio(f64_neg(f64_add(b, a)), d);
+        }
+        times_mb(at_n);
+      }
+      _ => {                   // glFrustum
+        if gd(0) == gd(1) || gd(2) == gd(3) || gd(4) == gd(5) || f64_lt(0, gd(4)) == 0 || f64_lt(0, gd(5)) == 0 { gl_fault(GL_VALUE); return; }
+        set_mb_one();
+        let two_sides: u64 = f64_add(gd(4), gd(4));
+        for i: u32 in 0..2 {
+          let a: u64 = gd(i << 1);
+          let b: u64 = gd((i << 1) + 1);
+          mby[i * 5] = ratio(two_sides, f64_sub(b, a));
+          mby[8 + i] = ratio(f64_add(b, a), f64_sub(b, a));
+        }
+        mby[10] = ratio(f64_neg(f64_add(gd(5), gd(4))), f64_sub(gd(5), gd(4)));
+        mby[14] = ratio(f64_neg(f64_mul(two_sides, gd(5))), f64_sub(gd(5), gd(4)));
+        mby[11] = 0xBF800000;
+        mby[15] = 0;
+        times_mb(at_n);
+      }
+    }
+  }
+  // mby becomes a turn by an angle in degrees about the direction x, y, z.
+  proc set_mb_turn(angle: u32, x: u32, y: u32, z: u32) {
+    set_mb_one();
+    let l: u32 = f32_sqrt(dot3(x, y, z, x, y, z));
+    if l == 0 { return; }
+    let r_: u64 = f64_mul(f64_from_f32(angle), 0x3F91DF46A2529D39);
+    let c: u32 = f32_from_f64(f64_cos(r_));
+    let s: u32 = f32_from_f64(f64_sin(r_));
+    let rest: u32 = f32_sub(ONE_32, c);
+    let ux: u32 = f32_div(x, l);
+    let uy: u32 = f32_div(y, l);
+    let uz: u32 = f32_div(z, l);
+    let xs: u32 = f32_mul(ux, s);
+    let ys: u32 = f32_mul(uy, s);
+    let zs: u32 = f32_mul(uz, s);
+    let xy: u32 = f32_mul(f32_mul(ux, uy), rest);
+    let yz: u32 = f32_mul(f32_mul(uy, uz), rest);
+    let zx: u32 = f32_mul(f32_mul(uz, ux), rest);
+    mby[0] = f32_add(f32_mul(f32_mul(ux, ux), rest), c);
+    mby[1] = f32_add(xy, zs);
+    mby[2] = f32_sub(zx, ys);
+    mby[4] = f32_sub(xy, zs);
+    mby[5] = f32_add(f32_mul(f32_mul(uy, uy), rest), c);
+    mby[6] = f32_add(yz, xs);
+    mby[8] = f32_add(zx, ys);
+    mby[9] = f32_sub(yz, xs);
+    mby[10] = f32_add(f32_mul(f32_mul(uz, uz), rest), c);
+  }
+  proc join_matrices() {
+    mx_stale = 0;
+    let p: u32 = mx_at(1);
+    let v: u32 = mx_at(0);
+    let t_n: u32 = mx_at(2);
+    for c: u32 in 0..4 {
+      for i: u32 in 0..4 {
+        mvp[(c << 2) + i] = dot4(mxs[p + i], mxs[p + i + 4], mxs[p + i + 8], mxs[p + i + 12], mxs[v + (c << 2)], mxs[v + (c << 2) + 1], mxs[v + (c << 2) + 2], mxs[v + (c << 2) + 3]);
+      }
+    }
+    var other: u1 = 0;
+    for i: u32 in 0..16 { if mxs[t_n + i] != (i % 5 == 0 ? ONE_32 : 0) { other = 1; } }
+    tx_matrix_on = other;
+    // The inverse, of which row i is the cross product of the other two columns.
+    for i: u32 in 0..3 {
+      let a: u32 = v + (i == 2 ? 0 : (i + 1) << 2);
+      let b: u32 = v + (i == 0 ? 8 : (i - 1) << 2);
+      nm[i * 3] = f32_sub(f32_mul(mxs[a + 1], mxs[b + 2]), f32_mul(mxs[a + 2], mxs[b + 1]));
+      nm[i * 3 + 1] = f32_sub(f32_mul(mxs[a + 2], mxs[b]), f32_mul(mxs[a], mxs[b + 2]));
+      nm[i * 3 + 2] = f32_sub(f32_mul(mxs[a], mxs[b + 1]), f32_mul(mxs[a + 1], mxs[b]));
+    }
+    let size: u32 = dot3(mxs[v], mxs[v + 1], mxs[v + 2], nm[0], nm[1], nm[2]);
+    if size[30:0] != 0 { for i: u32 in 0..9 { nm[i] = f32_div(nm[i], size); } }
+  }
+
+  // ----- corners ----------------------------------------------------------------------------------------------------
+
+  // A corner's words: its place as it is cut, its colours on both sides, its place in the texture, how much of its colour fog leaves,
+  // whether an edge begins there, its second colour, its place in a second texture, its place before the eye, where it is
+  // beside the planes that cut, and its place in the picture (y from the top), with 1 / w.
+  const VW: u32 = 40;
+  const V_COLOUR: u32 = 4;
+  const V_BACK: u32 = 8;
+  const V_TEX: u32 = 12;
+  const V_FOG: u32 = 16;
+  const V_EDGE: u32 = 17;
+  const V_SECOND: u32 = 18;    // three
+  const V_TEX2: u32 = 21;      // four
+  const V_EYE: u32 = 25;       // four
+  const V_CODE: u32 = 29;
+  const V_PX: u32 = 30;
+  const V_PY: u32 = 31;
+  const V_PZ: u32 = 32;
+  const V_RW: u32 = 33;
+  const CORNERS: u32 = 64;
+  mem gv: u32[CORNERS * VW];
+
+  reg pr_mode: u32;            // the kind of shape
+  reg pr_n: u32;               // how many corners it has had
+  reg pr_next: u32;            // the next place for a corner, 0 to 3
+  reg nd_eye: u1;              // corners need their place before the eye
+  reg nd_gen: u1;              // places in textures are counted
+  reg nd_planes: u32;          // planes that cut, a bit for each
+  reg gl_texture: u32;         // the texture that is on, plus 1
+  proc begin_shape() {
+    if ga[0] > 9 { gl_fault(GL_ENUM); return; }
+    if gl_in_shape == 1 { gl_fault(GL_OPERATION); return; }
+    ready_shape();
+    pr_mode = ga[0];
+    pr_n = 0;
+    pr_next = 0;
+    dash_n = 0;
+    gl_in_shape = 1;
+  }
+  proc ready_shape() {
+    if gl_stale == 1 { gl_stale = 0; tell_raster(); }
+    if mx_stale == 1 { join_matrices(); }
+    var planes: u32 = 0;
+    for i: u32 in 0..6 { if gs[G_CLIP_ON + i] == 1 { planes = planes | (1 << i); } }
+    nd_planes = planes;
+    let gen: u1 = gl_texture != 0 && (gs[G_GEN_ON] | gs[G_GEN_ON + 1] | gs[G_GEN_ON + 2] | gs[G_GEN_ON + 3]) != 0;
+    nd_gen = gen;
+    nd_eye = planes != 0 || gs[G_LIGHTING] == 1 || gs[G_FOG] == 1 || gen == 1;
+  }
+  // Where corner k of the shape is kept: three places are enough for most, and four for those that need more of the last.
+  fn place_of(k_n: u32) -> u32 {
+    if k_n == 0 || pr_mode == 0 || pr_mode == 1 { return k_n & 1; }
+    return pr_mode == 6 || pr_mode == 2 ? 1 + (k_n & 1) : (pr_mode == 9 ? 1 + (k_n - 1) % 3 : k_n & 3);
+  }
+  // A corner at the place in ga.
+  proc corner() {
+    if gl_in_shape == 0 { return; }
+    let s: u32 = place_of(pr_n);
+    make_corner(s);
+    pr_n = pr_n + 1;
+    join_corner(s);
+  }
+  proc make_corner(s: u32) {
+    let v: u32 = s * VW;
+    let x: u32 = ga[0];
+    let y: u32 = ga[1];
+    let z: u32 = ga[2];
+    let w: u32 = ga[3];
+    for i: u32 in 0..4 { gv[v + i] = dot4(mvp[i], mvp[4 + i], mvp[8 + i], mvp[12 + i], x, y, z, w); }
+    if nd_eye == 1 {
+      let m: u32 = mx_at(0);
+      for i: u32 in 0..4 { gv[v + V_EYE + i] = dot4(mxs[m + i], mxs[m + 4 + i], mxs[m + 8 + i], mxs[m + 12 + i], x, y, z, w); }
+    }
+    gv[v + V_EDGE] = pr_mode == 4 || pr_mode == 7 || pr_mode == 9 ? gs[G_EDGE] : 1;
+    gv[v + V_FOG] = ONE_32;
+    let far_n: u32 = gv[v + V_EYE + 2];
+    if gs[G_FOG] == 1 { gv[v + V_FOG] = fg_by_dot == 1 ? far_n : fog_left(far_n & 0x7FFFFFFF); }
+    if gs[G_LIGHTING] == 1 { light_corner(v); } else { for i: u32 in 0..4 { gv[v + V_COLOUR + i] = f32_part(gs[G_COLOR + i]); gv[v + V_BACK + i] = gv[v + V_COLOUR + i]; } }
+    if gs[G_FOG] == 1 && fg_on == 0 {
+      for i: u32 in 0..3 {
+        gv[v + V_COLOUR + i] = in_fog(gv[v + V_COLOUR + i], i, gv[v + V_FOG]);
+        gv[v + V_BACK + i] = in_fog(gv[v + V_BACK + i], i, gv[v + V_FOG]);
+      }
+    }
+    if gl_texture != 0 { place_in_texture(v); }
+    gv[v + V_CODE] = code_of(v);
+  }
+  fn in_fog(c: u32, i: u32, left: u32) -> u32 { return f32_add(f32_mul(c, left), f32_mul(f32_part(gs[G_FOG_COLOR + i]), f32_sub(ONE_32, left))); }
+  // How much of a colour fog leaves at a distance.
+  fn fog_left(d: u32) -> u32 {
+    let k_: u32 = f32_mul(gs[G_FOG_DENSITY], d);
+    match gs[G_FOG_MODE] {
+      0x2601 => { return f32_part(f32_div(f32_sub(gs[G_FOG_END], d), f32_sub(gs[G_FOG_END], gs[G_FOG_START]))); }
+      0x800 => { return f32_part(f32_from_f64(f64_exp_of(f64_neg(f64_from_f32(k_))))); }
+      _ => { return f32_part(f32_from_f64(f64_exp_of(f64_neg(f64_from_f32(f32_mul(k_, k_)))))); }
+    }
+  }
+  proc place_in_texture(v: u32) {
+    for i: u32 in 0..4 {
+      var t_n: u32 = gs[G_TEXCOORD + i];
+      if nd_gen == 1 && gs[G_GEN_ON + i] == 1 {
+        let q: u32 = i << 2;
+        match gs[G_GEN_MODE + i] {
+          0x2401 => { t_n = dot4(gs[G_GEN_OBJECT + q], gs[G_GEN_OBJECT + q + 1], gs[G_GEN_OBJECT + q + 2], gs[G_GEN_OBJECT + q + 3], ga[0], ga[1], ga[2], ga[3]); }
+          0x2400 => { t_n = dot4(gs[G_GEN_EYE + q], gs[G_GEN_EYE + q + 1], gs[G_GEN_EYE + q + 2], gs[G_GEN_EYE + q + 3], gv[v + V_EYE], gv[v + V_EYE + 1], gv[v + V_EYE + 2], gv[v + V_EYE + 3]); }
+          _ => { if i < 2 { t_n = on_sphere(v, i); } }
+        }
+      }
+      gv[v + V_TEX + i] = t_n;
+    }
+    if tx_matrix_on == 1 {
+      let m: u32 = mx_at(2);
+      let a: u32 = gv[v + V_TEX];
+      let b: u32 = gv[v + V_TEX + 1];
+      let c: u32 = gv[v + V_TEX + 2];
+      let d: u32 = gv[v + V_TEX + 3];
+      for i: u32 in 0..4 { gv[v + V_TEX + i] = dot4(mxs[m + i], mxs[m + 4 + i], mxs[m + 8 + i], mxs[m + 12 + i], a, b, c, d); }
+    }
+  }
+  // The normal, turned_by as the model is: part i of it. (nrx, nry, nz: after its length was made 1, when that is asked for.)
+  fn turned_by(i: u32) -> u32 { return dot3(nm[i], nm[3 + i], nm[6 + i], gs[G_NORMAL], gs[G_NORMAL + 1], gs[G_NORMAL + 2]); }
+  reg nrx: u32;
+  reg nry: u32;
+  reg nz: u32;
+  proc turn_normal() {
+    let x: u32 = turned_by(0);
+    let y: u32 = turned_by(1);
+    let z: u32 = turned_by(2);
+    let l: u32 = gs[G_NORMALIZE] == 1 ? f32_sqrt(dot3(x, y, z, x, y, z)) : ONE_32;
+    nrx = l == 0 ? x : f32_div(x, l);
+    nry = l == 0 ? y : f32_div(y, l);
+    nz = l == 0 ? z : f32_div(z, l);
+  }
+  // Where a ball that mirrors shows the direction in which the corner mirrors the eye's.
+  fn on_sphere(v: u32, i: u32) -> u32 {
+    let ex: u32 = gv[v + V_EYE];
+    let ey: u32 = gv[v + V_EYE + 1];
+    let ez: u32 = gv[v + V_EYE + 2];
+    let l: u32 = f32_sqrt(dot3(ex, ey, ez, ex, ey, ez));
+    let x: u32 = turned_by(0);
+    let y: u32 = turned_by(1);
+    let z: u32 = turned_by(2);
+    let nl: u32 = gs[G_NORMALIZE] == 1 ? f32_sqrt(dot3(x, y, z, x, y, z)) : ONE_32;
+    let ux: u32 = f32_div(ex, l);
+    let uy: u32 = f32_div(ey, l);
+    let uz: u32 = f32_div(ez, l);
+    let ax: u32 = f32_div(x, nl);
+    let ay: u32 = f32_div(y, nl);
+    let az: u32 = f32_div(z, nl);
+    let twice: u32 = f32_mul(0x40000000, dot3(ax, ay, az, ux, uy, uz));
+    let rx: u32 = f32_sub(ux, f32_mul(twice, ax));
+    let ry: u32 = f32_sub(uy, f32_mul(twice, ay));
+    let rz: u32 = f32_add(f32_sub(uz, f32_mul(twice, az)), ONE_32);
+    let m: u32 = f32_mul(0x40000000, f32_sqrt(dot3(rx, ry, rz, rx, ry, rz)));
+    return f32_add(f32_div(i == 0 ? rx : ry, m), HALF_32);
+  }
+
+  // ----- light ------------------------------------------------------------------------------------------------------
+
+  // Where a light's or a material's numbers begin among its own.
+  fn light_place(name: u32) -> u32 {
+    match name {
+      0x1200 => { return 0; }
+      0x1201 => { return 4; }
+      0x1202 => { return 8; }
+      0x1203 => { return 12; }
+      0x1204 => { return 16; }
+      _ => { return 19 + name - 0x1205; }
+    }
+  }
+  fn material_place(name: u32) -> u32 {
+    match name {
+      0x1200 => { return 0; }
+      0x1201 | 0x1602 => { return 4; }
+      0x1202 => { return 8; }
+      0x1600 => { return 12; }
+      0x1601 => { return 16; }
+      0x1603 => { return 17; }
+      _ => { return 20; }
+    }
+  }
+  proc light_command(op: u16) {
+    let a: u32 = ga[0];
+    match op {
+      glMaterialfv => {
+        let m: u32 = material_place(ga[1]);
+        if (a != 0x404 && a != 0x405 && a != 0x408) || m == 20 { gl_fault(GL_ENUM); return; }
+        if m == 16 && (ga[2][31] == 1 || f32_lt(0x43000000, ga[2]) == 1) { gl_fault(GL_VALUE); return; }
+        for f: u32 in 0..2 {
+          if a != (f == 0 ? 0x405 : 0x404) {
+            let at_n: u32 = G_MATERIAL + f * 20;
+            for i: u32 in 0..4 { if i + 2 < ga_n { gs[at_n + m + i] = ga[2 + i]; if ga[1] == 0x1602 { gs[at_n + i] = ga[2 + i]; } } }
+          }
+        }
+      }
+      glLightfv => {
+        if a < 0x4000 || a > 0x4007 || ga[1] < 0x1200 || ga[1] > 0x1209 { gl_fault(GL_ENUM); return; }
+        let at_n: u32 = G_LIGHTS + (a - 0x4000) * 24 + light_place(ga[1]);
+        let m: u32 = mx_at(0);
+        match ga[1] {
+          0x1203 => { for i: u32 in 0..4 { gs[at_n + i] = dot4(mxs[m + i], mxs[m + 4 + i], mxs[m + 8 + i], mxs[m + 12 + i], ga[2], ga[3], ga[4], ga[5]); } }
+          0x1204 => { for i: u32 in 0..3 { gs[at_n + i] = dot3(mxs[m + i], mxs[m + 4 + i], mxs[m + 8 + i], ga[2], ga[3], ga[4]); } }
+          0x1200 | 0x1201 | 0x1202 => { for i: u32 in 0..4 { gs[at_n + i] = ga[2 + i]; } }
+          _ => {
+            if ga[2][31] == 1 || (ga[1] == 0x1205 && f32_lt(0x43000000, ga[2]) == 1) || (ga[1] == 0x1206 && f32_lt(0x42B40000, ga[2]) == 1 && ga[2] != 0x43340000) { gl_fault(GL_VALUE); return; }
+            gs[at_n] = ga[2];
+          }
+        }
+      }
+      glLightModelfv => {
+        match a {
+          0xB51 => { gs[G_LOCAL_VIEWER] = zext(ga[1][30:0] != 0, 32); }
+          0xB52 => { gs[G_TWO_SIDE] = zext(ga[1][30:0] != 0, 32); }
+          0xB53 => { for i: u32 in 0..4 { gs[G_AMBIENT + i] = ga[1 + i]; } }
+          _ => { gl_fault(GL_ENUM); }
+        }
+      }
+      _ => {                   // glColorMaterial
+        if (a != 0x404 && a != 0x405 && a != 0x408) || (ga[1] != 0x1602 && material_place(ga[1]) > 12) { gl_fault(GL_ENUM); return; }
+        gs[G_CM_FACE] = a;
+        gs[G_CM_MODE] = ga[1];
+        if gs[G_COLOR_MATERIAL] == 1 { colour_material(); }
+      }
+    }
+  }
+  // The material takes the colour.
+  proc colour_material() {
+    let m: u32 = material_place(gs[G_CM_MODE]);
+    for f: u32 in 0..2 {
+      if gs[G_CM_FACE] != (f == 0 ? 0x405 : 0x404) {
+        for i: u32 in 0..4 {
+          gs[G_MATERIAL + f * 20 + m + i] = gs[G_COLOR + i];
+          if gs[G_CM_MODE] == 0x1602 { gs[G_MATERIAL + f * 20 + i] = gs[G_COLOR + i]; }
+        }
+      }
+    }
+  }
+  mem lc: u32[8];              // the sums for the colours of both sides
+  proc light_corner(v: u32) {
+    turn_normal();
+    let sides: u32 = 1 + gs[G_TWO_SIDE];
+    for f: u32 in 0..2 {
+      let m: u32 = G_MATERIAL + f * 20;
+      for i: u32 in 0..3 { lc[(f << 2) + i] = f32_add(gs[m + 12 + i], f32_mul(gs[m + i], gs[G_AMBIENT + i])); }
+      lc[(f << 2) + 3] = gs[m + 7];
+    }
+    for l: u32 in 0..8 { if gs[G_LIGHT_ON + l] == 1 { add_light(v, G_LIGHTS + l * 24, sides); } }
+    for i: u32 in 0..4 {
+      gv[v + V_COLOUR + i] = f32_part(lc[i]);
+      gv[v + V_BACK + i] = sides == 2 ? f32_part(lc[4 + i]) : f32_part(lc[i]);
+    }
+  }
+  proc add_light(v: u32, l: u32, sides: u32) {
+    let ew: u32 = gv[v + V_EYE + 3];
+    let ex: u32 = ew == ONE_32 ? gv[v + V_EYE] : f32_div(gv[v + V_EYE], ew);
+    let ey: u32 = ew == ONE_32 ? gv[v + V_EYE + 1] : f32_div(gv[v + V_EYE + 1], ew);
+    let ez: u32 = ew == ONE_32 ? gv[v + V_EYE + 2] : f32_div(gv[v + V_EYE + 2], ew);
+    // The direction to the light, and what its distance and its cone leave of it.
+    var x: u32 = gs[l + 12];
+    var y: u32 = gs[l + 13];
+    var z: u32 = gs[l + 14];
+    let pw_: u32 = gs[l + 15];
+    let near_n: u1 = pw_[30:0] != 0;
+    if near_n == 1 {
+      if pw_ != ONE_32 { x = f32_div(x, pw_); y = f32_div(y, pw_); z = f32_div(z, pw_); }
+      x = f32_sub(x, ex);
+      y = f32_sub(y, ey);
+      z = f32_sub(z, ez);
+    }
+    let d: u32 = f32_sqrt(dot3(x, y, z, x, y, z));
+    if d[30:0] != 0 {
+      let one_by: u32 = f32_div(ONE_32, d);
+      x = f32_mul(x, one_by);
+      y = f32_mul(y, one_by);
+      z = f32_mul(z, one_by);
+    }
+    var much: u32 = ONE_32;
+    if near_n == 1 {
+      if gs[l + 21] != ONE_32 || gs[l + 22][30:0] != 0 || gs[l + 23][30:0] != 0 {
+        much = f32_div(ONE_32, f32_add(gs[l + 21], f32_mul(d, f32_add(gs[l + 22], f32_mul(d, gs[l + 23])))));
+      }
+    }
+    if gs[l + 20] != 0x43340000 {
+      let sx: u32 = gs[l + 16];
+      let sy: u32 = gs[l + 17];
+      let sz: u32 = gs[l + 18];
+      let sl_: u32 = f32_sqrt(dot3(sx, sy, sz, sx, sy, sz));
+      let along: u32 = f32_neg(f32_div(dot3(x, y, z, sx, sy, sz), sl_));
+      let narrow: u32 = f32_from_f64(f64_cos(f64_mul(f64_from_f32(gs[l + 20]), 0x3F91DF46A2529D39)));
+      if f32_lt(along, narrow) == 1 { return; }
+      if gs[l + 19][30:0] != 0 { much = f32_mul(much, f32_pow(along, gs[l + 19])); }
+    }
+    // The direction halfway between those to the light and to the eye.
+    var hx: u32 = x;
+    var hy: u32 = y;
+    var hz: u32 = f32_add(z, ONE_32);
+    if gs[G_LOCAL_VIEWER] == 1 {
+      let el: u32 = f32_sqrt(dot3(ex, ey, ez, ex, ey, ez));
+      hx = f32_sub(x, f32_div(ex, el));
+      hy = f32_sub(y, f32_div(ey, el));
+      hz = f32_sub(z, f32_div(ez, el));
+    }
+    let hl: u32 = f32_sqrt(dot3(hx, hy, hz, hx, hy, hz));
+    let nl: u32 = dot3(nrx, nry, nz, x, y, z);
+    let nh: u32 = f32_div(dot3(nrx, nry, nz, hx, hy, hz), hl);
+    for f: u32 in 0..2 {
+      if f < sides {
+        let m: u32 = G_MATERIAL + f * 20;
+        let side_l: u32 = f == 0 ? nl : f32_neg(nl);
+        let side_h: u32 = f == 0 ? nh : f32_neg(nh);
+        let lit: u1 = f32_lt(0, side_l);
+        var gloss: u32 = 0;
+        if lit == 1 && f32_lt(0, side_h) == 1 { gloss = gs[m + 16][30:0] == 0 ? ONE_32 : f32_pow(f32_part(side_h), gs[m + 16]); }
+        else if lit == 1 && gs[m + 16][30:0] == 0 { gloss = ONE_32; }
+        for i: u32 in 0..3 {
+          var c: u32 = f32_mul(gs[m + i], gs[l + i]);
+          if lit == 1 {
+            c = f32_add(c, f32_mul(side_l, f32_mul(gs[m + 4 + i], gs[l + 4 + i])));
+            if gloss != 0 { c = f32_add(c, f32_mul(gloss, f32_mul(gs[m + 8 + i], gs[l + 8 + i]))); }
+          }
+          lc[(f << 2) + i] = f32_add(lc[(f << 2) + i], f32_mul(much, c));
+        }
+      }
+    }
+  }
+
+  // ----- corners joined to shapes -----------------------------------------------------------------------------------
+
+  // The shape that is being drawn: a point (1), a line (2) or a polygon (3), the corners that it has, whether an edge goes from each to
+  // the next, and the corner whose colour it has when it has one colour.
+  reg pg_kind: u2;
+  reg pg_state: u3;
+  reg pg_n: u32;
+  reg pg_i: u32;
+  reg pg_flat: u32;
+  reg pg_code: u32;            // the planes by which it is still to be cut
+  reg pg_next: u32;            // the next place for a corner that cutting makes
+  reg pg_side: u32;            // 0 its front is seen, or V_BACK - V_COLOUR
+  mem pi: u32[32];
+  mem pe: u1[32];
+  mem pj: u32[32];
+  mem pf: u1[32];
+  proc new_shape(kind: u2, n: u32, a: u32, b: u32, c: u32, d: u32, flat_n: u32, edge_on: u4) {
+    pg_kind = kind;
+    pg_state = 0;
+    pg_n = n;
+    pi[0] = a;
+    pi[1] = b;
+    pi[2] = c;
+    pi[3] = d;
+    pe[0] = edge_on[0] & gv[a * VW + V_EDGE][0];
+    pe[1] = edge_on[1] & gv[b * VW + V_EDGE][0];
+    pe[2] = edge_on[2] & gv[c * VW + V_EDGE][0];
+    pe[3] = edge_on[3] & gv[d * VW + V_EDGE][0];
+    pg_flat = flat_n;
+  }
+  // Corner s has come: when it ends a shape, that is drawn.
+  proc join_corner(s: u32) {
+    let n: u32 = pr_n;
+    let before: u32 = n < 2 ? 0 : place_of(n - 2);
+    match pr_mode {
+      0 => { new_shape(1, 1, s, s, s, s, s, 0); }
+      1 => { if n[0] == 0 { dash_n = 0; new_shape(2, 2, before, s, s, s, s, 15); } }
+      2 | 3 => { if n > 1 { new_shape(2, 2, before, s, s, s, s, 15); } }
+      4 => { if n == 3 { new_shape(3, 3, 0, 1, 2, 2, 2, 15); pr_n = 0; } }
+      5 => { if n > 2 { if n[0] == 1 { new_shape(3, 3, (s - 2) & 3, before, s, s, s, 15); } else { new_shape(3, 3, before, (s - 2) & 3, s, s, s, 15); } } }
+      6 => { if n > 2 { new_shape(3, 3, 0, before, s, s, s, 15); } }
+      7 => { if n == 4 { new_shape(3, 4, 0, 1, 2, 3, 3, 15); pr_n = 0; } }
+      8 => { if n > 3 && n[0] == 0 { new_shape(3, 4, (s - 3) & 3, (s - 2) & 3, s, before, s, 15); } }
+      _ => {
+        // The last triangle of a polygon is drawn when it is known whether another follows, since its last edge is one of the polygon.
+        if n > 3 { poly_part(n - 2, 0); }
+      }
+    }
+  }
+  // The triangle of corners 0, k - 1 and k of a polygon.
+  proc poly_part(k_n: u32, last: u1) { new_shape(3, 3, 0, place_of(k_n - 1), place_of(k_n), 0, 0, cat(1'd0, last, 1'd1, k_n == 2)); }
+  proc end_shape() {
+    if gl_in_shape == 0 { gl_fault(GL_OPERATION); return; }
+    gl_in_shape = 0;
+    if pr_mode == 2 && pr_n > 2 { new_shape(2, 2, place_of(pr_n - 1), 0, 0, 0, 0, 15); }
+    if pr_mode == 9 && pr_n > 2 { poly_part(pr_n - 1, 1); }
+  }
+
+  // ----- a shape cut and drawn --------------------------------------------------------------------------------------
+
+  // On which side of the planes that bound what is seen a corner lies: bits 5..0 left, right, below, above, before, behind;
+  // 9..6 the first four, 16 times as far out: only a shape that goes beyond these is cut at the sides, since raster.ugm draws
+  // no dot outside; 15..10 the program's own planes.
+  reg near_zero: u1;           // what is seen begins at depth 0, as in Direct3D, not at -w
+  const FAR_OUT: u32 = 0x41800000;
+  fn beside(v: u32, plane: u32) -> u32 {
+    let w: u32 = gv[v + 3];
+    match plane {
+      0 => { return f32_add(gv[v], w); }
+      1 => { return f32_sub(w, gv[v]); }
+      2 => { return f32_add(gv[v + 1], w); }
+      3 => { return f32_sub(w, gv[v + 1]); }
+      4 => { return near_zero == 1 ? gv[v + 2] : f32_add(gv[v + 2], w); }
+      5 => { return f32_sub(w, gv[v + 2]); }
+      6 => { return f32_add(gv[v], f32_mul(FAR_OUT, w)); }
+      7 => { return f32_sub(f32_mul(FAR_OUT, w), gv[v]); }
+      8 => { return f32_add(gv[v + 1], f32_mul(FAR_OUT, w)); }
+      9 => { return f32_sub(f32_mul(FAR_OUT, w), gv[v + 1]); }
+      _ => {
+        let p: u32 = G_CLIP + ((plane - 10) << 2);
+        return dot4(gs[p], gs[p + 1], gs[p + 2], gs[p + 3], gv[v + V_EYE], gv[v + V_EYE + 1], gv[v + V_EYE + 2], gv[v + V_EYE + 3]);
+      }
+    }
+  }
+  fn code_of(v: u32) -> u32 {
+    var c: u32 = 0;
+    for i: u32 in 0..16 { if i < 10 || (nd_planes >> (i - 10))[0] == 1 { if f32_lt(beside(v, i), 0) == 1 { c = c | (1 << i); } } }
+    return c;
+  }
+  proc shape_step() {
+    match pg_state {
+      0 => {
+        var any: u32 = 0;
+        var all: u32 = 0xFFFF;
+        for i: u32 in 0..4 { if i < pg_n { let c: u32 = gv[pi[i] * VW + V_CODE]; any = any | c; all = all & c; } }
+        if all != 0 || (pg_kind == 1 && any != 0) { pg_kind = 0; return; }
+        // OpenGL's shapes are cut at the edges of the view. For Direct3D those far outside it do, since the rows end at its edges.
+        pg_code = any & (by_direct3d == 1 ? 0xFFF0 : 0xFC3F);
+        pg_next = 8;
+        pg_state = pg_code == 0 ? 2 : 1;
+      }
+      1 => { if pg_kind == 2 { cut_line(); } else { cut_polygon(); } if pg_n < zext(pg_kind, 32) { pg_kind = 0; } else if pg_code == 0 { pg_state = 2; } }
+      2 => { place_corners(); pg_state = 3; }
+      3 => { face_shape(); }
+      _ => { draw_part(); }
+    }
+  }
+  fn lowest(v: u32) -> u32 { for i: u32 in 0..16 { if (v >> i)[0] == 1 { return i; } } return 0; }
+  // A new corner between a and b, t of the way.
+  proc between(a: u32, b: u32, t_n: u32, to: u32) {
+    for i: u32 in 0..29 {
+      let p: u32 = gv[a * VW + i];
+      gv[to * VW + i] = i == V_EDGE ? p : f32_add(p, f32_mul(t_n, f32_sub(gv[b * VW + i], p)));
+    }
+  }
+  proc cut_line() {
+    let plane: u32 = lowest(pg_code);
+    pg_code = pg_code & (pg_code - 1);
+    let da: u32 = beside(pi[0] * VW, plane);
+    let db: u32 = beside(pi[1] * VW, plane);
+    let a_out: u1 = f32_lt(da, 0);
+    let b_out: u1 = f32_lt(db, 0);
+    if a_out == 1 && b_out == 1 { pg_n = 0; return; }
+    if a_out == b_out { return; }
+    if a_out == 1 { between(pi[0], pi[1], f32_div(da, f32_sub(da, db)), pg_next); pi[0] = pg_next; }
+    else { between(pi[1], pi[0], f32_div(db, f32_sub(db, da)), pg_next); pi[1] = pg_next; }
+    pg_next = pg_next + 1;
+  }
+  proc cut_polygon() {
+    let plane: u32 = lowest(pg_code);
+    pg_code = pg_code & (pg_code - 1);
+    for i: u32 in 0..24 { pj[i] = pi[i]; pf[i] = pe[i]; }
+    let n: u32 = pg_n;
+    var m: u32 = 0;
+    var da: u32 = beside(pj[n - 1] * VW, plane);
+    // Each edge ends at corner i. A shape is drawn as triangles from its first corner, so which one comes first can be seen.
+    for i: u32 in 0..24 {
+      if i < n {
+        let l: u32 = i == 0 ? n - 1 : i - 1;
+        let a: u32 = pj[l];
+        let b: u32 = pj[i];
+        let db: u32 = beside(b * VW, plane);
+        let a_out: u1 = f32_lt(da, 0);
+        let b_out: u1 = f32_lt(db, 0);
+        if a_out != b_out && pg_next < CORNERS {
+          // Always from the side that is kept, so that two shapes that share an edge are cut alike.
+          if a_out == 0 { between(a, b, f32_div(da, f32_sub(da, db)), pg_next); } else { between(b, a, f32_div(db, f32_sub(db, da)), pg_next); }
+          pi[m] = pg_next;
+          pe[m] = a_out == 0 ? 1 : pf[l];       // the edge along the cut is one of the shape
+          m = m + 1;
+          pg_next = pg_next + 1;
+        }
+        if b_out == 0 {
+          pi[m] = b;
+          pe[m] = pf[i];
+          m = m + 1;
+        }
+        da = db;
+      }
+    }
+    pg_n = m;
+  }
+  // The viewport: its middle, half its size, and the depths.
+  reg vp_x: u32;
+  reg vp_y: u32;
+  reg vp_w: u32;
+  reg vp_h: u32;
+  reg vp_near: u32;
+  reg vp_deep: u32;
+  proc place_corners() {
+    for i: u32 in 0..24 {
+      if i < pg_n {
+        let v: u32 = pi[i] * VW;
+        let w: u32 = gv[v + 3];
+        let by: u32 = w == ONE_32 ? ONE_32 : f32_div(ONE_32, w);
+        gv[v + V_PX] = f32_add(vp_x, f32_mul(vp_w, f32_mul(gv[v], by)));
+        gv[v + V_PY] = f32_sub(vp_y, f32_mul(vp_h, f32_mul(gv[v + 1], by)));
+        gv[v + V_PZ] = f32_add(vp_near, f32_mul(vp_deep, f32_mul(gv[v + 2], by)));
+        gv[v + V_RW] = by;
+      }
+    }
+  }
+  proc face_shape() {
+    pg_i = 0;
+    pg_side = 0;
+    pg_state = 4;
+    ra_offset = 0;
+    if gs[G_RENDER_MODE] != 0x1C00 && by_direct3d == 0 { note_shape(); pg_kind = 0; return; }
+    if pg_kind != 3 { return; }
+    var area: u32 = 0;
+    for i: u32 in 0..24 {
+      if i < pg_n {
+        let a: u32 = pi[i] * VW;
+        let b: u32 = pi[i + 1 == pg_n ? 0 : i + 1] * VW;
+        area = f32_add(area, f32_sub(f32_mul(gv[a + V_PX], gv[b + V_PY]), f32_mul(gv[b + V_PX], gv[a + V_PY])));
+      }
+    }
+    if by_direct3d == 1 {
+      if area[30:0] == 0 || (sd_cull == 2 && area[31] == 0) || (sd_cull == 3 && area[31] == 1) { pg_kind = 0; return; }
+      pg_state = sd_fill == 1 ? 6 : (sd_fill == 2 ? 5 : 4);
+      return;
+    }
+    // y grows downwards here, so that a turn to the left has an area below 0.
+    let front: u1 = area[31] == zext(gs[G_FRONT_FACE] == 0x901, 1);
+    if gs[G_CULL] == 1 && (gs[G_CULL_FACE] == 0x408 || (gs[G_CULL_FACE] == 0x404) == (front == 1)) { pg_kind = 0; return; }
+    if gs[G_LIGHTING] == 1 && gs[G_TWO_SIDE] == 1 && front == 0 { pg_side = V_BACK - V_COLOUR; }
+    let mode: u32 = gs[G_POLYGON_MODE + (front == 1 ? 0 : 1)];
+    pg_state = mode == 0x1B02 ? 4 : (mode == 0x1B01 ? 5 : 6);
+    if gs[mode == 0x1B02 ? G_OFFSET_FILL : (mode == 0x1B01 ? G_OFFSET_LINE : G_OFFSET_POINT)] == 1 { ra_offset = 1; }
+  }
+  // Has the next part of the shape drawn: a triangle, an edge or a corner.
+  proc draw_part() {
+    let i: u32 = pg_i;
+    pg_i = i + 1;
+    if pg_kind == 1 { draw_point(pi[0]); pg_kind = 0; return; }
+    if pg_kind == 2 { draw_line(pi[0], pi[1]); pg_kind = 0; return; }
+    if pg_state == 4 {
+      if i + 2 >= pg_n { pg_kind = 0; return; }
+      draw_triangle(pi[0], pi[i + 1], pi[i + 2]);
+    } else {
+      if i >= pg_n { pg_kind = 0; return; }
+      if pe[i] == 1 { if pg_state == 5 { draw_line(pi[i], pi[i + 1 == pg_n ? 0 : i + 1]); } else { draw_point(pi[i]); } }
+    }
+  }
+  proc clip_plane() {
+    let i: u32 = ga[0] - 0x3000;
+    if i > 5 { gl_fault(GL_ENUM); return; }
+    // The plane as it lies before the eye: its numbers times the inverse of the matrix.
+    join_matrices();
+    let v: u32 = mx_at(0);
+    let x: u32 = dot3(ga[1], ga[2], ga[3], nm[0], nm[3], nm[6]);
+    let y: u32 = dot3(ga[1], ga[2], ga[3], nm[1], nm[4], nm[7]);
+    let z: u32 = dot3(ga[1], ga[2], ga[3], nm[2], nm[5], nm[8]);
+    gs[G_CLIP + (i << 2)] = x;
+    gs[G_CLIP + (i << 2) + 1] = y;
+    gs[G_CLIP + (i << 2) + 2] = z;
+    gs[G_CLIP + (i << 2) + 3] = f32_sub(ga[4], dot3(x, y, z, mxs[v + 12], mxs[v + 13], mxs[v + 14]));
+  }
+  // The planes and modes by which places in textures are counted.
+  proc texture_way() {
+    let i: u32 = ga[0] - 0x2000;
+    if i > 3 { gl_fault(GL_ENUM); return; }
+    match ga[1] {
+      0x2500 => {
+        let v: u32 = f32_int(ga[2]);
+        if v < 0x2400 || v > 0x2402 || (v == 0x2402 && i > 1) { gl_fault(GL_ENUM); return; }
+        gs[G_GEN_MODE + i] = v;
+      }
+      0x2501 => { for j: u32 in 0..4 { gs[G_GEN_OBJECT + (i << 2) + j] = ga[2 + j]; } }
+      0x2502 => {
+        let to: u32 = ga[0];
+        for j: u32 in 0..4 { ga[1 + j] = ga[2 + j]; }
+        ga[0] = 0x3000;
+        let k0: u32 = gs[G_CLIP];
+        let k1: u32 = gs[G_CLIP + 1];
+        let k2: u32 = gs[G_CLIP + 2];
+        let k3: u32 = gs[G_CLIP + 3];
+        clip_plane();
+        for j: u32 in 0..4 { gs[G_GEN_EYE + ((to - 0x2000) << 2) + j] = gs[G_CLIP + j]; }
+        gs[G_CLIP] = k0;
+        gs[G_CLIP + 1] = k1;
+        gs[G_CLIP + 2] = k2;
+        gs[G_CLIP + 3] = k3;
+      }
+      _ => { gl_fault(GL_ENUM); }
+    }
+  }
+
+  // ----- corners from arrays, and rectangles ------------------------------------------------------------------------
+
+  reg so_kind: u3;
+  const SO_RECT: u3 = 1;
+  const SO_ARRAYS: u3 = 2;
+  const SO_ONE: u3 = 3;        // one corner of the arrays
+  const SO_CURVE: u3 = 4;      // gl-curves.ugm
+  const SO_MESH: u3 = 5;
+  reg so_i: u32;
+  reg sc_from_n: u32;
+  reg sc_from_at: u32;
+  reg so_as: u32;
+  mem so_v: u32[8];
+  proc set_array(i: u32, size: u32, kind: u32, stride: u32, p: u32) {
+    if stride[31] == 1 || size == 0 || size > 4 || (i == 0 && size < 2) || (i == 2 && size < 3) { gl_fault(GL_VALUE); return; }
+    if kind < 0x1400 || (kind > 0x1406 && kind != 0x140A) { gl_fault(GL_ENUM); return; }
+    let q: u32 = G_ARRAYS + (i << 2);
+    gs[q] = size;
+    gs[q + 1] = kind;
+    gs[q + 2] = stride;
+    gs[q + 3] = p;
+  }
+  // GL_FORM's number for a kind of numbers.
+  fn kind_named(v: u32) -> u32 {
+    match v {
+      0x1400 => { return 5; }
+      0x1401 => { return 6; }
+      0x1402 => { return 4; }
+      0x1403 => { return 7; }
+      0x1404 => { return 3; }
+      0x1405 => { return 8; }
+      0x1406 => { return 1; }
+      _ => { return 2; }
+    }
+  }
+  // glInterleavedArrays' forms: bits 3..0 how many numbers of a place in a texture, 7..4 of a colour, 8 the colour has bytes, 9 a normal,
+  // 12..10 of a place.
+  const MADE: u13[14] = [
+    13'h0800, 13'h0C00, 13'h0940, 13'h0D40, 13'h0C30, 13'h0E00, 13'h0E40, 13'h0C02, 13'h1004, 13'h0D42, 13'h0C32, 13'h0E02, 13'h0E42, 13'h1244
+  ];
+  proc interleaved() {
+    let i: u32 = ga[0] - 0x2A20;
+    if i > 13 { gl_fault(GL_ENUM); return; }
+    if ga[1][31] == 1 { gl_fault(GL_VALUE); return; }
+    let m: u13 = MADE[i];
+    let t_n: u32 = zext(m[3:0], 32);
+    let c: u32 = zext(m[7:4], 32);
+    let c_size: u32 = m[8] == 1 ? 4 : c << 2;
+    let n: u32 = m[9] == 1 ? 12 : 0;
+    let v: u32 = zext(m[12:10], 32);
+    let stride: u32 = ga[1] == 0 ? (t_n << 2) + c_size + n + (v << 2) : ga[1];
+    let p: u32 = ga[2];
+    gs[G_ARRAY_ON] = 1;
+    gs[G_ARRAY_ON + 1] = zext(n != 0, 32);
+    gs[G_ARRAY_ON + 2] = zext(c != 0, 32);
+    gs[G_ARRAY_ON + 3] = 0;
+    gs[G_ARRAY_ON + 4] = zext(t_n != 0, 32);
+    gs[G_ARRAY_ON + 5] = 0;
+    if t_n != 0 { set_array(4, t_n, 0x1406, stride, p); }
+    if c != 0 { set_array(2, c, m[8] == 1 ? 0x1401 : 0x1406, stride, p + (t_n << 2)); }
+    if n != 0 { set_array(1, 3, 0x1406, stride, p + (t_n << 2) + c_size); }
+    set_array(0, v, 0x1406, stride, p + (t_n << 2) + c_size + n);
+  }
+  proc begin_source(op: u16) {
+    match op {
+      glRectf => { for i: u32 in 0..4 { so_v[i] = ga[i]; } so_kind = SO_RECT; so_i = 0; }
+      glArrayElement => { so_kind = SO_ONE; so_i = ga[0]; }
+      glDrawArrays => {
+        if ga[0] > 9 { gl_fault(GL_ENUM); return; }
+        if ga[2][31] == 1 { gl_fault(GL_VALUE); return; }
+        so_kind = SO_ARRAYS;
+        so_v[0] = ga[0];
+        so_as = 0;
+        sc_from_at = ga[1];
+        sc_from_n = ga[2];
+        so_i = 0;
+      }
+      glDrawElements => {
+        if ga[0] > 9 || (ga[2] != 0x1401 && ga[2] != 0x1403 && ga[2] != 0x1405) { gl_fault(GL_ENUM); return; }
+        if ga[1][31] == 1 { gl_fault(GL_VALUE); return; }
+        so_kind = SO_ARRAYS;
+        so_v[0] = ga[0];
+        so_as = ga[2] == 0x1401 ? 1 : (ga[2] == 0x1403 ? 2 : 4);
+        sc_from_at = ga[3];
+        sc_from_n = ga[1];
+        so_i = 0;
+      }
+      _ => { begin_curve(op); }
+    }
+  }
+  proc source_step() {
+    match so_kind {
+      SO_RECT => {
+        let i: u32 = so_i;
+        so_i = i + 1;
+        if i == 0 { ga[0] = 9; begin_shape(); if gl_in_shape == 0 { so_kind = 0; } return; }
+        if i == 5 { end_shape(); so_kind = 0; return; }
+        ga[0] = i == 2 || i == 3 ? so_v[2] : so_v[0];
+        ga[1] = i > 2 ? so_v[3] : so_v[1];
+        ga[2] = 0;
+        ga[3] = ONE_32;
+        corner();
+      }
+      SO_ARRAYS => {
+        let i: u32 = so_i;
+        so_i = i + 1;
+        if i == 0 { ga[0] = so_v[0]; ga_n = 1; gl_do(glBegin); return; }
+        if i > sc_from_n { ga_n = 0; gl_do(glEnd); so_kind = 0; return; }
+        let j: u32 = i - 1;
+        element(so_as == 0 ? sc_from_at + j : (so_as == 1 ? g8(sc_from_at + j) : (so_as == 2 ? g16(sc_from_at + (j << 1)) : g32(sc_from_at + (j << 2)))));
+      }
+      SO_ONE => { so_kind = 0; element(so_i); }
+      SO_ROUND => { round_step(); }
+      SO_SCALE => { scaling_step(); }
+      _ => { curve_step(); }
+    }
+  }
+  // Corner j of the arrays that are on: the commands for each, the place last.
+  const IN_TURN: u3[6] = [5, 4, 3, 2, 1, 0];
+  proc element(j: u32) {
+    for t_n: u32 in 0..6 {
+      let i: u32 = zext(IN_TURN[t_n], 32);
+      if gs[G_ARRAY_ON + i] == 1 {
+        let q: u32 = G_ARRAYS + (i << 2);
+        let n: u32 = gs[q];
+        let kind: u32 = kind_named(gs[q + 1]);
+        let size: u32 = gl_size(kind);
+        let p: u32 = gs[q + 3] + j * (gs[q + 2] == 0 ? n * size : gs[q + 2]);
+        for l: u32 in 0..4 { ga[l] = l < n ? (i == 5 ? g8(p) : gl_number(kind, p + l * size, i == 1 || i == 2, 1)) : (l == 3 ? ONE_32 : 0); }
+        ga_n = i == 1 ? 3 : (i == 3 || i == 5 ? 1 : 4);
+        gl_do(i == 0 ? glVertex4f : (i == 1 ? glNormal3f : (i == 2 ? glColor4f : (i == 3 ? glIndexf : (i == 4 ? glTexCoord4f : glEdgeFlag)))));
+      }
+    }
+  }
+  // A place in the picture to the nearest 256th of a dot, as Microsoft's OpenGL keeps it; with `tall`, what is told of a place from
+  // above as one from below, which is a 256th less.
+  fn dot_256th(v: u32, tall: u32) -> u32 {
+    let n: u32 = f32_int(f32_mul(v, 0x43800000));
+    return f32_mul(f32_from_i32(tall == 0 ? n : (tall << 8) - n - 1), 0x3B800000);
+  }
+  // glRasterPos: a corner without a shape, whose place in the picture is kept.
+  proc raster_place() {
+    ready_shape();
+    make_corner(4);
+    let v: u32 = 4 * VW;
+    if (gv[v + V_CODE] & 0xFC3F) != 0 { gs[G_RP_VALID] = 0; return; }
+    pi[0] = 4;
+    pg_n = 1;
+    place_corners();
+    gs[G_RP_VALID] = 1;
+    gs[G_RP] = dot_256th(gv[v + V_PX], 0);
+    gs[G_RP + 1] = dot_256th(gv[v + V_PY], gl_tall);
+    gs[G_RP + 2] = gv[v + V_PZ];
+    gs[G_RP + 3] = gv[v + 3];
+    gs[G_RP_DISTANCE] = nd_eye == 1 ? gv[v + V_EYE + 2] & 0x7FFFFFFF : 0;
+    for i: u32 in 0..4 { gs[G_RP_COLOR + i] = gv[v + V_COLOUR + i]; gs[G_RP_TEXCOORD + i] = gl_texture != 0 ? gv[v + V_TEX + i] : gs[G_TEXCOORD + i]; }
+  }
+}

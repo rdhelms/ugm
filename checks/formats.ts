@@ -2,7 +2,7 @@
 // archives (stored, deflated, imploded or shrunk entries), tar archives, and PNG images (non-interlaced, grey or RGB(A), 1 to 8 bits per sample).
 // They use only what every JavaScript host has (DecompressionStream), so that checks stay host-neutral.
 
-async function inflate(data: Uint8Array, format: 'deflate' | 'deflate-raw'): Promise<Uint8Array> {
+export async function inflate(data: Uint8Array, format: 'deflate' | 'deflate-raw'): Promise<Uint8Array> {
   const stream = new Blob([new Uint8Array(data)]).stream().pipeThrough(new DecompressionStream(format));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }

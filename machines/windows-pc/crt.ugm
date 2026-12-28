@@ -15,6 +15,7 @@ extend windows_pc {
   const CRT_CTYPE: u32 = CRT + 0x900;          // the kinds of the end of a file, and of the 256 characters
   const CRT_MBCTYPE: u32 = CRT + 0xB08;
   const CRT_FOUND: u32 = CRT + 0xC10;          // what _findfirst asks FindFirstFile to write
+  const CRT_NUMBERS: u32 = CRT + 0xD50;        // __pioinfo: what the library knows of each file number, 36 bytes that are all 0
   const CRT_CODE: u32 = CRT + 0x1000;          // crt-reals.ugm
   const CRT_FAULTS: u32 = CRT + 0x2000;        // _sys_errlist, and its texts
   const CRT_LANGUAGE: u32 = CRT_FAULTS + 0x480;       // its name, in 32 bytes, and in characters of 16 bits
@@ -195,6 +196,7 @@ extend windows_pc {
     p32(word_at(crt___initenv), environ_at);
     p32(word_at(crt__wenviron), environ_at + (ENVIRON_N << 2));
     p32(word_at(crt___winitenv), environ_at + (ENVIRON_N << 2));
+    p32(word_at(crt___pioinfo), CRT_NUMBERS);
   }
   proc crt_setting_call() {
     match call {
@@ -486,6 +488,8 @@ extend windows_pc {
       crt__getpid => { give(8); }
       crt__sleep => { if step == 0 { wait(0, time_after(p), 1); } else { give(0); } }
       crt_localeconv => { give(CRT_LCONV); }
+      crt___lconv_init => { give(0); }
+      crt____mb_cur_max_func => { give(1); }
       crt_strerror | crt__strerror => { give(g32(CRT_FAULTS + (min(call == crt_strerror ? p : g32(errno_at()), FAULTS_N) << 2))); }
       _ => { give(NEVER); }
     }

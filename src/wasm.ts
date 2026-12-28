@@ -879,7 +879,9 @@ class Generator {
 
   private block(body: I.Stmt[], ret: number | null): void {
     let marked = false; // whether the writes from here to the next statement that may return are noted
+    let after = 0; // the statements before this one are done
     body.forEach((s, i) => {
+      if (i < after) return;
       if (s.k === 'set' && !marked) {
         let mask = 0n;
         for (let j = i; j < body.length && !mayReturn(body[j]); j++) {
@@ -896,9 +898,87 @@ class Generator {
       }
       if (mayReturn(s)) marked = false;
       const mark = this.b.mark();
-      this.stmt(s, ret);
+      const n = this.storeTogether(body, i);
+      if (n) after = i + n; else this.stmt(s, ret);
       this.b.release(mark);
     });
+  }
+
+  // Bytes of a memory at a place that a local tells, and 1, 2 and so on after it, are read and written together where all
+  // lie within the memory. `at`: how many after it an index is, or null.
+  private after(index: I.Expr, local: number | null): { local: number; at: number } | null {
+    const e = index.k === 'bin' && index.op === 'add' && index.r.k === 'const' && index.r.v < 4n ? { base: index.l, at: Number(index.r.v) } : { base: index, at: 0 };
+    if (e.base.k !== 'local' || e.base.w !== 32 || (local !== null && e.base.slot !== local)) return null;
+    return { local: e.base.slot, at: e.at };
+  }
+
+  private together(slot: number, local: number, n: number, then: (address: () => void, at: number) => void, otherwise: () => void, result?: Kind): void {
+    const b = this.b;
+    const place = this.localIdx[local][0];
+    b.get(place); b.i32(this.d.mems[slot].size - n); b.op(0x4d); // le_u
+    this.if(result ? this.m.blockType(result) : [0x40]);
+    then(() => b.get(place), this.memAt[slot]);
+    b.else();
+    otherwise();
+    b.end();
+  }
+
+  // Emits the 4 or 2 writes from statement i on, if they are of such bytes, and returns how many they are.
+  private storeTogether(body: I.Stmt[], i: number): number {
+    const first = body[i];
+    if (first.k !== 'set' || first.place.k !== 'mem') return 0;
+    const { slot } = first.place;
+    const from = this.after(first.place.index, null);
+    if (!from || from.at !== 0 || this.d.mems[slot].width !== 8 || this.d.mems[slot].size < 4) return 0;
+    const plain = (e: I.Expr): boolean => {
+      if (e.k !== 'local' && e.k !== 'const' && e.k !== 'slice' && e.k !== 'zext' && e.k !== 'bin' && e.k !== 'cat') return false;
+      let yes = true;
+      forChildren(e, (x) => { yes &&= plain(x); });
+      return yes;
+    };
+    const values: I.Expr[] = [];
+    for (let j = i; j < body.length && values.length < 4; j++) {
+      const st = body[j];
+      if (st.k !== 'set' || st.place.k !== 'mem' || st.place.slot !== slot || st.w !== 8 || st.lo !== 0 || !plain(st.value)) break;
+      if (this.after(st.place.index, from.local)?.at !== values.length) break;
+      values.push(st.value);
+    }
+    const n = values.length === 4 ? 4 : values.length >= 2 ? 2 : 0;
+    if (n === 0) return 0;
+    // Neighbouring parts of one value are one part of it.
+    const parts: I.Expr[] = [];
+    for (const v of values.slice(0, n)) {
+      const last = parts.at(-1);
+      if (last?.k === 'slice' && v.k === 'slice' && last.e.k === 'local' && v.e.k === 'local' && last.e.slot === v.e.slot && v.lo === last.lo + last.w) parts[parts.length - 1] = { ...last, w: last.w + v.w };
+      else parts.push(v);
+    }
+    this.together(slot, from.local, n, (address, at) => {
+      const { b } = this;
+      address();
+      this.expr(parts.length === 1 ? parts[0] : { k: 'cat', w: 8 * n, parts: [...parts].reverse() });
+      b.mem(STORE[`${n as 2 | 4}i32`], 0, at);
+      const written = this.writtenAt[slot];
+      if (written !== null) for (const last of [0, n - 1]) markWritten(b, () => { address(); if (last) { b.i32(last); b.op(0x6a); } }, 1, written, this.mark);
+    }, () => { for (let j = i; j < i + n; j++) this.stmt(body[j], null); });
+    return n;
+  }
+
+  // Whether a joined value is of such bytes, which are then read.
+  private loadTogether(e: I.Expr & { k: 'cat' }): boolean {
+    const n = e.parts.length;
+    const low = e.parts[n - 1];
+    if (n > 4 || low.k !== 'mem' || (this.toldAt[low.slot] ?? null) !== null) return false;
+    const { slot } = low;
+    const from = this.after(low.index, null);
+    if (!from || from.at !== 0 || this.d.mems[slot].width !== 8 || this.d.mems[slot].size < 4) return false;
+    if (!e.parts.every((p, i) => p.k === 'mem' && p.slot === slot && this.after(p.index, from.local)?.at === n - 1 - i)) return false;
+    const bytes = n === 3 ? 4 : n;
+    this.together(slot, from.local, bytes, (address, at) => {
+      address();
+      this.b.mem(LOAD[`${bytes as 2 | 4}i32`], 0, at);
+      if (n === 3) this.mask('i32', 24);
+    }, () => this.joined(e), 'i32');
+    return true;
   }
 
   private stmt(s: I.Stmt, ret: number | null): void {
@@ -1515,16 +1595,7 @@ class Generator {
         this.mask(k, w);
         return;
       }
-      case 'cat': {
-        let shift = w;
-        e.parts.forEach((p, i) => {
-          shift -= p.w;
-          this.exprAs(p, k);
-          this.shlConst(k, shift, w);
-          if (i > 0) this.logic(k, 'or');
-        });
-        return;
-      }
+      case 'cat': if (!this.loadTogether(e)) this.joined(e); return;
       case 'mux':
         this.test(e.c);
         if (k !== 'pair' && this.tally) {
@@ -1559,9 +1630,26 @@ class Generator {
     }
   }
 
-  // What an instruction on floating-point numbers gives for the bits of its operands, as bits.
+  private joined(e: I.Expr & { k: 'cat' }): void {
+    const k = kindOf(e.w);
+    let shift = e.w;
+    e.parts.forEach((p, i) => {
+      shift -= p.w;
+      this.exprAs(p, k);
+      this.shlConst(k, shift, e.w);
+      if (i > 0) this.logic(k, 'or');
+    });
+  }
+
+  // What an instruction gives for its operands; one on floating-point numbers, for their bits, as bits.
   private instruction({ params, result, code }: Instruction, args: I.Expr[]): void {
     const b = this.b;
+    if (result === 6 || result === 7) { // it counts bits
+      this.exprAs(args[0], kindOf(params[0]));
+      b.op(code);
+      this.convert(kindOf(params[0]), 'i32');
+      return;
+    }
     args.forEach((x, i) => {
       this.exprAs(x, kindOf(params[i]));
       b.op(params[i] === 32 ? 0xbe : 0xbf);
