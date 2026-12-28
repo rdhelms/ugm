@@ -1,0 +1,112 @@
+// The arithmetic of GLSL as llvmpipe does it: see glsl.ugm for where each way to compute comes from. Every number is one of 32 bits as in IEEE 754.
+
+fn whole_below(a: u32) -> u32 same_as f32.floor { return f32_whole(a, 1); }
+fn whole_above(a: u32) -> u32 same_as f32.ceil { return f32_whole(a, 0); }
+fn whole_inward(a: u32) -> u32 same_as f32.trunc { return f32_whole(a, 2); }
+fn whole_nearest(a: u32) -> u32 same_as f32.nearest { return f32_whole(a, 3); }
+
+extend glsl {
+  // a * b + c, rounded once (from 64 bits: in about one of 2^29 cases, a second rounding changes the last bit).
+  fn mad(a: u32, b: u32, c: u32) -> u32 { return f32_from_f64(f64_add(f64_mul(f64_from_f32(a), f64_from_f32(b)), f64_from_f32(c))); }
+  fn apart(a: u32, b: u32, c: u32) -> u32 { return f32_add(f32_mul(a, b), c); }                 // the same, rounded twice
+  fn f32_sub(a: u32, b: u32) -> u32 { return f32_add(a, f32_neg(b)); }
+  fn f32_abs(a: u32) -> u32 { return cat(1'd0, a[30:0]); }
+  // The smaller and the larger of two; of a number and one that is no number, the number.
+  fn lesser(a: u32, b: u32) -> u32 { return f32_nan(a) == 1 ? b : (f32_nan(b) == 1 ? a : f32_min(a, b)); }
+  fn greater(a: u32, b: u32) -> u32 { return f32_nan(a) == 1 ? b : (f32_nan(b) == 1 ? a : f32_max(a, b)); }
+  // A signed number of 32 bits, more than 2^52 by it and 2^31, is exact in 64 bits; and the last 32 bits of what is 2^52 + 2^51 more than a whole number are that number.
+  fn from_whole(a: u32) -> u32 { return f32_from_f64(f64_add(cat(32'h43300000, a ^ 0x80000000), 0xC330000080000000)); }
+  fn to_whole(a: u32) -> u32 {
+    if a[30:0] >= 0x4F000000 { return 0x80000000; }
+    return f64_add(f64_from_f32(whole_inward(a)), 0x4338000000000000)[31:0];
+  }
+  fn to_natural(a: u32) -> u32 {
+    if a[31] == 0 && a[30:0] >= 0x4F000000 { return a[30:0] >= 0x4F800000 ? 0xFFFFFFFF : zext(cat(1'd1, a[22:0]), 32) << 8; }
+    return a[31] == 1 ? 0 : to_whole(a);
+  }
+  
+
+  fn sine(a: u32, cosine: u1) -> u32 {
+    if a[30:23] == 255 { return NAN32; }
+    let x: u32 = f32_abs(a);
+    let j: u32 = to_whole(f32_mul(x, 0x3FA2F983)) + 1;
+    let even: u32 = j & 0xFFFFFFFE;
+    let y: u32 = from_whole(even);
+    let k: u32 = cosine == 1 ? even - 2 : even;
+    let s: u1 = cosine == 1 ? !k[2] : a[31] ^ j[2];
+    let v: u32 = mad(y, 0xB3222169, mad(y, 0xB97DA000, mad(y, 0xBF490000, x)));
+    let z: u32 = f32_mul(v, v);
+    var sum: u32 = 0;
+    if k[1] == 1 {
+      let c: u32 = mad(mad(z, 0x37CCF5CE, 0xBAB6061A), z, 0x3D2AAAA5);
+      sum = f32_add(f32_sub(f32_mul(f32_mul(c, z), z), f32_mul(z, 0x3F000000)), 0x3F800000);
+    } else { sum = mad(f32_mul(mad(mad(z, 0xB94CA1F9, 0x3C08839E), z, 0xBE2AAAA3), z), v, v); }
+    return f32_min(f32_max(cat(sum[31] ^ s, sum[30:0]), 0xBF800000), 0x3F800000);
+  }
+  fn power_of_2(a: u32) -> u32 {
+    if f32_nan(a) == 1 { return a; }
+    let x: u32 = f32_max(f32_min(a, 0x43000000), 0xC2FDFFFF);
+    let whole: u32 = whole_below(x);
+    let v: u32 = f32_sub(x, whole);
+    let v2: u32 = mad(v, v, 0);
+    let even: u32 = mad(v2, mad(v2, 0x3C134806, 0x3E75EAD4), 0x3F800000);
+    let odd: u32 = mad(v2, mad(v2, 0x3AF61905, 0x3D64AA23), 0x3F31727B);
+    return f32_mul((to_whole(whole) + 127) << 23, mad(odd, v, even));
+  }
+  fn log_2(a: u32) -> u32 {
+    if a[30:0] == 0 { return 0xFF800000; }
+    if a[31] == 1 || f32_nan(a) == 1 { return NAN32; }
+    if a == INF32 { return a; }
+    let m: u32 = cat(9'h7F, a[22:0]);
+    let y: u32 = f32_div(f32_sub(m, 0x3F800000), f32_add(m, 0x3F800000));
+    let z: u32 = f32_mul(y, y);
+    let z2: u32 = f32_mul(z, z);
+    let even: u32 = mad(z2, mad(z2, 0x3ED03D59, 0x3F13D321), 0x4038AA3B);
+    let odd: u32 = mad(z2, 0x3ECE8316, 0x3F7637F9);
+    return mad(y, mad(odd, z, even), from_whole(zext(a[30:23], 32) - 127));
+  }
+  fn raised(a: u32, b: u32) -> u32 { return a[30:0] == 0 ? 0 : power_of_2(f32_mul(log_2(a), b)); }
+  fn exponential(a: u32) -> u32 { return power_of_2(f32_mul(a, 0x3FB8AA3B)); }
+  fn logarithm(a: u32) -> u32 { return f32_mul(log_2(a), 0x3F317218); }
+  fn sign_of(a: u32) -> u32 { return a[30:0] == 0 || f32_nan(a) == 1 ? 0 : cat(a[31], 31'h3F800000); }
+  fn arc_sine(x: u32, p0: u32, p1: u32) -> u32 {
+    let a: u32 = f32_abs(x);
+    let p: u32 = apart(a, apart(a, apart(a, p1, p0), 0xBE5BC094), 0x3FC90FDB);
+    return f32_mul(sign_of(x), f32_sub(0x3FC90FDB, f32_mul(f32_sqrt(f32_sub(0x3F800000, a)), p)));
+  }
+  fn arc_tangent(a: u32) -> u32 {
+    let near: u1 = a[30:0] <= 0x3F800000;
+    let u: u32 = near == 1 ? a : f32_div(0x3F800000, a);
+    let z: u32 = f32_mul(u, u);
+    var p: u32 = apart(0xBC46C6A5, z, 0x3D5BE101);
+    p = apart(apart(apart(apart(p, z, 0xBDF0555D), z, 0x3E468BC1), z, 0xBEAA5476), z, 0x3F7FFEA5);
+    let sum: u32 = apart(f32_abs(u), p, near == 1 ? 0 : 0xBFC90FDB);
+    return cat(a[31], sum[30:0]);
+  }
+  fn arc_tangent_of(y: u32, x: u32) -> u32 {
+    let flip: u1 = x[31] == 1 || x[30:0] == 0;
+    let s: u32 = flip == 1 ? f32_abs(x) : y;
+    let t: u32 = flip == 1 ? y : f32_abs(x);
+    let scale: u32 = t[30:0] >= 0x5D5E0B6B ? 0x3E800000 : 0x3F800000;
+    let over: u32 = f32_div(0x3F800000, f32_mul(t, scale));
+    let slope: u32 = x[30:0] == y[30:0] ? 0x3F800000 : f32_mul(f32_abs(f32_mul(s, scale)), f32_abs(over));
+    let arc: u32 = f32_add(flip == 1 ? 0x3FC90FDB : 0, arc_tangent(slope));
+    return f32_lt(lesser(y, over), 0) == 1 ? f32_neg(arc) : arc;
+  }
+  fn hyperbolic(a: u32, minus: u1) -> u32 {
+    let down: u32 = exponential(f32_neg(a));
+    return f32_add(exponential(a), minus == 1 ? f32_neg(down) : down);
+  }
+  fn hyperbolic_tangent(a: u32) -> u32 {
+    let x: u32 = lesser(greater(a, 0xC1200000), 0x41200000);
+    return f32_div(hyperbolic(x, 1), hyperbolic(x, 0));
+  }
+  fn arc_hyperbolic(a: u32, one: u32) -> u32 { return logarithm(f32_add(a, f32_sqrt(apart(a, a, one)))); }
+  fn divided(a: u32, b: u32, remainder: u1) -> u32 {
+    if b == 0 { return remainder == 1 ? 0xFFFFFFFF : 0; }
+    let x: u32 = a[31] == 1 ? 0 - a : a;
+    let y: u32 = b[31] == 1 ? 0 - b : b;
+    let n: u32 = remainder == 1 ? x % y : x / y;
+    return (remainder == 1 ? a[31] : a[31] ^ b[31]) == 1 ? 0 - n : n;
+  }
+}

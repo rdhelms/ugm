@@ -633,7 +633,7 @@
   "setups": [
     {
       "name": "A game",
-      "about": "A game made with LÖVE, whose file you give: a .love file, a .zip archive with a main.lua and all that it needs, or the program for Windows (.exe) that its maker made of the two. Only the game in it is run, not the program. Games that draw with shaders of their own look different, and games that need love.physics, films or the internet do not run.",
+      "about": "A game made with LÖVE, whose file you give: a .love file, a .zip archive with a main.lua and all that it needs, or the program for Windows (.exe) that its maker made of the two. Only the game in it is run, not the program. Games that need love.physics, films or the internet do not run.",
       "roots": [
         "love(MIB = 64)"
       ],
@@ -693,6 +693,18 @@
               }
             }
           ]
+        }
+      }
+    },
+    {
+      "name": "A game, without its shaders",
+      "about": "The same, for a game that is too slow: its shaders, the small programs with which a game computes the colours of its picture, are left out. The game then looks different.",
+      "roots": [
+        "love(MIB = 64, SHADERS = 0)"
+      ],
+      "storages": {
+        "game": {
+          "given": "the game: one file (.love), or a .zip with a main.lua and the files that it needs"
         }
       }
     }

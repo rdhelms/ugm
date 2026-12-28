@@ -1,7 +1,7 @@
 // A part of the program in Lua that gives a game LÖVE's functions: love.timer, love.event, the keyboard, the mouse, the gamepad, love.window, love.system, love.math and love.thread.
 // Derived from LÖVE 11.5 (Zlib, revision in about.json), whose functions in C++ and Lua it follows; it is no part of LÖVE.
 
-const LOVE_MISC_BYTES: u32 = 34275;
+const LOVE_MISC_BYTES: u32 = 34250;
 const LOVE_MISC: u8[LOVE_MISC_BYTES] = [
   "local wait_picture, visible, clipboard, Thread, step_threads", 10,
   "do", 10,
@@ -396,7 +396,7 @@ const LOVE_MISC: u8[LOVE_MISC_BYTES] = [
   "function G.isActive() return window.open end", 10,
   "function G.getRendererInfo() return 'OpenGL', '3.3', 'UGM', 'UGM' end", 10,
   "function G.getSupported()", 10,
-  "  return {multicanvasformats = true, clampzero = true, lighten = true, fullnpot = true, pixelshaderhighp = true, shaderderivatives = false, glsl3 = false, instancing = false}", 10,
+  "  return {multicanvasformats = true, clampzero = true, lighten = true, fullnpot = true, pixelshaderhighp = true, shaderderivatives = true, glsl3 = true, instancing = true}", 10,
   "end", 10,
   "function G.getSystemLimits()", 10,
   "  return {pointsize = 255, texturesize = 8192, volumetexturesize = 0, cubetexturesize = 0, texturelayers = 256, multicanvas = 8, canvasmsaa = 0, anisotropy = 1}", 10,
@@ -420,7 +420,7 @@ const LOVE_MISC: u8[LOVE_MISC_BYTES] = [
   "  tell_line()", 10,
   "  set_point(1)", 10,
   "  tell_target()", 10,
-  "  if G._use_shader then G._use_shader(nil) end", 10,
+  "  window.use_shader(nil)", 10,
   "end", 10,
   "local screenshots = {}", 10,
   "function G.captureScreenshot(v)", 10,

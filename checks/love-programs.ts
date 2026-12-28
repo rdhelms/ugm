@@ -277,6 +277,44 @@ print(pcall(function() love.graphics.arc('fill', 1, 1, 1) end))
 print(pcall(function() love.graphics.setLineWidth() end))
 print(pcall(function() love.graphics.newImageFont('zz', 'a') end))
 print(pcall(function() love.mouse.setPosition() end))`,
+  'the functions of shaders': String.raw`local G = love.graphics
+local E = 'vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) {\n'
+local function try(name, ...) local ok, r = pcall(G.newShader, ...) print(name, ok, ok and tostring(r):match('^%a+') or tostring(r):match('^[^\n]*')) if ok then return r end end
+try('unknown', E .. 'return foo;\n}')
+try('unknown function', E .. '\n\nreturn foo(1.0);\n}')
+try('type', E .. 'float x = vec2(1.0);\nreturn c;\n}')
+try('type2', E .. 'return vec4(1.0) + vec3(1.0);\n}')
+try('semicolon', E .. 'return c\n}')
+try('brace', E .. 'return c;\n')
+try('ints', E .. 'float x = 1;\nreturn c * x;\n}')
+try('int mult', E .. 'return c * 2;\n}')
+try('return', E .. 'return 1.0;\n}')
+try('error', '#error no way\n' .. E .. 'return c;\n}')
+try('assign', E .. 'const float x = 1.0; x = 2.0; return c;\n}')
+try('uniform assign', 'extern float k;\n' .. E .. 'k = 2.0; return c;\n}')
+try('twice', E .. 'float x = 1.0; float x = 2.0; return c;\n}')
+try('swizzle', E .. 'return c.xyzq;\n}')
+try('field', E .. 'float x = 1.0; return x.xxxx;\n}')
+try('args', E .. 'return vec4(1.0, 2.0);\n}')
+try('call args', E .. 'return Texel(t);\n}')
+try('none', 'hello')
+try('empty', '')
+try('number', 5)
+try('vertex', 'vec4 position(mat4 m, vec4 p) {\nreturn m * q;\n}')
+try('file', 'missing.glsl')
+local s = try('ok', 'extern float k; extern vec3 v; extern Image i; extern vec2 a[3]; extern mat3 m; extern bool b; extern int n; extern float un;\n' .. E .. 'float z = k + v.x + a[1].x + a[2].y + m[1][1] + float(n) + (b ? 1.0 : 0.0); return Texel(i, tc) * z;\n}')
+local function call(name, f, ...) local r = {pcall(f, ...)} print(name, unpack(r, 1, 6)) end
+call('send', s.send, s, 'k', 1) call('send string', s.send, s, 'k', 'x') call('send none', s.send, s, 'k') call('send table', s.send, s, 'k', {1})
+call('v', s.send, s, 'v', {1, 2, 3}) call('v short', s.send, s, 'v', {1, 2}) call('v long', s.send, s, 'v', {1, 2, 3, 4}) call('v num', s.send, s, 'v', 1) call('v str', s.send, s, 'v', {'a', 2, 3})
+call('i', s.send, s, 'i', 1) call('i nil', s.send, s, 'i') call('un', s.send, s, 'un', 1) call('nope', s.send, s, 'nope', 1) call('b', s.send, s, 'b', 1) call('b2', s.send, s, 'b', true) call('n', s.send, s, 'n', 1.5) call('n2', s.send, s, 'n', '7')
+call('a', s.send, s, 'a', {1, 2}, {3, 4}, {5, 6}, {7, 8}) call('a one', s.send, s, 'a', {1, 2}) call('m', s.send, s, 'm', {1, 2, 3}) call('m2', s.send, s, 'm', {{1, 2, 3}, {4, 5, 6}, {7, 8, 9}}) call('m3', s.send, s, 'm', {1, 2, 3, 4, 5, 6, 7, 8, 9}) call('m4', s.send, s, 'm', 'column', {1, 2, 3, 4, 5, 6, 7, 8, 9}) call('m5', s.send, s, 'm', 'diagonal', {1, 2, 3, 4, 5, 6, 7, 8, 9}) call('m6', s.send, s, 'm', {{1, 2}, {3}})
+call('colour', s.sendColor, s, 'v', {1, 2, 3}) call('colour k', s.sendColor, s, 'k', 1) call('colour n', s.sendColor, s, 'n', 1)
+for _, n in ipairs{'k', 'un', 'nope', 'i', 'a'} do print(n, s:hasUniform(n)) end
+print('warnings', #s:getWarnings(), s:type(), s:typeOf('Object'))
+print(pcall(G.setShader, 1)) print(G.getShader()) G.setShader(s) print(G.getShader() == s) G.setShader() print(G.getShader())
+for _, line in ipairs{'return c;', 'return d;', 'return c * 2;'} do local ok, r = G.validateShader(line ~= 'return c * 2;', E .. line .. '\n}') print(line, ok, r and r:match('^[^\n]*')) end
+print(pcall(G.validateShader, false)) print(pcall(G.validateShader, true, 'x'))
+local t = {} for k, v in pairs(G.getSupported()) do t[#t + 1] = k .. tostring(v) end table.sort(t) print(table.concat(t, " "))`,
 };
 
 export const SCENES: Record<string, string> = {
@@ -344,4 +382,161 @@ P(100,500,function(p) p:setEmissionArea('borderrectangle',60,30) p:setSizes(2) p
 P(300,500,function(p) p:setEmitterLifetime(.3) p:setSizes(2) p:setSpeed(60) p:emit(20) end)
 for i=1,50 do for _,p in ipairs(L) do p:update(1/64) p:moveTo(p:getPosition()+1,select(2,p:getPosition())) end end
 function love.draw() for _,p in ipairs(L) do g.draw(p) g.print(p:getCount(),(p:getPosition())) end end`,
+  shaders: String.raw`local img
+function love.load()
+  local d = love.image.newImageData(64, 64)
+  d:mapPixel(function(x, y) return x / 63, y / 63, ((x + y) % 16) / 15, (x + y) % 9 == 0 and 0.5 or 1 end)
+  img = love.graphics.newImage(d) img:setFilter('nearest', 'nearest')
+end
+local function S(s) return love.graphics.newShader(s) end
+local list = {
+  S[[vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { return Texel(t, tc) * c; }]],
+  S[[vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { vec4 p = Texel(t, tc); float g = dot(p.rgb, vec3(0.299, 0.587, 0.114)); return vec4(g, g, g, p.a) * c; }]],
+  S[[vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { return vec4(tc, 0.5, 1.0); }]],
+  S[[vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { return vec4(fract(sc / 64.0), 0.25, 1.0); }]],
+  S[[vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { tc.x += sin(tc.y * 20.0) * 0.05; return Texel(t, tc) * c; }]],
+  S[[vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { vec4 s = vec4(0.0); for (int i = -2; i <= 2; i++) s += Texel(t, tc + vec2(float(i) / 64.0, 0.0)); return s / 5.0; }]],
+  S[[vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { float d = distance(tc, vec2(0.5)); if (d > 0.4) discard; return vec4(vec3(1.0 - d * 2.0), 1.0); }]],
+  S[[vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { return vec4(pow(tc.x, 2.2), exp(-tc.y * 3.0), log(1.0 + tc.x), smoothstep(0.2, 0.8, tc.y)); }]],
+}
+function love.draw()
+  love.graphics.clear(0.2, 0.3, 0.4)
+  for i, s in ipairs(list) do
+    love.graphics.setShader(s)
+    local x, y = ((i - 1) % 4) * 200, math.floor((i - 1) / 4) * 300
+    love.graphics.setColor(1, 1, 1)
+    love.graphics.draw(img, x + 4, y + 4, 0, 2, 2)
+    love.graphics.setColor(1, 0.5, 0.25, 0.8)
+    love.graphics.draw(img, x + 60, y + 190, 0.4, 1.3, 1.1, 32, 32)
+    love.graphics.rectangle('fill', x + 100, y + 150, 50, 40)
+    love.graphics.circle('line', x + 150, y + 230, 30)
+    if i < 3 or i == 4 then love.graphics.print('Shader ' .. i, x + 10, y + 270) end
+  end
+  love.graphics.setShader()
+end`,
+  'shaders with uniforms': String.raw`local img, other, canvas
+function love.load()
+  local d = love.image.newImageData(64, 64)
+  d:mapPixel(function(x, y) return x / 63, y / 63, ((x + y) % 16) / 15, 1 end)
+  img = love.graphics.newImage(d)
+  local e = love.image.newImageData(16, 16)
+  e:mapPixel(function(x, y) return (x % 4) / 3, (y % 4) / 3, 1 - x / 15, y / 15 end)
+  other = love.graphics.newImage(e) other:setWrap('repeat', 'mirroredrepeat')
+  canvas = love.graphics.newCanvas(128, 128)
+end
+local function S(a, b) return love.graphics.newShader(a, b) end
+local list = {
+  {S[[extern number k; extern vec2 v[3]; extern vec4 tint; extern bool on; extern int n; extern mat3 m;
+  vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { vec3 p = m * vec3(tc, 1.0); vec4 r = vec4(p.xy * k, float(n) / 8.0, 1.0); if (on) r.rgb *= tint.rgb; for (int i = 0; i < 3; i++) r.b += v[i].x * tc.x - v[i].y * tc.y; return r; }]],
+   function(s) s:send('k', 0.7) s:send('v', {0.1, 0.2}, {0.3, 0.4}, {0.5, 0.1}) s:sendColor('tint', {1, 0.5, 2, 1}) s:send('on', true) s:send('n', 3) s:send('m', {{0.5, 0.1, 0.2}, {0, 1, 0.1}, {0, 0, 1}}) end},
+  {S[[extern Image other; vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { return mix(Texel(t, tc), Texel(other, tc * 3.0), 0.5) * c; }]], function(s) s:send('other', other) end},
+  {S[[vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { float a = atan(tc.y - 0.5, tc.x - 0.5); return vec4(a / 6.2831853 + 0.5, fract(a * 3.0), mod(sc.x, 7.0) / 7.0, 1.0); }]]},
+  {S[[varying vec2 q; vec4 position(mat4 m, vec4 p) { q = p.xy / 100.0; p.x += sin(p.y * 0.1) * 10.0; return m * p; }]]},
+  {S([[varying vec4 q; vec4 position(mat4 m, vec4 p) { q = vec4(p.x / 800.0, p.y / 600.0, VertexTexCoord.x, VertexColor.g); p.xy += vec2(20.0, 10.0) * VertexTexCoord.y; return m * p; }]],
+    [[varying vec4 q; vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { return vec4(q.xyz * q.w, 1.0); }]])},
+  {S[[vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { vec2 d = vec2(dFdx(sc.x * sc.x * 0.002), dFdy(sc.y * 0.3)); return vec4(d, fwidth(tc.x * 20.0), 1.0); }]]},
+  {S[[float noise(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+   vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { vec2 i = floor(tc * 8.0), f = fract(tc * 8.0); f = f * f * (3.0 - 2.0 * f); float n = mix(mix(noise(i), noise(i + vec2(1.0, 0.0)), f.x), mix(noise(i + vec2(0.0, 1.0)), noise(i + vec2(1.0, 1.0)), f.x), f.y); return vec4(vec3(n), 1.0) * c; }]]},
+  {S[[extern vec2 size; vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { vec4 s = vec4(0.0); float w = 0.0; for (float x = -3.0; x <= 3.0; x += 1.0) for (float y = -3.0; y <= 3.0; y += 1.0) { float g = exp(-(x * x + y * y) / 4.0); s += Texel(t, tc + vec2(x, y) / size) * g; w += g; } return s / w * c; }]], function(s) s:send('size', {64, 64}) end},
+}
+function love.draw()
+  love.graphics.clear(0.2, 0.3, 0.4)
+  for i, l in ipairs(list) do
+    local s = l[1]
+    if l[2] then l[2](s) end
+    local x, y = ((i - 1) % 4) * 200, math.floor((i - 1) / 4) * 300
+    love.graphics.setCanvas(canvas) love.graphics.clear(0, 0, 0, 0) love.graphics.setShader(s)
+    love.graphics.setColor(1, 1, 1)
+    love.graphics.draw(img, 10, 10, 0, 1.5, 1.5)
+    love.graphics.setCanvas()
+    love.graphics.setColor(1, 0.75, 0.5)
+    love.graphics.draw(img, x + 30, y + 160, 0.2, 1.3, 1.6)
+    love.graphics.setShader()
+    love.graphics.setColor(1, 1, 1)
+    love.graphics.draw(canvas, x + 4, y + 4)
+  end
+end`,
+  'a shader for the whole picture': String.raw`local c, s, img
+function love.load()
+  c = love.graphics.newCanvas()
+  local d = love.image.newImageData(64, 64)
+  d:mapPixel(function(x, y) return x / 63, y / 63, ((x + y) % 16) / 15, 1 end)
+  img = love.graphics.newImage(d)
+  s = love.graphics.newShader[[extern number t; vec4 effect(vec4 c, Image tex, vec2 tc, vec2 sc) {
+    vec4 p = Texel(tex, tc + vec2(0.003 * sin(tc.y * 40.0 + t), 0.0));
+    float v = 1.0 - 0.5 * length(tc - 0.5);
+    p.rgb *= v * (0.9 + 0.1 * sin(sc.y * 3.14159));
+    return p * c; }]]
+end
+function love.draw()
+  love.graphics.setCanvas(c) love.graphics.clear(0.1, 0.2, 0.3)
+  for i = 0, 40 do love.graphics.draw(img, (i * 97) % 760, (i * 61) % 560) end
+  love.graphics.setCanvas()
+  s:send('t', 0.5) love.graphics.setShader(s) love.graphics.draw(c) love.graphics.setShader()
+end`,
+  'shaders of corners, canvases and lines': String.raw`local img, c1, c2, batch, mesh, font
+local G = love.graphics
+function love.load()
+  local d = love.image.newImageData(32, 32)
+  d:mapPixel(function(x, y) return x / 31, y / 31, ((x + y) % 8) / 7, 1 end)
+  img = G.newImage(d) img:setFilter('nearest', 'nearest')
+  c1 = G.newCanvas(100, 100) c2 = G.newCanvas(100, 100)
+  batch = G.newSpriteBatch(img, 20)
+  for i = 0, 5 do batch:setColor(1 - i / 6, i / 6, 1) batch:add(20 + (i % 3) * 50, 20 + math.floor(i / 3) * 60, i * 0.3, 1.2, 1.4, 4, 4) end
+  mesh = G.newMesh({{'VertexPosition', 'float', 2}, {'VertexTexCoord', 'float', 2}, {'VertexColor', 'byte', 4}}, {
+    {10, 10, 0, 0, 1, 0, 0, 1}, {170, 30, 1, 0, 0, 1, 0, 1}, {150, 130, 1, 1, 0, 0, 1, 1}, {30, 110, 0, 1, 1, 1, 1, 0.5}}, 'fan')
+  mesh:setTexture(img)
+end
+local function S(a, b) return G.newShader(a, b) end
+local cells = {
+  function(s) G.setShader(s) G.draw(batch) end,
+  function(s) G.setShader(s) G.setColor(1, 0.8, 0.6) G.draw(mesh, 5, 5) end,
+  function(s) G.setCanvas(c1, c2) G.clear() G.setShader(s) G.draw(img, 10, 10, 0, 2.5) G.setShader() G.setCanvas() G.draw(c1, 0, 0) G.draw(c2, 90, 90) end,
+  function(s) s:send('l', {0.2, 0.3, 1, 1}, {0.8, 0.6, 1, 0.5}, {0.5, 0.9, 0.2, 0.2}) s:send('mats', {{1, 0.2}, {0, 1}}, {{0.5, 0}, {0.3, 0.7}}) G.setShader(s) G.rectangle('fill', 10, 10, 160, 60) G.circle('fill', 90, 130, 45) end,
+  function(s) G.setShader(s) G.setLineWidth(6) G.line(10, 10, 100, 60, 20, 130, 170, 140) G.points(100, 100, 110, 100) G.setPointSize(8) G.points(140, 50) end,
+  function(s) G.setShader(s) G.push() G.translate(90, 80) G.rotate(0.4) G.scale(1.5, 0.8) G.draw(img, 0, 0, 0, 2, 2, 16, 16) G.pop() end,
+  function(s) G.setShader(s) G.setBlendMode('add') G.draw(img, 10, 10, 0, 3) G.setBlendMode('multiply', 'premultiplied') G.draw(img, 60, 40, 0, 3) G.setBlendMode('alpha') end,
+  function(s) s:send('steps', 12) s:send('center', {0.5, 0.5}) G.setShader(s) G.draw(img, 10, 10, 0, 4.5, 4) end,
+}
+local shaders = {
+  function() return S[[vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { vec4 p = Texel(t, tc); return vec4(p.bgr, p.a) * c; }]] end,
+  function() return S[[varying float h; 
+#ifdef VERTEX
+  vec4 position(mat4 m, vec4 p) { h = p.y / 130.0; return m * p; }
+#endif
+#ifdef PIXEL
+  vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { return Texel(t, tc) * c * vec4(h, 1.0, 1.0 - h, 1.0); }
+#endif]] end,
+  function() return S[[uniform Image MainTex; void effect() { vec4 p = Texel(MainTex, VaryingTexCoord.xy); love_Canvases[0] = vec4(p.r, 0.0, 0.0, 1.0); love_Canvases[1] = vec4(love_PixelCoord / 100.0, p.g, 1.0); }]] end,
+  function() return S[[struct Light { vec2 at; float r; float k; }; extern vec4 l[3]; extern mat2 mats[2];
+  Light get(int i) { Light x; x.at = l[i].xy; x.r = l[i].z; x.k = l[i].w; return x; }
+  vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { vec2 p = sc / love_ScreenSize.xy; vec3 sum = vec3(0.05); for (int i = 0; i < 3; ++i) { Light a = get(i); float d = distance(p, a.at); sum[i] += a.k * smoothstep(a.r, 0.0, d); } sum.xy = mats[0] * sum.xy; sum.yz = mats[1] * sum.yz; return vec4(sum, 1.0) * c; }]] end,
+  function() return S[[vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { float s = step(0.5, fract((sc.x + sc.y) / 10.0)); if (s > 0.5 && sc.y > 380.0) discard; return vec4(s, 1.0 - s, 0.5, 0.8); }]] end,
+  function() return S[[vec4 position(mat4 m, vec4 p) { mat4 z = m; z[3].x += 0.05; return TransformProjectionMatrix * p + vec4(0.02, 0.0, 0.0, 0.0); }]] end,
+  function() return S[[
+#pragma language glsl3
+  uniform float unused; const int N = 4; const float W[4] = float[4](0.4, 0.3, 0.2, 0.1);
+  vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { vec4 s = vec4(0.0); for (int i = 0; i < N; i++) s += texture(t, tc + vec2(float(i) * 0.05, 0.0)) * W[i]; ivec2 z = textureSize(t, 0); s += texelFetch(t, ivec2(tc * vec2(z)), 0) * 0.2; uint u = uint(sc.x) & 7u; s.b = float(u) / 7.0; return s * c; }]] end,
+  function() return S[[extern int steps; extern vec2 center; vec4 effect(vec4 c, Image t, vec2 tc, vec2 sc) { vec2 d = tc - center; float a = length(d) * 3.0; mat2 r = mat2(cos(a), -sin(a), sin(a), cos(a)); vec2 p = r * d + center; vec4 s = vec4(0.0); int n = 0; while (n < steps) { if (n == 9) break; if (mod(float(n), 2.0) == 1.0) { n++; continue; } s += Texel(t, clamp(p + float(n) * 0.01, 0.0, 1.0)); n++; } return vec4(s.rgb / 5.0, 1.0); }]] end,
+}
+local made
+function love.draw()
+  if not made then made = {} for i, f in ipairs(shaders) do local ok, s = pcall(f) made[i] = ok and s or false if not ok then print(i, s) end end end
+  G.clear(0.2, 0.3, 0.4)
+  for i, f in ipairs(cells) do
+    if made[i] then G.push('all') G.translate(((i - 1) % 4) * 200, math.floor((i - 1) / 4) * 300) f(made[i]) G.pop() end
+  end
+end`,
+  'colours of batches and particles': String.raw`local G = love.graphics
+local img, batch, ps
+function love.load()
+  local d = love.image.newImageData(16, 16) d:mapPixel(function(x, y) return 1, 1, 1, 1 end)
+  img = G.newImage(d) img:setFilter('nearest', 'nearest')
+  batch = G.newSpriteBatch(img, 200)
+  for i = 0, 119 do batch:setColor(i / 119, i / 119 * 0.77, (i % 11) / 10) batch:add(4 + (i % 30) * 20, 4 + math.floor(i / 30) * 20) end
+  ps = {} for i = 0, 59 do local p = G.newParticleSystem(img, 10) p:setParticleLifetime(1000) p:setColors(i / 59, i / 59 * 0.77, (i % 11) / 10, 1) p:emit(1) ps[i + 1] = p end
+end
+function love.draw()
+  G.draw(batch, 0, 0) for i, p in ipairs(ps) do G.draw(p, 14 + ((i - 1) % 30) * 20, 114 + math.floor((i - 1) / 30) * 20) end
+end`,
 };
