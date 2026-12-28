@@ -36,6 +36,12 @@
 // memory that the embedder has, and the library is the text LIBRARY_PICO8 in pico8.ugm. It derives from z8lua (MIT and
 // WTFPL 2; about.json).
 //
+// LuaJIT's form of the language. With JIT = 1 the machine is LuaJIT 2.1 to a program: Lua 5.1 with one kind of number, binary64,
+// with `goto`, and with LuaJIT's library `bit` and its pseudo-random numbers. A number that is whole and not beyond 2^53 may be INT
+// here too, which no program can see. The library is then LIBRARY with LIBRARY_JIT, in luajit.ugm, after it. An error is found where
+// Lua 5.3 finds it, and named as LuaJIT names it. Not described: the library `ffi`, numerals of 64-bit integers (1LL, 1ULL),
+// of complex numbers (1i) and in base 2, `goto` as a name, and a function's environment where the function names no global variable.
+//
 // Not described: finalizers (the metamethod __gc), precompiled programs (string.dump and what it makes), hooks
 // (debug.sethook), and the libraries io, os and package but for package.loaded, package.preload and require.
 
@@ -48,7 +54,9 @@ component lua(
   CONSTANTS: u32 = 32768,   // and their constants
   PROTOS: u32 = 16384,      // and the functions inside them
   VARIABLES: u32 = 16384,   // and their local variables
-  PICO8: u1 = 0             // 1: PICO-8's form of Lua
+  PICO8: u1 = 0,            // 1: PICO-8's form of Lua
+  JIT: u1 = 0,              // 1: LuaJIT's form of Lua
+  HIDDEN: u1 = 0            // 1: `program` is a part of the library, and what it loads are the programs, to which its functions seem to be written in C
 ) {
   in length: u32;           // of the program, 0 while there is none
   out stopped: u1;          // the program has ended, or
@@ -151,6 +159,7 @@ component lua(
   const LOAD: u5 = 18;         // a string is made of bytes of `program`
   const DELIVER: u5 = 19;      // returns `answers` values from word call_at on
   const WAIT: u5 = 20;         // for a program
+  const BLANK: u5 = 21;        // a string of bytes 0 is made
 
   // ----- the heap ---------------------------------------------------------------------------------------------------
 
@@ -558,17 +567,22 @@ component lua(
   proc put(b: u8) { put8(zext(b, 64), 1); }
   fn low_bytes(v: u64, n: u4) -> u64 { return n[3] == 1 ? v : v & ((64'd1 << cat(n[2:0], 3'd0)) - 1); }
 
-  // The bytes put so far are a string: it is `made`.
-  proc end_string() {
-    var h: u32 = built;
-    var l: u32 = built;
-    let step: u32 = (built >> 5) + 1;
+  // The hash that a string of n bytes at a word gets.
+  fn hash_of(s: u32, n: u32) -> u32 {
+    var h: u32 = n;
+    var l: u32 = n;
+    let step: u32 = (n >> 5) + 1;
     for i: u7 in 0..64 {
       if l >= step {
-        h = h ^ ((h << 5) + (h >> 2) + zext(string_byte(free_at, l - 1), 32));
+        h = h ^ ((h << 5) + (h >> 2) + zext(string_byte(s, l - 1), 32));
         l = l - step;
       }
     }
+    return h;
+  }
+  // The bytes put so far are a string: it is `made`.
+  proc end_string() {
+    let h: u32 = hash_of(free_at, built);
     if built == 0 { val[free_at + 3] = 0; }
     let info: u64 = cat(h, built);
     if built <= 40 {
@@ -665,7 +679,10 @@ component lua(
     return 0;
   }
   // A key that is a float with a whole value is that integer.
-  fn float_is_integer(f: u64) -> u1 { return PICO8 == 1 ? 0 : f64_eq(f64_whole(f, 2), f) & f64_fits(f, 1, 1); }
+  fn float_is_integer(f: u64) -> u1 { return PICO8 == 1 ? 0 : f64_eq(f64_whole(f, 2), f) & f64_fits(f, 1, 1) & (!JIT | in_53(f)); }
+  // LuaJIT: whether a number is one that an INT may be: whole numbers from -2^53 to 2^53 are, as a float and as an integer.
+  fn in_53(f: u64) -> u1 { return f[62:0] <= 0x4340000000000000; }
+  fn integer_in_53(i: u64) -> u1 { return i + 0x20000000000000 <= 0x40000000000000; }
   fn float_integer(f: u64) -> u64 { return f[63] == 1 ? 0 - f64_int(f) : f64_int(f); }
   fn key_tag(k: u8, v: u64) -> u8 { return k == FLT && float_is_integer(v) == 1 ? INT : k; }
   fn key_val(k: u8, v: u64) -> u64 { return k == FLT && float_is_integer(v) == 1 ? float_integer(v) : v; }
@@ -1611,6 +1628,21 @@ component lua(
 
   // ----- arithmetic -------------------------------------------------------------------------------------------------
 
+  // LuaJIT: whether the result of an operation on two INTs can be none.
+  fn beyond(op: u5, x: u64, y: u64) -> u1 {
+    match op {
+      ADD => { return !integer_in_53(x + y); }
+      SUB => { return !integer_in_53(x - y); }
+      MUL => {
+        let r: u64 = x * y;
+        return !(x + 0x80000000 < 0x100000000 && y + 0x80000000 < 0x100000000 && integer_in_53(r) && (r != 0 || (x | y)[63] == 0));
+      }
+      MOD => { return y == 0; }
+      UNM => { return x == 0; }
+      _ => { return 0; }
+    }
+    return 0;
+  }
   fn size_of(v: u64) -> u64 { return v[63] == 1 ? 0 - v : v; }
   fn integer_divide(a: u64, b: u64) -> u64 {
     let q: u64 = size_of(a) / size_of(b);
@@ -1623,6 +1655,7 @@ component lua(
     return b[63] == 1 ? 0 - m : m;
   }
   fn float_modulo(a: u64, b: u64) -> u64 {
+    if JIT == 1 { return f64_sub(a, f64_mul(f64_whole(f64_div(a, b), 1), b)); }
     let m: u64 = f64_fmod(a, b);
     return f64_lt(f64_mul(m, b), 0) == 1 ? f64_add(m, b) : m;
   }
@@ -1712,7 +1745,7 @@ component lua(
       } else {
         result_tag = NIL;
       }
-    } else if tag[a] == INT && tag[b] == INT && op != POW && op != DIV {
+    } else if tag[a] == INT && tag[b] == INT && op != POW && op != DIV && !(JIT == 1 && beyond(op, x, y) == 1) {
       result_tag = INT;
       match op {
         ADD => { result = x + y; }
@@ -2194,7 +2227,7 @@ component lua(
       }
       27 => { set(ra, BOOL, zext(!truth(rb), 64)); }               // NOT
       28 => {                                                      // LEN
-        let m: u32 = is_string(rb) == 1 ? 0 : method(rb, ON_LEN);
+        let m: u32 = is_string(rb) == 1 || (JIT == 1 && tag[rb] == TABLE) ? 0 : method(rb, ON_LEN);
         if is_string(rb) == 1 {
           set(ra, INT, counted(zext(string_length(ref(rb)), 64)));
         } else if tag[m] != NIL {
@@ -2217,8 +2250,8 @@ component lua(
         let same: u1 = equal(kb, kc);
         if same == 0 && tag[kb] == TABLE && tag[kc] == TABLE {
           let m: u32 = method(kb, ON_EQ);
-          let n: u32 = tag[m] == NIL ? method(kc, ON_EQ) : m;
-          if tag[n] != NIL {
+          let n: u32 = tag[m] == NIL || JIT == 1 ? method(kc, ON_EQ) : m;
+          if tag[n] != NIL && (JIT == 0 || (tag[m] != NIL && equal(m, n) == 1)) {
             call_method(n, frame_end, TABLE, val[kb], kc, 0, 2, frame_end, 1, TEST);
             return;
           }
@@ -2531,6 +2564,10 @@ component lua(
   proc num_done(t: u8, v: u64) {
     result_tag = t;
     result = v;
+    if JIT == 1 && library == 0 && t == INT && (integer_in_53(v) == 0 || (v == 0 && num_minus == 1)) {
+      result_tag = FLT;
+      result = v == 0 ? cat(num_minus, 63'd0) : f64_from_int(num_minus, size_of(v));
+    }
     if PICO8 == 1 && t != NIL {
       give_fixed(t == FLT ? fixed_of_float(v) : (size_of(v) >> 47 != 0 ? 0 : cat(v[15:0], 16'd0)));
     }
@@ -2557,6 +2594,15 @@ component lua(
     doing = num_then;
   }
   proc num_none() { num_done(NIL, 0); }
+  // Whether what is left of the text is a word of n letters, and white space.
+  fn num_word(from_byte: u32, n: u4, word: u64) -> u1 {
+    if from_byte + zext(n, 32) > num_end { return 0; }
+    var x: u64 = 0;
+    for i: u4 in 0..8 {
+      if i < n { x = (x << 8) | zext(string_byte(num_s, from_byte + zext(i, 32)) | 0x20, 64); }
+    }
+    return x == word && (from_byte + zext(n, 32) == num_end || is_space(string_byte(num_s, from_byte + zext(n, 32))) == 1);
+  }
   proc numeral_step() {
     if num_part == CALCULATE {
       num_big();
@@ -2589,6 +2635,17 @@ component lua(
             }
             num_at = from_byte;
             num_part = WHOLE;
+            if JIT == 1 && num_hex == 0 && c > 0x20 && is_digit(string_byte(num_s, from_byte)) == 0 {
+              // LuaJIT: "inf", "infinity" and "nan" are numbers too, in capitals or not.
+              if num_word(from_byte, 3, 0x6E616E) == 1 {
+                num_done(FLT, cat(num_minus, 63'h7FF8000000000000));
+                return;
+              }
+              if num_word(from_byte, 3, 0x696E66) == 1 || num_word(from_byte, 8, 0x696E66696E697479) == 1 {
+                num_done(FLT, cat(num_minus, INF64[62:0]));
+                return;
+              }
+            }
           }
         }
         WHOLE | FRACTION => {
@@ -2638,7 +2695,11 @@ component lua(
         EXPONENT => {
           if more == 1 && d < 10 {
             num_digits = 1;
-            if num_x < 100000 { num_x = num_x * 10 + zext(d, 32); }
+            if num_x < 100000 || (JIT == 1 && num_x < 0x100000) { num_x = num_x * 10 + zext(d, 32); }
+            if JIT == 1 && num_x >= 0x100000 {
+              num_none();
+              return;
+            }
           } else if num_digits == 0 {
             num_none();
             return;
@@ -2676,7 +2737,7 @@ component lua(
     if PICO8 == 1 && num_hex == 1 {
       num_joined();
     } else if num_hex == 1 {
-      if num_float == 0 {
+      if num_float == 0 && !(JIT == 1 && library == 0 && (num_over == 1 || num_low[63:53] != 0)) {
         num_done(INT, num_minus == 1 ? 0 - num_low : num_low);
       } else if num_m == 0 || slt(e, 0xFFFFE000) {
         num_done(FLT, cat(num_minus, 63'd0));
@@ -2941,7 +3002,7 @@ component lua(
     }
     big[at] = kept * unit;
     dec_lo = at;
-    if below > half || (below == half && (more | kept[0]) == 1) {
+    if below > half || (below == half && (more | kept[0] | JIT) == 1) {
       big[at] = big[at] + unit;
       for i: u32 in 0..POINT {
         if big[at - i] < 1000000000 {
@@ -2958,7 +3019,7 @@ component lua(
     }
     find_weight();
   }
-  // As printf("%.14g") writes it, and with ".0" if that looks like an integer.
+  // As printf("%.14g") writes it, and with ".0" if that looks like an integer, but not in LuaJIT's form.
   proc float_text() {
     built = 0;
     if dec_minus == 1 { put(0x2D); }
@@ -2969,10 +3030,11 @@ component lua(
     if dec_x + 4 < 18 {
       let whole: u32 = dec_x[31] == 1 ? 0 : dec_x;
       let last: u32 = dec_x - n + 1;
+      let point: u1 = !JIT | last[31];
       for i: u32 in 0..32 {
         let k: u32 = whole - i;
-        if k + 1 == 0 { put(0x2E); }
-        if k[31] == 0 || k + 1 == 0 || slt(k, last) == 0 { put(0x30 + dec_digit(k)); }
+        if k + 1 == 0 && point == 1 { put(0x2E); }
+        if k[31] == 0 || (k + 1 == 0 && point == 1) || slt(k, last) == 0 { put(0x30 + dec_digit(k)); }
       }
     } else {
       for i: u32 in 0..14 {
@@ -3022,14 +3084,14 @@ component lua(
       return;
     }
     let v: u64 = val[at];
-    if tag[at] == FLT && v[62:52] != 0x7FF {
-      digits(v, 0, 14, 1, to, next);
+    if (tag[at] == FLT && v[62:52] != 0x7FF) || (JIT == 1 && tag[at] == INT && size_of(v) >= 100000000000000) {
+      digits(float_of(at), 0, 14, 1, to, next);
       return;
     }
     room(8);
     if has_room == 0 { return; }
     built = 0;
-    if v[63] == 1 { put(0x2D); }
+    if v[63] == 1 && !(JIT == 1 && tag[at] == FLT && v[51:0] != 0) { put(0x2D); }
     if tag[at] == FLT {
       put8(v[51:0] == 0 ? 0x666E69 : 0x6E616E, 3);
     } else {
@@ -3421,7 +3483,9 @@ component lua(
               one_or_two(0x3D, 0x3E, T_GE);
             }
           }
-          0x2F => { one_or_two(0x2F, 0x2F, T_IDIV); }
+          0x2F => {
+            if JIT == 1 && library == 0 { token(0x2F, NIL, 0, lex_at + 1); } else { one_or_two(0x2F, 0x2F, T_IDIV); }
+          }
           0x7E => { one_or_two(0x3D, 0x7E, T_NE); }
           0x3A => { one_or_two(0x3A, 0x3A, T_COLONS); }
           0x22 | 0x27 => {
@@ -4706,6 +4770,7 @@ component lua(
   const LEFT: u8[25] = [10, 10, 11, 11, 14, 11, 11, 6, 4, 5, 7, 7, 9, 3, 3, 3, 3, 3, 3, 2, 1, 0, 7, 7, 7];
   const RIGHT: u8[25] = [10, 10, 11, 11, 13, 11, 11, 6, 4, 5, 7, 7, 8, 3, 3, 3, 3, 3, 3, 2, 1, 0, 7, 7, 7];
   fn operator(t: u9) -> u32 {
+    if JIT == 1 && library == 0 && (t == T_IDIV || t == 0x26 || t == 0x7C || t == 0x7E || t == T_SHL || t == T_SHR) { return O_NONE; }
     match t {
       0x2B => { return 0; }
       0x2D => { return 1; }
@@ -5455,7 +5520,7 @@ component lua(
         match tok() {
           T_NOT => { op = O_NOT; }
           0x2D => { op = O_MINUS; }
-          0x7E => { op = 1; }
+          0x7E => { if JIT == 0 || library == 1 { op = 1; } }
           0x23 => { op = 3; }
           0x40 | 0x25 | 0x24 => {      // PICO-8: @ % $
             if PICO8 == 1 { op = tok() == 0x40 ? 4 : (tok() == 0x25 ? 5 : 6); }
@@ -6034,7 +6099,7 @@ component lua(
       set_ref(made + 4, BLOCK, copy_up);
       set_ref(made + 5, BLOCK, copy_lv);
       set(made + 6, string_tag(chunk_name), zext(chunk_name, 64));
-      set(made + 7, RAW, cat(6'd0, library, p_n != 0, (here - c_from)[23:0], ups[7:0], stack_size[7:0], 7'd0, vararg, param_n[7:0]));
+      set(made + 7, RAW, cat(5'd0, hides, library | hides, p_n != 0, (here - c_from)[23:0], ups[7:0], stack_size[7:0], 7'd0, vararg, param_n[7:0]));
       set(made + 8, RAW, cat(last_line, first_line));
       set(made + 9, NIL, 0);
       copy_part = 1;
@@ -6215,9 +6280,9 @@ component lua(
     "tointeger,bits,unbits,digits,",
     "compile,text,funcinfo,code,constant,localname,upname,upget,upset,upid,upjoin,frame,slot,setslot,metatable,isyieldable,",
     "mid,sgn,and,or,xor,not,shl,shr,lshr,rotl,rotr,",
-    "__and,__or,__xor,__not,__lshr,__rotl,__rotr,__peek,__peek2,__peek4,print,"];
-  const NAMES: u32 = PICO8 == 1 ? 167 : 145;                       // the last 22 are PICO-8's
-  const NAME_BYTES: u32 = 1114;
+    "__and,__or,__xor,__not,__lshr,__rotl,__rotr,__peek,__peek2,__peek4,print,", "bswap,insert,userdata,bytes,"];
+  const NAMES: u32 = JIT == 1 ? 171 : (PICO8 == 1 ? 167 : 145);    // the last 4 are LuaJIT's, and the 22 before them PICO-8's
+  const NAME_BYTES: u32 = 1142;
   const ON_INDEX: u8 = 0;
   const ON_NEW_INDEX: u8 = 1;
   const MODE: u8 = 2;
@@ -6335,7 +6400,11 @@ component lua(
   const B_LSHR: u8 = 86;
   const B_ROTL: u8 = 87;
   const B_ROTR: u8 = 88;
-  const B_LAST: u32 = PICO8 == 1 ? 88 : 77;
+  const B_BSWAP: u8 = 100;             // LuaJIT's, which has those from B_AND on too
+  const B_INSERT: u8 = 101;
+  const B_USERDATA: u8 = 102;
+  const B_BYTES: u8 = 103;
+  const B_LAST: u32 = JIT == 1 ? 103 : (PICO8 == 1 ? 88 : 77);
   const N_PICO8: u8 = 156;             // the names of the metamethods that only its operations have, or have by another name
   const N_PRINT: u32 = 166;
 
@@ -6361,6 +6430,8 @@ component lua(
 
   // The first step begins with an empty heap; the last makes the library's text a string, and compiles it.
   reg library: u1;                     // it is being compiled
+  reg hides: u1;                       // a part of it is, or
+  reg hides_next: u1;                  // is the next to be
   proc start_step() {
     if name_n < NAMES {
       if name_n == 0 {
@@ -6378,6 +6449,7 @@ component lua(
     load_thread(main);
     leaving = RUNNING;
     seed = 0;
+    if JIT == 1 { seed_random(0); }
     library = 1;
     call_at = stack + 2;
     set_ref(call_at + 2, STR, names[N_C]);
@@ -6385,7 +6457,7 @@ component lua(
     dest = call_at;
     wanted = 1;
     then = LIBRARY_COMPILED;
-    load(0, PICO8 == 1 ? LIBRARY_PICO8_BYTES : LIBRARY_BYTES, call_at + 1, COMPILE);
+    load(0, PICO8 == 1 ? LIBRARY_PICO8_BYTES : LIBRARY_BYTES + LIBRARY_LAST_BYTES + (JIT == 1 ? LIBRARY_JIT_BYTES : 0), call_at + 1, COMPILE);
   }
 
   // Bytes of `program`, or the library's text, become a string at a word.
@@ -6418,14 +6490,22 @@ component lua(
         return;
       }
       if library == 1 {
-        put(PICO8 == 1 ? LIBRARY_PICO8[load_at + built] : LIBRARY[load_at + built]);
+        put(library_byte(built));
       } else {
         put(program[load_at + built]);
       }
     }
   }
+  fn library_byte(i: u32) -> u8 {
+    if PICO8 == 1 { return LIBRARY_PICO8[i]; }
+    if i < LIBRARY_BYTES { return LIBRARY[i]; }
+    let j: u32 = i - LIBRARY_BYTES;
+    if JIT == 0 { return LIBRARY_LAST[j]; }
+    return j < LIBRARY_JIT_BYTES ? LIBRARY_JIT[j] : LIBRARY_LAST[j - LIBRARY_JIT_BYTES];
+  }
   proc wait() {
     if length != 0 {
+      hides_next = HIDDEN;
       call_at = stack + 2;
       copy(call_at, 2);
       top = call_at + 2;
@@ -6451,6 +6531,134 @@ component lua(
   proc give_later() {
     from = call_at;
     answers = 1;
+  }
+
+  // LuaJIT's pseudo-random numbers: four registers of which each next number uses all.
+  mem randoms: u64[4];
+  const RANDOM_K: u7[4] = [63, 58, 55, 47];
+  const RANDOM_Q: u7[4] = [31, 19, 24, 21];
+  const RANDOM_S: u7[4] = [18, 28, 7, 8];
+  reg random: u64;                     // the newest, as a float from 1 to 2
+  proc next_random() {
+    var r: u64 = 0;
+    for i: u3 in 0..4 {
+      let z: u64 = randoms[i];
+      let k: u7 = RANDOM_K[i];
+      let n: u64 = (((z << RANDOM_Q[i]) ^ z) >> (k - RANDOM_S[i])) ^ ((z & (0xFFFFFFFFFFFFFFFF << (64 - k))) << RANDOM_S[i]);
+      randoms[i] = n;
+      r = r ^ n;
+    }
+    random = cat(12'h3FF, r[51:0]);
+  }
+  proc seed_random(from_number: u64) {
+    var d: u64 = from_number;
+    for i: u3 in 0..4 {
+      d = f64_add(f64_mul(d, 0x400921FB54442D18), 0x4005BF0A8B145769);
+      let least: u64 = 64'd1 << (64 - RANDOM_K[i]);
+      randoms[i] = d < least ? d + least : d;
+    }
+    for i: u4 in 0..10 { next_random(); }
+  }
+
+  // LuaJIT: a number of the program's, which is INT where it can be.
+  proc give_number(f: u64) {
+    if float_is_integer(f) == 1 && f != 0x8000000000000000 { give(INT, float_integer(f)); } else { give(FLT, f); }
+  }
+  // The 32 bits that the library `bit` takes for a number.
+  fn bits_of(at: u32) -> u32 { return tag[at] == INT ? val[at][31:0] : f64_add(val[at], 0x4338000000000000)[31:0]; }
+  proc jit_builtin(n: u8, count: u32) {
+    let a: u32 = call_at + 1;
+    let b: u32 = call_at + 2;
+    let t: u32 = ref(a);
+    if n >= B_AND && n <= B_BSWAP {
+      var x: u32 = bits_of(a);
+      let y: u32 = bits_of(b);
+      if is_number(a) == 0 || (n >= B_SHL && n <= B_ROTR && is_number(b) == 0) {
+        use_other();
+        return;
+      }
+      match n {
+        B_AND | B_OR | B_XOR => {
+          for i: u32 in 1..256 {
+            if i < count {
+              if is_number(a + i) == 0 {
+                use_other();
+                return;
+              }
+              let z: u32 = bits_of(a + i);
+              x = n == B_AND ? x & z : (n == B_OR ? x | z : x ^ z);
+            }
+          }
+        }
+        B_NOT => { x = ~x; }
+        B_SHL => { x = x << y[4:0]; }
+        B_SHR => { x = sar(x, y[4:0]); }
+        B_LSHR => { x = x >> y[4:0]; }
+        B_ROTL => { x = fixed_rotate(x, y[4:0]); }
+        B_ROTR => { x = fixed_rotate(x, 0 - y[4:0]); }
+        _ => { x = cat(x[7:0], x[15:8], x[23:16], x[31:24]); }
+      }
+      give(INT, sext(x, 64));
+      return;
+    }
+    match n {
+      B_INSERT => {
+        if tag[a] != TABLE || count != 2 {
+          use_other();
+        } else {
+          let at: u64 = border(t) + 1;
+          slot = find_integer(t, at);
+          if slot == 0 && tag[b] != NIL { add_key(t, INT, at); }
+          if slot != 0 {
+            copy(slot, b);
+            deliver(call_at, 0);
+          } else if tag[b] == NIL {
+            deliver(call_at, 0);
+          }
+        }
+      }
+      B_USERDATA => {
+        // A table is a userdata from now on, with the second argument as its metatable.
+        set(t + 1, TABLE, cat(1'd1, 31'd0, ref(b)));
+        give_copy(a);
+      }
+      B_BYTES => {
+        if tag[a] == LSTR {
+          // The embedder has written in it: from now on it is a string like others.
+          let made_n: u32 = string_length(val[a][31:0]);
+          val[val[a][31:0] + 1] = cat(hash_of(val[a][31:0], made_n), made_n);
+          give_copy(a);
+          return;
+        }
+        blank_n = val[a][31:0] < 41 ? 41 : val[a][31:0];
+        blank_at = 0;
+        give_later();
+        doing = BLANK;
+      }
+      _ => { use_other(); }
+    }
+  }
+  // Makes a string of blank_n bytes 0. No other value refers to it, so the embedder may write in it.
+  reg blank_n: u32;
+  reg blank_at: u32;
+  proc blank_step() {
+    let words: u32 = 3 + ((blank_n + 7) >> 3);
+    if blank_at == 0 {
+      room(words);
+      if has_room == 0 { return; }
+      blank_at = 1;
+    }
+    for i: u32 in 0..4096 {
+      if blank_at == words {
+        val[free_at + 1] = zext(blank_n, 64);
+        make(LSTR, words);
+        set(call_at, LSTR, zext(made, 64));
+        doing = RETURN;
+        return;
+      }
+      val[free_at + blank_at] = 0;
+      blank_at = blank_at + 1;
+    }
   }
 
   reg seed: u64;
@@ -6484,7 +6692,7 @@ component lua(
         if count == 0 {
           use_other();
         } else {
-          give(STR, zext(names[N_TYPES + zext(type_of(ka), 32)], 64));
+          give(STR, zext(names[N_TYPES + (JIT == 1 && ka == TABLE && val[ra + 1][63] == 1 ? 2 : zext(type_of(ka), 32))], 64));
         }
       }
       B_NEXT => {
@@ -6497,7 +6705,7 @@ component lua(
       }
       B_INEXT => {
         let at: u32 = ka == TABLE && kb == INT ? find_integer(ra, vb + 1) : 0;
-        if ka != TABLE || kb != INT || (tag[at] == NIL && ref(ra + 1) != 0) {
+        if ka != TABLE || kb != INT || (tag[at] == NIL && ref(ra + 1) != 0 && JIT == 0) {
           use_other();
         } else if tag[at] == NIL {
           give(NIL, 0);
@@ -6623,7 +6831,13 @@ component lua(
       }
       B_COUNT => { give(INT, zext(PICO8 == 1 ? used >> 7 : used, 64)); }
       B_SETTYPEMETA => {
-        if ka == TABLE { copy(ra + 1, b); } else { type_meta[type_of(ka)] = rb; }
+        if ka == TABLE && kb == TABLE && val[ra + 1][63] == 1 {
+          set(ra + 1, TABLE, cat(1'd1, 31'd0, rb));        // a userdata stays one
+        } else if ka == TABLE {
+          copy(ra + 1, b);
+        } else {
+          type_meta[type_of(ka)] = rb;
+        }
         deliver(call_at, 0);
       }
       B_COCREATE => {
@@ -6671,7 +6885,9 @@ component lua(
         deliver(call_at, 0);
       }
       _ => {
-        if n < B_FLOOR {
+        if JIT == 1 && n >= B_MID {
+          jit_builtin(n, count);
+        } else if n < B_FLOOR {
           string_builtin(n, count);
         } else if n < B_COMPILE {
           number_builtin(n, count);
@@ -6993,6 +7209,8 @@ component lua(
           give_copy(a);
         } else if ka != FLT {
           use_other();
+        } else if JIT == 1 {
+          give_number(w);
         } else if f64_fits(w, 1, 1) == 1 {
           give(INT, float_integer(w));
         } else {
@@ -7019,7 +7237,9 @@ component lua(
             use_other();
             return;
           }
-          if (n == B_MAX ? number_less(best, a + i, 0) : number_less(a + i, best, 0)) == 1 { best = a + i; }
+          // LuaJIT takes the later one if neither is greater, as with 0 and -0, or a value that is not a number.
+          if JIT == 1 && number_less(n == B_MAX ? a + i : best, n == B_MAX ? best : a + i, 0) == 0 { best = a + i; }
+          if JIT == 0 && number_less(n == B_MAX ? best : a + i, n == B_MAX ? a + i : best, 0) == 1 { best = a + i; }
         }
       }
       B_ATAN => {
@@ -7030,13 +7250,30 @@ component lua(
         }
       }
       B_FMOD => {
-        if numbers == 0 || count < 2 || (ka == INT && kb == INT) {
+        if numbers == 0 || count < 2 || (JIT == 0 && ka == INT && kb == INT) {
           use_other();
         } else {
           give(FLT, f64_fmod(float_of(a), float_of(b)));
         }
       }
       B_RANDOM => {
+        if JIT == 1 {
+          if count > 2 || (count > 0 && numbers == 0) {
+            use_other();
+          } else {
+            next_random();
+            let r: u64 = f64_sub(random, 0x3FF0000000000000);
+            let one: u64 = 0x3FF0000000000000;
+            if count == 0 {
+              give(FLT, r);
+            } else if count == 1 {
+              give_number(f64_add(f64_whole(f64_mul(r, float_of(a)), 1), one));
+            } else {
+              give_number(f64_add(f64_whole(f64_mul(r, f64_add(f64_sub(float_of(b), float_of(a)), one)), 1), float_of(a)));
+            }
+          }
+          return;
+        }
         let low: u64 = count == 1 ? 1 : va;
         let high: u64 = count == 1 ? va : vb;
         if count == 0 {
@@ -7052,7 +7289,14 @@ component lua(
         }
       }
       B_RANDOMSEED => {
-        if is_whole(a) == 1 {
+        if JIT == 1 {
+          if is_number(a) == 1 {
+            seed_random(float_of(a));
+            deliver(call_at, 0);
+          } else {
+            use_other();
+          }
+        } else if is_whole(a) == 1 {
           seed = zext(whole_of(a)[31:0] - 1, 64);
           roll();
           deliver(call_at, 0);
@@ -7113,7 +7357,7 @@ component lua(
     let p: u32 = tag[a] == CLOSURE ? ref(f + 1) : 0;
     let info: u64 = p == 0 ? 0 : val[p + 7];
     match n {
-      B_COMPILE => { compile(); }
+      B_COMPILE => { hides = hides_next; hides_next = 0; compile(); }
       B_TEXT => {
         from = call_at;
         answers = 1;
@@ -7129,7 +7373,8 @@ component lua(
         copy(call_at + 6, p + 6);
         set(call_at + 7, BOOL, zext(info[57], 64));
         set(call_at + 8, BOOL, zext(info[59], 64));
-        deliver(call_at, 9);
+        set(call_at + 9, BOOL, zext(info[58], 64));
+        deliver(call_at, 10);
       }
       B_CODE => {
         let w: u64 = i < zext(info[55:32], 32) ? val[ref(p + 1) + 1 + i] : 0;
@@ -7259,6 +7504,7 @@ component lua(
       LOAD => { load_step(); }
       START => { start_step(); }
       WAIT => { wait(); }
+      BLANK => { blank_step(); }
       _ => { }
     }
   }

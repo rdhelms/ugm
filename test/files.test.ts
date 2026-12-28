@@ -8,7 +8,7 @@ import { sha256In } from '../src/content.ts';
 import { isLarge, LARGE, readBytes, sameBytes, whole, type Large } from '../web/files.ts';
 import { lzhFile, lzhFiles } from '../web/lzh.ts';
 import { meets } from '../web/setup.ts';
-import { ungzipped, unzipFile, zip, zipNames } from '../web/zip.ts';
+import { ungzipped, unzip, unzipFile, zip, zipNames } from '../web/zip.ts';
 
 const bytes = new Uint8Array(LARGE + 3);
 for (let i = 0; i < bytes.length; i += 4099) bytes[i] = i >> 5;
@@ -61,6 +61,16 @@ test('a rule can ask for an archive that holds a file with a name, which is foun
   const holding = (...names: string[]): Uint8Array => zip(names.map((name) => ({ name, bytes: new Uint8Array(3) })));
   assert.deepEqual(zipNames(holding('a/b.swf', 'c.txt')), ['a/b.swf', 'c.txt']);
   assert.deepEqual([holding('c.txt', 'game/START.SWF'), holding('c.txt'), new Uint8Array(40)].map((b) => meets(none, 'x.zip', b)), [true, false, false]);
+});
+
+test('an archive that follows other bytes in its file, such as those of a program, is read as it is without them', async () => {
+  const files = [{ name: 'main.lua', bytes: new TextEncoder().encode('print(1) '.repeat(50)) }, { name: 'a/b.txt', bytes: new Uint8Array([1, 2, 3]) }];
+  const archive = zip(files, 'said');
+  const after = new Uint8Array(1000 + archive.length).fill(0x50);
+  after.set(archive, 1000);
+  assert.deepEqual(zipNames(after), ['main.lua', 'a/b.txt']);
+  for (const read of [unzip, unzipFile]) assert.deepEqual(await read(after), await read(archive));
+  assert.deepEqual(await unzip(after), { files, comment: 'said' });
 });
 
 test('a file that gzip compressed stands for the file in it, and any other for itself', async () => {

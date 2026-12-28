@@ -1,0 +1,51 @@
+{
+  "machine": "truetype",
+  "original": false,
+  "claims": [
+    {
+      "id": "fast-tiers-agree",
+      "subject": "truetype",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), truetype runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that truetype uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs truetype). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "truetype-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "letters-as-freetype",
+      "subject": "truetype",
+      "statement": "On the WebAssembly tier (src/wasm.ts), truetype gives for each of the 12 Liberation fonts 2.1.5 at each of 9 sizes, once with the font's programs and once without them, exactly what FreeType 2.13.2 gives with its usual settings (the load target FT_LOAD_TARGET_NORMAL, and FT_LOAD_NO_HINTING without the programs): for 320 characters, whether the font has the letter, how large its picture is, where it stands, how far the next letter is, and how much of each dot the letter covers; for 580 pairs of letters, how much nearer they stand to each other; and how far the font's letters go up and down, how far its lines are from each other, and its largest advance. The first 64 bits of the SHA-256 of all this are compared for each font and size.",
+      "evidence": "trace",
+      "source": {
+        "name": "What FreeType gives for the letters that checks/truetype-letters.ts asks for, recorded by test/truetype.test.ts, which builds it from its source",
+        "url": "https://github.com/freetype/freetype/tree/VER-2-13-2",
+        "revision": "920c5502cc3ddda88f6c7d85ee834ac611bb11cc",
+        "licence": "FreeType: FreeType License; the Liberation fonts: OFL-1.1; both fetched when a test or a check runs and never stored here. UGM's program: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/freetype/freetype/tree/VER-2-13-2"
+        }
+      },
+      "check": "truetype-letters",
+      "expect": {
+        "unit": "font at a size",
+        "total": 216,
+        "passing": 216
+      }
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+// A part of the program in Lua that gives a game LÖVE's functions: the Shader of love.graphics.
+// Derived from LÖVE 11.5 (Zlib, revision in about.json), whose functions in C++ and Lua it follows; it is no part of LÖVE.
+
+const LOVE_SHADER_BYTES: u32 = 1013;
+const LOVE_SHADER: u8[LOVE_SHADER_BYTES] = [
+  "do", 10,
+  "-- ----- Shader. A game may make one and send it numbers, but what it draws looks as if it had none", 10,
+  10,
+  "local shader", 10,
+  "local Shader = class('Shader', nil, {", 10,
+  "  send = function(self, name) string_of(2, name) end,", 10,
+  "  sendColor = function(self, name) string_of(2, name) end,", 10,
+  "  hasUniform = function(self, name) return find(self._code, '%f[%w_]' .. string_of(2, name):gsub('%W', '%%%0') .. '%f[^%w_]') ~= nil end,", 10,
+  "  getWarnings = function(self) return '' end,", 10,
+  "})", 10,
+  "local function code_of(i, v)", 10,
+  "  if v == nil then return '' end", 10,
+  "  if type(v) == 'string' and not find(v, '\n') and exists(path_of(v)) then return contents(path_of(v)) end", 10,
+  "  return text_of(i, v)", 10,
+  "end", 10,
+  "function G.newShader(a, b)", 10,
+  "  if a == nil then argument_error(1, 'filename or shader code string expected') end", 10,
+  "  return new(Shader, {_code = code_of(1, a) .. '\n' .. code_of(2, b)})", 10,
+  "end", 10,
+  "function G.validateShader(es, a, b) return true end", 10,
+  "function G.setShader(s) shader = s ~= nil and check(1, s, 'Shader') or nil end", 10,
+  "function G.getShader() return shader end", 10,
+  "end", 10,
+];

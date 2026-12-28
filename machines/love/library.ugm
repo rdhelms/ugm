@@ -1,0 +1,22 @@
+// The program in Lua, put together from its parts, and the font that LÖVE has of its own.
+
+extend love {
+  const ALL_BYTES: u32 = LOVE_START_BYTES + LOVE_FILES_BYTES + LOVE_GRAPHICS_BYTES + LOVE_TEXT_BYTES + LOVE_MISC_BYTES + LOVE_PARTICLES_BYTES + LOVE_SHADER_BYTES + LOVE_SOUND_BYTES + LOVE_BOOT_BYTES;
+  proc load_library() {
+    for n: u32 in 0..64 {
+      let i: u32 = program_at + n;
+      if i < LOVE_START_BYTES { program[0 + i] = LOVE_START[i]; }
+      if i < LOVE_FILES_BYTES { program[LOVE_START_BYTES + i] = LOVE_FILES[i]; }
+      if i < LOVE_GRAPHICS_BYTES { program[LOVE_START_BYTES + LOVE_FILES_BYTES + i] = LOVE_GRAPHICS[i]; }
+      if i < LOVE_TEXT_BYTES { program[LOVE_START_BYTES + LOVE_FILES_BYTES + LOVE_GRAPHICS_BYTES + i] = LOVE_TEXT[i]; }
+      if i < LOVE_MISC_BYTES { program[LOVE_START_BYTES + LOVE_FILES_BYTES + LOVE_GRAPHICS_BYTES + LOVE_TEXT_BYTES + i] = LOVE_MISC[i]; }
+      if i < LOVE_PARTICLES_BYTES { program[LOVE_START_BYTES + LOVE_FILES_BYTES + LOVE_GRAPHICS_BYTES + LOVE_TEXT_BYTES + LOVE_MISC_BYTES + i] = LOVE_PARTICLES[i]; }
+      if i < LOVE_SHADER_BYTES { program[LOVE_START_BYTES + LOVE_FILES_BYTES + LOVE_GRAPHICS_BYTES + LOVE_TEXT_BYTES + LOVE_MISC_BYTES + LOVE_PARTICLES_BYTES + i] = LOVE_SHADER[i]; }
+      if i < LOVE_SOUND_BYTES { program[LOVE_START_BYTES + LOVE_FILES_BYTES + LOVE_GRAPHICS_BYTES + LOVE_TEXT_BYTES + LOVE_MISC_BYTES + LOVE_PARTICLES_BYTES + LOVE_SHADER_BYTES + i] = LOVE_SOUND[i]; }
+      if i < LOVE_BOOT_BYTES { program[LOVE_START_BYTES + LOVE_FILES_BYTES + LOVE_GRAPHICS_BYTES + LOVE_TEXT_BYTES + LOVE_MISC_BYTES + LOVE_PARTICLES_BYTES + LOVE_SHADER_BYTES + LOVE_SOUND_BYTES + i] = LOVE_BOOT[i]; }
+      if i < VERA_BYTES { fonts[i] = VERA[i]; }
+    }
+    program_at = program_at + 64;
+    if program_at >= 65984 { forget_letters(); program_n = ALL_BYTES; }
+  }
+}

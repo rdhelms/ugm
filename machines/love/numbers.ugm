@@ -1,0 +1,167 @@
+// The numbers of love.math that a program would take long for: random numbers, and noise, exactly as LÖVE has them.
+//
+// The random numbers derive from LÖVE 11.5 (src/modules/math/RandomGenerator.cpp; Zlib). The noise derives from Stefan Gustavson's SimplexNoise1234 for one
+// and two numbers, and his Noise1234 for three and four (both in the public domain; src/libraries/noise1234 of LÖVE 11.5).
+
+const NOISE_ORDER: u8[256] = [
+  151, 160, 137, 91, 90, 15, 131, 13, 201, 95, 96, 53, 194, 233, 7, 225, 140, 36, 103, 30, 69, 142, 8, 99, 37, 240, 21, 10, 23, 190, 6, 148,
+  247, 120, 234, 75, 0, 26, 197, 62, 94, 252, 219, 203, 117, 35, 11, 32, 57, 177, 33, 88, 237, 149, 56, 87, 174, 20, 125, 136, 171, 168, 68, 175,
+  74, 165, 71, 134, 139, 48, 27, 166, 77, 146, 158, 231, 83, 111, 229, 122, 60, 211, 133, 230, 220, 105, 92, 41, 55, 46, 245, 40, 244, 102, 143, 54,
+  65, 25, 63, 161, 1, 216, 80, 73, 209, 76, 132, 187, 208, 89, 18, 169, 200, 196, 135, 130, 116, 188, 159, 86, 164, 100, 109, 198, 173, 186, 3, 64,
+  52, 217, 226, 250, 124, 123, 5, 202, 38, 147, 118, 126, 255, 82, 85, 212, 207, 206, 59, 227, 47, 16, 58, 17, 182, 189, 28, 42, 223, 183, 170, 213,
+  119, 248, 152, 2, 44, 154, 163, 70, 221, 153, 101, 155, 167, 43, 172, 9, 129, 22, 39, 253, 19, 98, 108, 110, 79, 113, 224, 232, 178, 185, 112, 104,
+  218, 246, 97, 228, 251, 34, 242, 193, 238, 210, 144, 12, 191, 179, 162, 241, 81, 51, 145, 235, 249, 14, 239, 107, 49, 192, 214, 31, 181, 199, 106, 157,
+  184, 84, 204, 176, 115, 121, 50, 45, 127, 4, 150, 254, 138, 236, 205, 93, 222, 114, 67, 29, 24, 72, 243, 141, 128, 195, 78, 66, 215, 61, 156, 180
+];
+
+extend love {
+  // A random generator is a table: its number of the program, and the upper and the lower half of its state.
+  fn state_of(t: u32) -> u64 { return cat(part_int(t, 2), part_int(t, 3)); }
+  proc keep_state(t: u32, v: u64) {
+    val[part_at(t, 2)] = zext(v[63:32], 64); tag[part_at(t, 2)] = lua.INT;
+    val[part_at(t, 3)] = zext(v[31:0], 64); tag[part_at(t, 3)] = lua.INT;
+  }
+  fn next_state(s0: u64) -> u64 {
+    let s1: u64 = s0 ^ (s0 >> 12);
+    let s2: u64 = s1 ^ (s1 << 25);
+    return s2 ^ (s2 >> 27);
+  }
+  fn hashed(k0: u64) -> u64 {
+    let k1: u64 = ~k0 + (k0 << 21);
+    let k2: u64 = k1 ^ (k1 >> 24);
+    let k3: u64 = k2 + (k2 << 3) + (k2 << 8);
+    let k4: u64 = k3 ^ (k3 >> 14);
+    let k5: u64 = k4 + (k4 << 2) + (k4 << 4);
+    let k6: u64 = k5 ^ (k5 >> 28);
+    return k6 + (k6 << 31);
+  }
+  proc number_call(f: u8) {
+    match f {
+      80 => {                    // (table): the next number, from 0 to before 1
+        let s: u64 = next_state(state_of(row(0)));
+        keep_state(row(0), s);
+        give_number(f64_sub(((s * 2685821657736338717) >> 12) | 0x3FF0000000000000, F_ONE));
+      }
+      81 => {                    // (table): begins with its state as the seed
+        let s: u64 = hashed(state_of(row(0)));
+        keep_state(row(0), s == 0 ? hashed(0) : s);
+        nothing();
+      }
+      82 => {                    // (table, limit): the next number as a whole one, divided: what is left
+        let s: u64 = next_state(state_of(row(0)));
+        keep_state(row(0), s);
+        give_int(((s * 2685821657736338717) % zext(int(1), 64))[31:0]);
+      }
+      83 => {                    // love.math.noise
+        if numbers(0, 4, 1) == 0 { otherwise(); return; }
+        let n: u32 = tag_of(1) == lua.NIL ? 1 : (tag_of(2) == lua.NIL ? 2 : (tag_of(3) == lua.NIL ? 3 : 4));
+        let v: u64 = n == 1 ? noise_1(single(num(0))) : noise_2(single(num(0)), single(num(1)));
+        if n > 2 { noise_more(n); give_number(noise_half(single(f64_mul(n == 3 ? 0x3FEDF3B640000000 : 0x3FEBD70A40000000, grid[0])))); return; }
+        give_number(noise_half(v));
+      }
+      84 => { give_number(single(f64_pow(single(num(0)), single(num(1))))); }      // for binary32 numbers
+      _ => { nothing(); }
+    }
+  }
+  fn noise_half(v: u64) -> u64 { return single(f64_add(f64_mul(v, F_HALF), F_HALF)); }
+  fn order(i: u32) -> u32 { return zext(NOISE_ORDER[i & 255], 32); }
+  // The next lower whole number, but of a whole one that is not above 0, the one before it.
+  fn below(v: u64) -> u32 { return f64_lt(0, v) == 1 ? whole(v)[31:0] : whole(v)[31:0] - 1; }
+  fn s_add(a: u64, b: u64) -> u64 { return single(f64_add(a, b)); }
+  fn s_sub(a: u64, b: u64) -> u64 { return single(f64_sub(a, b)); }
+  fn s_mul(a: u64, b: u64) -> u64 { return single(f64_mul(a, b)); }
+  fn lean_1(h: u32, x: u64) -> u64 {
+    let g: u64 = real(1 + (h & 7));
+    return s_mul(h[3] == 1 ? f64_neg(g) : g, x);
+  }
+  fn lean_2(h: u32, x: u64, y: u64) -> u64 {
+    let u: u64 = h[2] == 0 ? x : y;
+    let v: u64 = f64_mul(h[2] == 0 ? y : x, F_TWO);
+    return s_add(h[0] == 1 ? f64_neg(u) : u, h[1] == 1 ? f64_neg(v) : v);
+  }
+  fn noise_1(x: u64) -> u64 {
+    let i: u32 = below(x);
+    let x0: u64 = s_sub(x, single(real(i)));
+    let x1: u64 = s_sub(x0, F_ONE);
+    let t0: u64 = s_sub(F_ONE, s_mul(x0, x0));
+    let t1: u64 = s_sub(F_ONE, s_mul(x1, x1));
+    let u0: u64 = s_mul(t0, t0);
+    let u1_: u64 = s_mul(t1, t1);
+    return s_mul(0x3FD947AE20000000, s_add(s_mul(s_mul(u0, u0), lean_1(order(i), x0)), s_mul(s_mul(u1_, u1_), lean_1(order(i + 1), x1))));
+  }
+  fn corner_of(x: u64, y: u64, h: u32) -> u64 {
+    let t: u64 = s_sub(s_sub(F_HALF, s_mul(x, x)), s_mul(y, y));
+    if f64_lt(t, 0) == 1 { return 0; }
+    let u: u64 = s_mul(t, t);
+    return s_mul(s_mul(u, u), lean_2(h & 7, x, y));
+  }
+  const NOISE_F2: u64 = 0x3FD76CF5CFD8F95F;        // 0.366025403
+  const NOISE_G2: u64 = 0x3FCB0CB17400D8C3;        // 0.211324865
+  fn noise_2(x: u64, y: u64) -> u64 {
+    let s: u64 = single(f64_mul(s_add(x, y), NOISE_F2));
+    let i: u32 = below(s_add(x, s));
+    let j: u32 = below(s_add(y, s));
+    let t: u64 = single(f64_mul(single(real(i + j)), NOISE_G2));
+    let x0: u64 = s_sub(x, s_sub(single(real(i)), t));
+    let y0: u64 = s_sub(y, s_sub(single(real(j)), t));
+    let right: u32 = f64_lt(y0, x0) == 1 ? 1 : 0;
+    let x1: u64 = single(f64_add(s_sub(x0, real(right)), NOISE_G2));
+    let y1: u64 = single(f64_add(s_sub(y0, real(1 - right)), NOISE_G2));
+    let far: u64 = f64_mul(F_TWO, NOISE_G2);
+    let x2: u64 = single(f64_add(s_sub(x0, F_ONE), far));
+    let y2: u64 = single(f64_add(s_sub(y0, F_ONE), far));
+    // The table is followed by itself, so what is added to a number of it is not wrapped before the second look.
+    let n0: u64 = corner_of(x0, y0, order((i & 255) + order(j)));
+    let n1: u64 = corner_of(x1, y1, order((i & 255) + right + order((j & 255) + 1 - right)));
+    let n2: u64 = corner_of(x2, y2, order((i & 255) + 1 + order((j & 255) + 1)));
+    return s_mul(0x40469D70A0000000, s_add(s_add(n0, n1), n2));
+  }
+  // Three or four numbers: the corners of the box that they are in, from which the value goes over from one to the other.
+  mem grid: u64[16];
+  mem near_0: u64[4];
+  mem box: u32[4];
+  fn faded(t: u64) -> u64 {
+    let c: u64 = s_mul(s_mul(t, t), t);
+    return s_mul(c, s_add(s_mul(t, s_sub(s_mul(t, 0x4018000000000000), 0x402E000000000000)), 0x4024000000000000));
+  }
+  // How far it is from corner c in direction d.
+  fn off(c: u32, n: u32, d: u32) -> u64 {
+    return d < n && ((c >> (n - 1 - d)[4:0]) & 1) == 1 ? s_sub(near_0[d[1:0]], F_ONE) : near_0[d[1:0]];
+  }
+  fn lean_more(n: u32, h: u32, x: u64, y: u64, z: u64, w: u64) -> u64 {
+    if n == 3 {
+      let g: u32 = h & 15;
+      let u: u64 = g < 8 ? x : y;
+      let v: u64 = g < 4 ? y : (g == 12 || g == 14 ? x : z);
+      return s_add(h[0] == 1 ? f64_neg(u) : u, h[1] == 1 ? f64_neg(v) : v);
+    }
+    let g: u32 = h & 31;
+    let u: u64 = g < 24 ? x : y;
+    let v: u64 = g < 16 ? y : z;
+    let t: u64 = g < 8 ? z : w;
+    return s_add(s_add(h[0] == 1 ? f64_neg(u) : u, h[1] == 1 ? f64_neg(v) : v), h[2] == 1 ? f64_neg(t) : t);
+  }
+  proc noise_more(n: u32) {
+    for i: u32 in 0..4 {
+      if i < n {
+        let v: u64 = single(num(i));
+        box[i] = below(v) & 255;
+        near_0[i] = s_sub(v, single(real(below(v))));
+      }
+    }
+    // A corner's number has a bit for each direction; the last of them changes first.
+    for c: u32 in 0..16 {
+      if (c >> n) == 0 {
+        var h: u32 = 0;
+        for k: u32 in 0..4 { if k < n { let d: u32 = n - 1 - k; h = order(((box[d] + ((c >> k) & 1)) & 255) + h); } }
+        grid[c] = lean_more(n, h, off(c, n, 0), off(c, n, 1), off(c, n, 2), off(c, n, 3));
+      }
+    }
+    for k: u32 in 0..4 {
+      if k < n {
+        let f: u64 = faded(near_0[n - 1 - k]);
+        for c: u32 in 0..8 { if (c >> (n - 1 - k)) == 0 { grid[c] = s_add(grid[2 * c], s_mul(f, s_sub(grid[2 * c + 1], grid[2 * c]))); } }
+      }
+    }
+  }
+}

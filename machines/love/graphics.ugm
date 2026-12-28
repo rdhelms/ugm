@@ -1,0 +1,470 @@
+// Drawing as LÖVE does it with OpenGL: triangles of one colour, of colours that change from corner to corner, or of a texture, with LÖVE's
+// ways to mix them with what is there, a part of the picture that can change (the scissor), and a stencil.
+//
+// Which dots a triangle covers, and how colours are rounded, OpenGL leaves open within bounds. Here it is as in llvmpipe, the part of Mesa that
+// draws without a graphics card: corners are rounded to 1/256 of a dot, colours to 1/255. LÖVE with it is what the results were compared with.
+//
+// A dot is 31..24 opacity, 23..16 red, 15..8 green, 7..0 blue. The four numbers of it, each in 16 bits of a word, are its lanes: from the
+// lowest blue, red, green, opacity.
+
+extend love {
+  const F_ONE: u64 = 0x3FF0000000000000;
+  const F_HALF: u64 = 0x3FE0000000000000;
+  const F_TWO: u64 = 0x4000000000000000;
+  const F_PI: u64 = 0x400921FB54442D18;
+
+  // ----- what is drawn with
+
+  reg to_screen: u1;             // into `picture`; otherwise into `dots`, from target_at on
+  reg target_at: u32;
+  reg target_w: u32;
+  reg target_h: u32;
+  reg clip_l: u32;               // the dots that can change: from the left, the top, to before the right, the bottom
+  reg clip_t: u32;
+  reg clip_r: u32;
+  reg clip_b: u32;
+  reg mode: u4;                  // how what is drawn mixes with what is there:
+  const ALPHA: u4 = 0; const ALPHA_DONE: u4 = 1; const ADD: u4 = 2; const ADD_DONE: u4 = 3; const SUBTRACT: u4 = 4; const SUBTRACT_DONE: u4 = 5;
+  const MULTIPLY: u4 = 6; const LIGHTEN: u4 = 7; const DARKEN: u4 = 8; const SCREEN: u4 = 9; const SCREEN_DONE: u4 = 10; const REPLACE: u4 = 11;
+  const REPLACE_DONE: u4 = 12;   // DONE: the colours are multiplied by the opacity already
+  reg keeps: u64;                // the lanes that do not change: 255 in each
+  reg stencil_at: u32;           // a number for each dot, in `dots`, or 0
+  reg stencil_test: u3;          // which dots can change: 0 all, or those whose number is 1 equal to, 2 other than, 3 less than, 4 at most, 5 more than, 6 at least
+  reg stencil_ref: u8;           // this
+  reg stencil_write: u3;         // 0 no; what is drawn changes the numbers, not the dots: 1 replace, 2 one more, 3 one less, 4 and 5 the same without an end, 6 invert
+  reg stencil_value: u8;
+  mem ink: u32[4];               // the colour, for the lanes in their order: 2^24 is all of it
+  reg white: u1;                 // it is 2^24 for all
+  // The texture: where it is in `dots`, or none.
+  reg tex_on: u1;
+  reg tex_at: u32;
+  reg tex_w: u32;
+  reg tex_h: u32;
+  reg tex_ways: u8;              // 0 it is smooth when larger, 1 when smaller, 3..2 what is beyond its left and right: 0 its edge, 1 it again, 2 it mirrored, 3 nothing, 5..4 likewise above and below
+  reg smooth: u1;
+  reg spent: u32;                // how many dots were drawn
+
+  const LOW: u64 = 0x00FF00FF00FF00FF;
+  fn lanes(v: u32) -> u64 { return zext(v & 0x00FF00FF, 64) | (zext(v & 0xFF00FF00, 64) << 24); }
+  fn dot_of(l: u64) -> u32 { return (l[31:0] & 0x00FF00FF) | (l[55:24] & 0xFF00FF00); }
+  // Each lane times m / 255, as llvmpipe rounds it.
+  fn times(l: u64, m: u64) -> u64 {
+    let t: u64 = l * m;
+    return ((t + ((t >> 8) & LOW) + 0x0080008000800080) >> 8) & LOW;
+  }
+  fn part_times(p: u16, q: u16) -> u64 { let t: u32 = zext(p[7:0], 32) * zext(q[7:0], 32); return zext(((t + (t >> 8) + 128) >> 8)[7:0], 64); }
+  fn plus(p: u64, q: u64) -> u64 {
+    let s: u64 = p + q;
+    return (s | (((s >> 8) & 0x0001000100010001) * 255)) & LOW;
+  }
+  fn minus(p: u64, q: u64) -> u64 {
+    let s: u64 = (p | 0x0100010001000100) - q;
+    return s & (((s >> 8) & 0x0001000100010001) * 255);
+  }
+  fn mixed(s: u64, d: u64) -> u64 {
+    let a: u64 = zext(s[55:48], 64);
+    let colours: u64 = s & 0x000000FF00FF00FF;
+    match mode {
+      ALPHA => { return plus(times(s | 0x00FF000000000000, a), times(d, 255 - a)); }
+      ALPHA_DONE => { return plus(s, times(d, 255 - a)); }
+      ADD => { return plus(times(colours, a), d); }
+      ADD_DONE => { return plus(colours, d); }
+      SUBTRACT => { return minus(d, times(colours, a)); }
+      SUBTRACT_DONE => { return minus(d, colours); }
+      MULTIPLY => { return each_times(s, d); }
+      LIGHTEN | DARKEN => {
+        let over: u64 = (((s | 0x0100010001000100) - d) >> 8 & 0x0001000100010001) * 255;     // where s is at least d
+        return mode == LIGHTEN ? (s & over) | (d & ~over) : (d & over) | (s & ~over & LOW);
+      }
+      SCREEN => { return plus(times(s | 0x00FF000000000000, a), each_times(d, LOW - s)); }
+      SCREEN_DONE => { return plus(s, each_times(d, LOW - s)); }
+      REPLACE => { return times(s | 0x00FF000000000000, a); }
+      _ => { return s; }
+    }
+    return s;
+  }
+  fn each_times(p: u64, q: u64) -> u64 {
+    return part_times(p[15:0], q[15:0]) | (part_times(p[31:16], q[31:16]) << 16) | (part_times(p[47:32], q[47:32]) << 32) | (part_times(p[63:48], q[63:48]) << 48);
+  }
+  fn there(at: u32) -> u32 { return to_screen == 1 ? cat(8'hFF, picture[at]) : dots[target_at + at]; }
+  proc lay(at: u32, v: u32) { if to_screen == 1 { picture[at] = v[23:0]; } else { dots[target_at + at] = v; } }
+  fn stencil_lets(at: u32) -> u1 {
+    let n: u8 = dots[stencil_at + at][7:0];
+    match stencil_test {
+      1 => { return n == stencil_ref; } 2 => { return n != stencil_ref; } 3 => { return n < stencil_ref; } 4 => { return n <= stencil_ref; }
+      5 => { return n > stencil_ref; } 6 => { return n >= stencil_ref; } _ => { return 1; }
+    }
+    return 1;
+  }
+  proc count_stencil(at: u32) {
+    let n: u8 = dots[stencil_at + at][7:0];
+    var v: u8 = stencil_value;
+    match stencil_write {
+      2 => { v = n == 255 ? 255 : n + 1; } 3 => { v = n == 0 ? 0 : n - 1; } 4 => { v = n + 1; } 5 => { v = n - 1; } 6 => { v = ~n; } _ => { }
+    }
+    dots[stencil_at + at] = zext(v, 32);
+  }
+  // Mixes a colour, as lanes, with the dot at `at`.
+  proc put(at: u32, s: u64) {
+    if stencil_test != 0 { if stencil_lets(at) == 0 { return; } }
+    if stencil_write != 0 { count_stencil(at); return; }
+    let d: u64 = lanes(there(at));
+    let r: u64 = mixed(s, d);
+    lay(at, dot_of((r & ~keeps) | (d & keeps)));
+  }
+  // Nothing but the usual mixing happens to a dot.
+  reg plain: u1;
+  proc see_plain() { plain = mode == ALPHA && keeps == 0 && stencil_test == 0 && stencil_write == 0; }
+  // A texture's colour with the ink.
+  fn inked(v: u32) -> u64 {
+    if white == 1 { return lanes(v); }
+    return ((zext(v[7:0], 64) * zext(ink[0], 64) + 0x800000) >> 24) | (((zext(v[23:16], 64) * zext(ink[1], 64) + 0x800000) >> 24) << 16)
+      | (((zext(v[15:8], 64) * zext(ink[2], 64) + 0x800000) >> 24) << 32) | (((zext(v[31:24], 64) * zext(ink[3], 64) + 0x800000) >> 24) << 48);
+  }
+
+  // ----- numbers
+
+  // A binary64 as a whole number of 2^-32ths, two's complement, rounded down.
+  fn fix32(v: u64) -> u64 {
+    let e: u32 = zext(v[62:52], 32);
+    if e < 1023 - 33 { return 0; }
+    if e >= 1023 + 30 { return v[63] == 1 ? 0xC000000000000000 : 0x4000000000000000; }
+    let m: u64 = cat(12'd1, v[51:0]);
+    let s: u64 = e >= 1043 ? m << (e - 1043)[5:0] : m >> (1043 - e)[5:0];
+    return v[63] == 1 ? 0 - s : s;
+  }
+  // The nearest 256th of a dot. What is far outside of every picture is brought nearer.
+  fn fix8(v: u64) -> u64 {
+    if f64_lt(v, 0xC14E848000000000) == 1 || f64_nan(v) == 1 { return 0 - 1024000000; }
+    if f64_lt(0x414E848000000000, v) == 1 { return 1024000000; }
+    return times_256(v);
+  }
+  fn times_256(v: u64) -> u64 { return sext(f64_add(v, 0x42B8000000000000)[45:0], 64); }   // for less than 2^37
+  fn real(v: u32) -> u64 { return f64_from_i32(v); }
+  fn floor_div(p: u64, q: u64) -> u64 { return p[63] == 1 ? 0 - (0 - p + q - 1) / q : p / q; }   // q is above 0
+  fn least(p: u32, q: u32) -> u32 { return slt(p, q) == 1 ? p : q; }
+  fn most(p: u32, q: u32) -> u32 { return sgt(p, q) == 1 ? p : q; }
+
+  // ----- textures
+
+  // Where a coordinate beyond the texture is taken from; n when it is from nowhere.
+  fn wrapped(i: u32, n: u32, way: u2) -> u32 {
+    if i < n { return i; }
+    match way {
+      0 => { return i[31] == 1 ? 0 : n - 1; }
+      1 => { let r: u32 = i[31] == 1 ? n - 1 - (~i) % n : i % n; return r; }
+      2 => {
+        let two: u32 = n << 1;
+        let r: u32 = i[31] == 1 ? two - 1 - (~i) % two : i % two;
+        return r < n ? r : two - 1 - r;
+      }
+      _ => { return n; }
+    }
+    return n;
+  }
+  fn texel(x: u32, y: u32) -> u32 {
+    let i: u32 = wrapped(x, tex_w, tex_ways[3:2]);
+    let j: u32 = wrapped(y, tex_h, tex_ways[5:4]);
+    return i == tex_w || j == tex_h ? 0 : dots[tex_at + j * tex_w + i];
+  }
+  fn between(p: u64, q: u64, w: u64) -> u64 {     // p + (q - p) * w / 256 for each lane, rounded
+    let t: u64 = p * (256 - w) + q * w + 0x0080008000800080;
+    return (t >> 8) & LOW;
+  }
+  // Coordinates in 2^-32ths of a dot of the texture.
+  fn sample(u: u64, v: u64) -> u32 {
+    if smooth == 0 { return texel(u[63:32], v[63:32]); }
+    let x: u64 = u + 0xFFFFFFFF80800000;          // half a dot back, and to the nearest 256th
+    let y: u64 = v + 0xFFFFFFFF80800000;
+    let i: u32 = x[63:32];
+    let j: u32 = y[63:32];
+    let p: u64 = zext(x[31:24], 64);
+    let q: u64 = zext(y[31:24], 64);
+    if p == 0 && q == 0 { return texel(i, j); }
+    return dot_of(between(between(lanes(texel(i, j)), lanes(texel(i + 1, j)), p), between(lanes(texel(i, j + 1)), lanes(texel(i + 1, j + 1)), p), q));
+  }
+
+  // ----- a row of dots
+
+  reg row_at: u32;               // where the row begins in the target
+  // From column l to before r in one colour, given as lanes.
+  proc row_of_ink(l: u32, r: u32, s: u64) {
+    spent = spent + (r - l);
+    if plain == 1 {
+      let a: u64 = zext(s[55:48], 64);
+      if a == 255 {
+        let v: u32 = dot_of(s);
+        if to_screen == 1 {
+          for i: u32 in 0..4096 { if l + i >= r { return; } picture[row_at + l + i] = v[23:0]; }
+        } else {
+          for i: u32 in 0..16384 { if l + i >= r { return; } dots[target_at + row_at + l + i] = v; }
+        }
+        return;
+      }
+      if a == 0 { return; }
+      let mine: u64 = times(s | 0x00FF000000000000, a);
+      for i: u32 in 0..16384 {
+        if l + i >= r { return; }
+        let at: u32 = row_at + l + i;
+        lay(at, dot_of(plus(mine, times(lanes(there(at)), 255 - a))));
+      }
+      return;
+    }
+    for i: u32 in 0..16384 { if l + i >= r { return; } put(row_at + l + i, s); }
+  }
+  // Likewise of the texture, from its place (u, v) on, which changes by (du, dv) for each dot.
+  proc row_of_texture(l: u32, r: u32, u0: u64, v0: u64, du: u64, dv: u64) {
+    spent = spent + (r - l);
+    var u: u64 = u0;
+    var v: u64 = v0;
+    let last: u64 = u0 + du * zext(r - l - 1, 64);
+    let within: u1 = dv == 0 && v0[63:32] < tex_h && u0[63:32] < tex_w && last[63:32] < tex_w;
+    // Dots that are neither made smooth nor beyond the texture are read one after the other.
+    let still: u1 = du == 0x100000000 && u0[31:0] + 0x00800000 >= 0x80000000 && u0[31:0] < 0x80800000 && v0[31:0] + 0x00800000 >= 0x80000000 && v0[31:0] < 0x80800000;
+    if plain == 1 && within == 1 && (smooth == 0 || still == 1) {
+      let from: u32 = tex_at + v0[63:32] * tex_w;
+      if white == 1 {
+        for i: u32 in 0..16384 {
+          if l + i >= r { return; }
+          let s: u32 = dots[from + u[63:32]];
+          u = u + du;
+          if s >= 0xFF000000 { lay(row_at + l + i, s); } else if s >= 0x01000000 {
+            let a: u64 = zext(s[31:24], 64);
+            let at: u32 = row_at + l + i;
+            lay(at, dot_of(plus(times(lanes(s) | 0x00FF000000000000, a), times(lanes(there(at)), 255 - a))));
+          }
+        }
+        return;
+      }
+      for i: u32 in 0..16384 {
+        if l + i >= r { return; }
+        let s: u32 = dots[from + u[63:32]];
+        u = u + du;
+        if s >= 0x01000000 {
+          let c: u64 = inked(s);
+          let a: u64 = zext(c[55:48], 64);
+          let at: u32 = row_at + l + i;
+          lay(at, dot_of(plus(times(c | 0x00FF000000000000, a), times(lanes(there(at)), 255 - a))));
+        }
+      }
+      return;
+    }
+    for i: u32 in 0..16384 {
+      if l + i >= r { return; }
+      put(row_at + l + i, inked(sample(u, v)));
+      u = u + du;
+      v = v + dv;
+    }
+  }
+
+  // ----- triangles
+
+  // The corners: where they are, in dots; for a texture also where that is there, in its dots; and their colours, each 2^24 for all, in the order of the lanes.
+  mem px: u64[4];
+  mem py: u64[4];
+  mem pu: u64[4];
+  mem pv: u64[4];
+  mem pc: u32[16];
+  reg many: u1;                  // the corners have their own colours, which the ink is not mixed with
+  mem sx: u64[4];                // rounded to 256ths
+  mem sy: u64[4];
+  // A quantity that changes evenly over the triangle: 0 and 1 the texture's place, 2 to 5 the colours. What it is at (0, 0), and what is added for a dot to the right and down.
+  mem at_0: u64[6];
+  mem to_right: u64[6];
+  mem to_down: u64[6];
+  proc plane(k: u32, a: u64, b: u64, c: u64, i: u32, j: u32, l: u32) {
+    let x1: u64 = f64_sub(px[j], px[i]); let y1: u64 = f64_sub(py[j], py[i]);
+    let x2: u64 = f64_sub(px[l], px[i]); let y2: u64 = f64_sub(py[l], py[i]);
+    let area: u64 = f64_sub(f64_mul(x1, y2), f64_mul(x2, y1));
+    let b1: u64 = f64_sub(b, a);
+    let c1: u64 = f64_sub(c, a);
+    let right: u64 = f64_div(f64_sub(f64_mul(b1, y2), f64_mul(c1, y1)), area);
+    let down: u64 = f64_div(f64_sub(f64_mul(c1, x1), f64_mul(b1, x2)), area);
+    to_right[k] = right;
+    to_down[k] = down;
+    at_0[k] = f64_sub(f64_sub(a, f64_mul(right, px[i])), f64_mul(down, py[i]));
+  }
+  fn there_of(k: u32, x: u32, y: u32) -> u64 {     // in the middle of a dot
+    return f64_add(at_0[k], f64_add(f64_mul(to_right[k], f64_add(real(x), F_HALF)), f64_mul(to_down[k], f64_add(real(y), F_HALF))));
+  }
+  proc planes(i: u32, j: u32, l: u32) {
+    if tex_on == 1 {
+      plane(0, pu[i], pu[j], pu[l], i, j, l);
+      plane(1, pv[i], pv[j], pv[l], i, j, l);
+      let across: u64 = f64_add(f64_mul(to_right[0], to_right[0]), f64_mul(to_right[1], to_right[1]));
+      let down: u64 = f64_add(f64_mul(to_down[0], to_down[0]), f64_mul(to_down[1], to_down[1]));
+      smooth = f64_lt(0x3FF0000100000000, across) == 1 || f64_lt(0x3FF0000100000000, down) == 1 ? tex_ways[1] : tex_ways[0];
+    }
+    if many == 1 {
+      for k: u32 in 0..4 { plane(2 + k, real(pc[i * 4 + k]), real(pc[j * 4 + k]), real(pc[l * 4 + k]), i, j, l); }
+    }
+  }
+  proc see_ink() { white = ink[0] == 0x1000000 && ink[1] == 0x1000000 && ink[2] == 0x1000000 && ink[3] == 0x1000000; }
+  // The ink on a white dot.
+  fn ink_lanes() -> u64 {
+    return (zext(ink[0], 64) * 255 + 0x800000) >> 24 | (((zext(ink[1], 64) * 255 + 0x800000) >> 24) << 16) | (((zext(ink[2], 64) * 255 + 0x800000) >> 24) << 32)
+      | (((zext(ink[3], 64) * 255 + 0x800000) >> 24) << 48);
+  }
+  // The dots from l to before r of row y, once the planes are known.
+  const EDGE: u64 = 0x4000;      // so that a place on the border of two dots of a texture is always that of the second
+  fn step_of(v: u64) -> u64 { let s: u64 = fix32(v); return s + 16 < 32 ? 0 : (s - 0xFFFFFFF0 < 32 ? 0x100000000 : s); }   // a step of 1 is exactly that
+  proc span(y: u32, l: u32, r: u32) {
+    row_at = y * target_w;
+    if many == 0 {
+      if tex_on == 0 { row_of_ink(l, r, ink_lanes()); return; }
+      row_of_texture(l, r, fix32(there_of(0, l, y)) + EDGE, fix32(there_of(1, l, y)) + EDGE, step_of(to_right[0]), step_of(to_right[1]));
+      return;
+    }
+    spent = spent + (r - l);
+    var c0: u64 = times_256(there_of(2, l, y)); var c1: u64 = times_256(there_of(3, l, y)); var c2: u64 = times_256(there_of(4, l, y)); var c3: u64 = times_256(there_of(5, l, y));
+    let d0: u64 = times_256(to_right[2]); let d1: u64 = times_256(to_right[3]); let d2: u64 = times_256(to_right[4]); let d3: u64 = times_256(to_right[5]);
+    var u: u64 = 0; var v: u64 = 0; var du: u64 = 0; var dv: u64 = 0;
+    if tex_on == 1 {
+      u = fix32(there_of(0, l, y)) + EDGE; v = fix32(there_of(1, l, y)) + EDGE; du = step_of(to_right[0]); dv = step_of(to_right[1]);
+    }
+    for i: u32 in 0..16384 {
+      if l + i >= r { return; }
+      let t: u32 = tex_on == 1 ? sample(u, v) : 0xFFFFFFFF;
+      put(row_at + l + i, coloured(t[7:0], c0) | (coloured(t[23:16], c1) << 16) | (coloured(t[15:8], c2) << 32) | (coloured(t[31:24], c3) << 48));
+      c0 = c0 + d0; c1 = c1 + d1; c2 = c2 + d2; c3 = c3 + d3;
+      u = u + du; v = v + dv;
+    }
+  }
+  fn coloured(t: u8, c: u64) -> u64 {              // c is 2^32 for all
+    let k: u64 = c[63] == 1 ? 0 : (c > 0x100000000 ? 0x100000000 : c);
+    return (zext(t, 64) * k + 0x80000000) >> 32;
+  }
+
+  reg span_l: u32;
+  reg span_r: u32;
+  // What of a row an edge from corner i to j leaves, with the triangle on its right.
+  proc edge(i: u32, j: u32, middle: u64) {
+    let dx: u64 = sx[j] - sx[i];
+    let dy: u64 = sy[j] - sy[i];
+    // A dot's middle on an edge belongs to the triangle on one side of it only: the one of which this is the left edge, or the upper one, which on the
+    // screen, whose rows OpenGL counts from below, is the lower one.
+    let owned: u1 = dy[63] == 1 || (dy == 0 && (to_screen == 1 ? dx[63] == 1 : dx[63] == 0));
+    let q: u64 = dx * (middle - sy[i]) - dy * (128 - sx[i]) - (owned == 1 ? 0 : 1);
+    if dy == 0 {
+      if q[63] == 1 { span_r = 0; span_l = 1; }
+    } else if dy[63] == 1 {
+      let from: u64 = 0 - floor_div(q, (0 - dy) << 8);
+      if sgt(from, zext(span_l, 64)) == 1 { span_l = sgt(from, 65536) == 1 ? 65536 : from[31:0]; }
+    } else {
+      let to: u64 = floor_div(q, dy << 8) + 1;
+      if slt(to, zext(span_r, 64)) == 1 { span_r = to[63] == 1 ? 0 : to[31:0]; }
+    }
+  }
+  proc triangle(i0: u32, j0: u32, l: u32) {
+    var i: u32 = i0;
+    var j: u32 = j0;
+    let area: u64 = (sx[j] - sx[i]) * (sy[l] - sy[i]) - (sy[j] - sy[i]) * (sx[l] - sx[i]);
+    if area == 0 { return; }
+    if area[63] == 1 { i = j0; j = i0; }
+    let upper: u64 = slt(sy[i], sy[j]) == 1 ? (slt(sy[i], sy[l]) == 1 ? sy[i] : sy[l]) : (slt(sy[j], sy[l]) == 1 ? sy[j] : sy[l]);
+    let end: u64 = sgt(sy[i], sy[j]) == 1 ? (sgt(sy[i], sy[l]) == 1 ? sy[i] : sy[l]) : (sgt(sy[j], sy[l]) == 1 ? sy[j] : sy[l]);
+    let from: u32 = slt(upper, zext(clip_t, 64) << 8) == 1 ? clip_t : (upper >> 8)[31:0];
+    let to: u32 = slt(zext(clip_b, 64) << 8, end) == 1 ? clip_b : (end[63] == 1 ? 0 : (end >> 8)[31:0] + 1);
+    for k: u32 in 0..16384 {
+      let y: u32 = from + k;
+      if y >= to || y >= clip_b { return; }
+      span_l = clip_l;
+      span_r = clip_r;
+      let middle: u64 = cat(24'd0, y, 8'd128);
+      edge(i, j, middle);
+      edge(j, l, middle);
+      edge(l, i, middle);
+      if span_l < span_r { span(y, span_l, span_r); }
+    }
+  }
+  proc round_corners(n: u32) { for i: u32 in 0..4 { if i < n { sx[i] = fix8(px[i]); sy[i] = fix8(py[i]); } } }
+  proc draw_triangle() {
+    round_corners(3);
+    planes(0, 1, 2);
+    triangle(0, 1, 2);
+  }
+  // Four corners, each after its neighbour, of a parallelogram.
+  proc draw_quad() {
+    round_corners(4);
+    planes(0, 1, 2);
+    if sx[0] == sx[1] && sx[2] == sx[3] && sy[0] == sy[3] && sy[1] == sy[2] && many == 0 {
+      // A rectangle that is not turned.
+      let l: u64 = slt(sx[0], sx[2]) == 1 ? sx[0] : sx[2];
+      let r: u64 = slt(sx[0], sx[2]) == 1 ? sx[2] : sx[0];
+      let t: u64 = slt(sy[0], sy[2]) == 1 ? sy[0] : sy[2];
+      let b: u64 = slt(sy[0], sy[2]) == 1 ? sy[2] : sy[0];
+      let up: u64 = to_screen == 1 ? 128 : 127;    // see `edge`
+      let from_x: u32 = near(l + 127, clip_l, clip_r); let to_x: u32 = near(r + 127, clip_l, clip_r);
+      let from_y: u32 = near(t + up, clip_t, clip_b); let to_y: u32 = near(b + up, clip_t, clip_b);
+      if from_x >= to_x { return; }
+      for k: u32 in 0..16384 {
+        if from_y + k >= to_y { return; }
+        span(from_y + k, from_x, to_x);
+      }
+      return;
+    }
+    if turned() == 1 && many == 0 {
+      triangle(0, 1, 2);
+      triangle(0, 2, 3);
+      return;
+    }
+    triangle(0, 1, 2);
+    if many == 1 { planes(0, 2, 3); }
+    triangle(0, 2, 3);
+  }
+  fn turned() -> u1 { return sx[0] + sx[2] == sx[1] + sx[3] && sy[0] + sy[2] == sy[1] + sy[3]; }
+  fn near(v: u64, low: u32, high: u32) -> u32 {
+    let n: u64 = v[63] == 1 ? 0 : v >> 8;
+    return n < zext(low, 64) ? low : (n > zext(high, 64) ? high : n[31:0]);
+  }
+
+  // ----- the matrices: for each that push() keeps, six numbers: x' = 0 x + 2 y + 4, y' = 1 x + 3 y + 5
+
+  const DEEP: u32 = 129;
+  mem matrix: u64[DEEP * 6];
+  mem scales: u64[DEEP];         // how large a dot of LÖVE's is, for curves and lines
+  reg depth: u32;
+  fn mat(i: u32) -> u64 { return matrix[depth * 6 + i]; }
+  fn map_x(x: u64, y: u64) -> u64 { return f64_add(f64_add(f64_mul(mat(0), x), f64_mul(mat(2), y)), mat(4)); }
+  fn map_y(x: u64, y: u64) -> u64 { return f64_add(f64_add(f64_mul(mat(1), x), f64_mul(mat(3), y)), mat(5)); }
+  proc set_mat(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) {
+    let k: u32 = depth * 6;
+    matrix[k] = a; matrix[k + 1] = b; matrix[k + 2] = c; matrix[k + 3] = d; matrix[k + 4] = e; matrix[k + 5] = f;
+  }
+  // The matrix, times one that is given.
+  proc times_mat(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) {
+    set_mat(sum(mat(0), a, mat(2), b), sum(mat(1), a, mat(3), b), sum(mat(0), c, mat(2), d), sum(mat(1), c, mat(3), d), map_x(e, f), map_y(e, f));
+  }
+  fn sum(a: u64, b: u64, c: u64, d: u64) -> u64 { return f64_add(f64_mul(a, b), f64_mul(c, d)); }
+  // How one thing is placed: the matrix that love.graphics.draw makes of x, y, angle, size, middle and slant.
+  mem own: u64[6];
+  proc place(x: u64, y: u64, angle: u64, wide: u64, high: u64, ox: u64, oy: u64, kx: u64, ky: u64) {
+    let c: u64 = angle == 0 ? F_ONE : f64_cos(angle);
+    let s: u64 = angle == 0 ? 0 : f64_sin(angle);
+    let a: u64 = sum(c, wide, f64_neg(f64_mul(ky, s)), high);
+    let b: u64 = sum(s, wide, f64_mul(ky, c), high);
+    let e: u64 = sum(f64_mul(kx, c), wide, f64_neg(s), high);
+    let d: u64 = sum(f64_mul(kx, s), wide, c, high);
+    own[0] = a; own[1] = b; own[2] = e; own[3] = d;
+    own[4] = f64_sub(f64_sub(x, f64_mul(ox, a)), f64_mul(oy, e));
+    own[5] = f64_sub(f64_sub(y, f64_mul(ox, b)), f64_mul(oy, d));
+  }
+  // A corner of it.
+  proc corner(i: u32, x: u64, y: u64, u: u64, v: u64) {
+    let a: u64 = f64_add(sum(own[0], x, own[2], y), own[4]);
+    let b: u64 = f64_add(sum(own[1], x, own[3], y), own[5]);
+    px[i] = map_x(a, b);
+    py[i] = map_y(a, b);
+    pu[i] = u;
+    pv[i] = v;
+  }
+  // The part (u, v) to (u + w, v + h) of the texture, `wide` x `high` dots large.
+  proc draw_part(u: u64, v: u64, w: u64, h: u64) {
+    corner(0, 0, 0, u, v);
+    corner(1, 0, h, u, f64_add(v, h));
+    corner(2, w, h, f64_add(u, w), f64_add(v, h));
+    corner(3, w, 0, f64_add(u, w), v);
+    many = 0;
+    draw_quad();
+  }
+}

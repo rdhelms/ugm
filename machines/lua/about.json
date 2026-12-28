@@ -1,7 +1,7 @@
 {
   "machine": "lua",
   "name": "Lua 5.3",
-  "summary": "The programming language that very many games are written in, wholly or in part, made at the Pontifical Catholic University of Rio de Janeiro since 1993. Game consoles that exist only as software, such as TIC-80, run games that are Lua programs. UGM describes version 5.3: its compiler, the virtual machine that runs what the compiler makes, and its standard library, without its functions for files and for the operating system. It also describes the form of Lua that the console PICO-8 has, with numbers, operators and functions of its own.",
+  "summary": "The programming language that very many games are written in, wholly or in part, made at the Pontifical Catholic University of Rio de Janeiro since 1993. Game consoles that exist only as software, such as TIC-80, run games that are Lua programs. UGM describes version 5.3: its compiler, the virtual machine that runs what the compiler makes, and its standard library, without its functions for files and for the operating system. It also describes the form of Lua that the console PICO-8 has, with numbers, operators and functions of its own. And it describes LuaJIT 2.1's form of Lua, which the game framework LÖVE uses: the language of Lua 5.1, with LuaJIT's library bit and its pseudo-random numbers.",
   "parts": {
     "lua": {
       "name": "Lua",
@@ -28,6 +28,13 @@
       "members": {
         "bench": "Lua test bench"
       }
+    },
+    "lua_bench_jit": {
+      "name": "Lua test bench, LuaJIT's form",
+      "about": "The test bench for the form of Lua that LuaJIT 2.1 runs.",
+      "members": {
+        "bench": "Lua test bench"
+      }
     }
   },
   "derivedFrom": [
@@ -38,6 +45,14 @@
       "licence": "MIT",
       "notice": "Copyright (c) 1994-2020 Lua.org, PUC-Rio",
       "licenceText": "licences/lua-MIT.txt"
+    },
+    {
+      "name": "LuaJIT 2.1.1700008891",
+      "url": "https://github.com/LuaJIT/LuaJIT/tree/43d0a19158ceabaa51b0462c1ebc97612b420a2e",
+      "revision": "43d0a19158ceabaa51b0462c1ebc97612b420a2e",
+      "licence": "MIT",
+      "notice": "Copyright (C) 2005-2023 Mike Pall",
+      "licenceText": "licences/luajit-MIT.txt"
     },
     {
       "name": "The C library musl 1.1.21 (src/math)",
