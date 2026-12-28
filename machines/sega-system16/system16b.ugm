@@ -34,6 +34,7 @@ component system16b_board(BOARD: u2, TILES: u2, RAM: u32, TURN: u1) {
   in own_din: u8;
   in own_rd: u1;
   in own_irq: u1;           // 1: the vertical blank does not interrupt the 68000, the other processor does
+  in own_stops: u1;         // and it keeps the 68000 from the bus
   out own_dout: u8;
   out blank: u1;            // the vertical blank
   out coins: u8;            // `wiring`'s bits 7..0
@@ -169,7 +170,7 @@ component system16b_board(BOARD: u2, TILES: u2, RAM: u32, TURN: u1) {
     cpu.din = found;
     mapper.move_din = found;
     cpu.vpa = iack;
-    cpu.br = 0;
+    cpu.br = own_stops;
     cpu.berr = 0;
     cpu.in_reset = mapper.held;
     cpu.ipl = blank_irq == 1 && mapper.level < 4 ? 3'd4 : mapper.level;
@@ -327,14 +328,21 @@ component system16b_board(BOARD: u2, TILES: u2, RAM: u32, TURN: u1) {
   }
 }
 
-component system16b(BOARD: u2 = 2, TILES: u2 = 1, RAM: u32 = 8192, TURN: u1 = 0) {
+// OWN = 1 has the 8751 whose program is a part of the game (sega_own_processor), as Altered Beast and Golden Axe do. By the mapper it interrupts the 68000, which has no other interrupt then, and sets where things lie.
+// At power-on and after each write of its port 1 the 68000 stands still for STOPS ticks: MAME's choice, so that the 8751 comes first; how the board does it is not known.
+component system16b(BOARD: u2 = 2, TILES: u2 = 1, RAM: u32 = 8192, TURN: u1 = 0, OWN: u1 = 0) {
   in p1: u16;
   in p2: u16;
 
   const WIDE: u32 = TURN == 1 ? 224 : 320;
   const HIGH: u32 = TURN == 1 ? 320 : 224;
+  const STOPS: u15 = 20000;
 
   inst board: system16b_board(BOARD = BOARD, TILES = TILES, RAM = RAM, TURN = TURN);
+  inst own: sega_own_processor(THERE = OWN);
+
+  reg turns: u1;
+  reg stops: u15 = STOPS;
 
   wire fm: u16;
   wire voice: u16;
@@ -349,6 +357,7 @@ component system16b(BOARD: u2 = 2, TILES: u2 = 1, RAM: u32 = 8192, TURN: u1 = 0)
   host media soundcpu(memory = board.soundcpu);
   host media facts(memory = board.facts);
   host media wiring(memory = board.wiring);
+  host media own(memory = own.program);
   host save battery(memory = board.ram);
   host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
   host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
@@ -356,12 +365,26 @@ component system16b(BOARD: u2 = 2, TILES: u2 = 1, RAM: u32 = 8192, TURN: u1 = 0)
   comb {
     board.p1 = p1;
     board.p2 = p2;
-    board.own_a = 0;
-    board.own_wr = 0;
-    board.own_din = 0;
-    board.own_rd = 0;
-    board.own_irq = 0;
+    let mapped: u1 = OWN == 1 && own.a[7:5] == 0;
+    board.own_a = own.a[4:0];
+    board.own_wr = mapped == 1 && own.move == 1;
+    board.own_din = own.dout;
+    board.own_rd = mapped == 1 && own.move == 2;
+    board.own_irq = OWN;
+    board.own_stops = OWN == 1 && stops != 0;
+    own.blank = board.blank;
+    own.int1 = 0;
+    own.p1_in = board.coins;
+    own.moved = OWN;
+    own.din = mapped == 1 ? board.own_dout : 8'hFF;
     fm = board.fm;
     voice = board.voice;
+  }
+
+  tick {
+    if OWN == 1 {
+      stops = own.p1_turns != turns ? STOPS : stops == 0 ? 15'd0 : stops - 1;
+      turns = own.p1_turns;
+    }
   }
 }

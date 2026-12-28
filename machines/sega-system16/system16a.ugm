@@ -275,14 +275,18 @@ component system16a_board(TURN: u1, SPEAKS: u1, OWN: u1) {
   }
 }
 
-component system16a(TURN: u1 = 0, SPEAKS: u1 = 1) {
+// OWN = 1 has the 8751 whose program is a part of the game (sega_own_processor), as Quartet and Body Slam do. In each vertical blank it interrupts the 68000, which has no other interrupt then.
+component system16a(TURN: u1 = 0, SPEAKS: u1 = 1, OWN: u1 = 0) {
   in p1: u16;
   in p2: u16;
+  in p3: u16;
+  in p4: u16;
 
   const WIDE: u32 = TURN == 1 ? 224 : 320;
   const HIGH: u32 = TURN == 1 ? 320 : 224;
 
-  inst board: system16a_board(TURN = TURN, SPEAKS = SPEAKS, OWN = 0);
+  inst board: system16a_board(TURN = TURN, SPEAKS = SPEAKS, OWN = OWN);
+  inst own: sega_own_processor(THERE = OWN);
 
   wire fm: u16;
   wire speech: u16;
@@ -299,20 +303,32 @@ component system16a(TURN: u1 = 0, SPEAKS: u1 = 1) {
   host media speech(memory = board.speech);
   host media facts(memory = board.facts);
   host media wiring(memory = board.wiring);
+  host media own(memory = own.program);
   host save battery(memory = board.ram);
   host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
   host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
+  host pad player3(input = p3, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
+  host pad player4(input = p4, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
 
   comb {
     board.p1 = p1;
     board.p2 = p2;
-    board.p3 = 0;
-    board.p4 = 0;
-    board.own_move = 0;
-    board.own_a = 0;
-    board.own_din = 0;
-    board.own_level = 0;
-    board.own_holds = 0;
+    board.p3 = p3;
+    board.p4 = p4;
+    // The second processor's port 1: 6 holds the 68000 in reset, 5..3 say which of its addresses the memory outside is, and 2..0 are the level, inverted, of an interrupt.
+    let page: u3 = own.p1[5:3];
+    let at: u16 = cat(own.a[15:1], ~own.a[0]);
+    let there: u1 = OWN == 1 && (page == 0 ? own.a[15] != own.a[14] : page == 1 ? own.a[15] == 0 || own.a[14:12] == 0 : page == 3 || (page > 4 && own.move == 2));
+    board.own_a = page == 0 ? cat(own.a[15] == 1 ? 8'hC4 : 8'hC7, 2'd0, at[13:0]) : page == 1 ? (at[15] == 1 ? cat(12'h410, at[11:0]) : cat(8'h40, at)) : page == 3 ? cat(8'h84, at) : cat(6'd0, page[1:0] - 1, at);
+    board.own_move = there == 1 ? own.move : 2'd0;
+    board.own_din = own.dout;
+    board.own_level = ~own.p1[2:0];
+    board.own_holds = own.p1[6];
+    own.blank = board.blank;
+    own.int1 = ~board.own_int1;
+    own.p1_in = 0xFF;
+    own.moved = there == 0 || board.own_moved == 1;
+    own.din = there == 1 ? board.own_dout : 8'hFF;
     fm = board.fm;
     speech = board.speech_level;
   }

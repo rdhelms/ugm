@@ -795,10 +795,10 @@ const hangOn: Board = {
   sources: ['src/mame/sega/segahang.cpp'],
   macros: ['src/mame/sega/segaipt.h'],
   wiring: 'wiring',
-  storages: { ...outrun.storages, 'sprites:zoom': { name: 'zoom' } },
+  storages: { ...outrun.storages, 'sprites:zoom': { name: 'zoom' }, mcu: { name: 'own' } },
   ports: ['SERVICE', 'UNKNOWN', 'COINAGE', 'DSW', 'ADC0', 'ADC1', 'ADC2'].map((tag) => ({ tag, bits: 8 })),
   axes: 'turns',
-  takes: (g) => (g.machine === 'hangon' && g.maker === 'Sega' ? 'hang_on' : null),
+  takes: (g) => (g.maker !== 'Sega' ? null : g.machine === 'hangon' ? 'hang_on' : g.name === 'sharrier' ? 'space_harrier' : null), // the program of sharrier1's 8751 was not read out, but made after the other's
 };
 
 const xBoard: Board = {
@@ -823,11 +823,14 @@ const yBoard: Board = {
   takes: (g) => (g.maker === 'Sega' && ['yboard', 'yboard_deluxe'].includes(g.machine) && !g.flags.includes('NOT_WORKING') ? 'y_board' : null),
 };
 
-// The sets whose 68000 and Z80 are plain ones and whose board has neither an Intel 8751 nor controls of its own. By MAME's machine configuration, and for System 16B by what its driver starts it with, the root and its parameters.
+// The sets whose 68000 and Z80 are plain ones and whose board has no controls of its own. By MAME's machine configuration, and for System 16B by what its driver starts it with, the root and its parameters.
 const SYSTEM16: Record<string, string[]> = {
   'system16a init_generic': ['system16a'], 'system16a_no7751 init_generic': ['system16a', 'SPEAKS = 0'],
   'system16b init_generic_5358_small': ['system16b', 'BOARD = 0'], 'system16b init_timescan_5358_small': ['system16b', 'BOARD = 0', 'TILES = 2'], 'system16b init_generic_5358': ['system16b', 'BOARD = 1'],
   'system16b init_generic_5521': ['system16b'], 'system16b init_generic_5704': ['system16b'], 'system16c init_generic_5704': ['system16b', 'RAM = 131072'], 'system16b_5797 init_generic_5797': ['system16b', 'BOARD = 3'],
+  'system16a_i8751 init_generic': ['system16a', 'OWN = 1'],
+  'system16b_i8751 init_generic_5358': ['system16b', 'BOARD = 1', 'OWN = 1'], 'system16b_i8751 init_generic_5521': ['system16b', 'OWN = 1'], 'system16b_i8751 init_generic_5704': ['system16b', 'OWN = 1'],
+  'system16b_i8751_5797 init_generic_5797': ['system16b', 'BOARD = 3', 'OWN = 1'],
 };
 const system16: Board = {
   machine: 'sega-system16',
@@ -835,7 +838,7 @@ const system16: Board = {
   macros: ['src/mame/sega/segaipt.h'],
   wiring: 'wiring',
   storages: {
-    maincpu: { name: 'maincpu' }, gfx1: { name: 'tiles' }, sprites: { name: 'sprites' }, soundcpu: { name: 'soundcpu' }, upd7751: { name: 'upd7751' }, upd7751data: { name: 'speech' },
+    maincpu: { name: 'maincpu' }, gfx1: { name: 'tiles' }, sprites: { name: 'sprites' }, soundcpu: { name: 'soundcpu' }, upd7751: { name: 'upd7751' }, upd7751data: { name: 'speech' }, mcu: { name: 'own' },
   },
   ports: ['SERVICE', 'P1', 'UNUSED', 'P2', 'DSW2', 'DSW1'].map((tag) => ({ tag, bits: 8 })),
   takes: (g) => {
