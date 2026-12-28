@@ -1,0 +1,94 @@
+// The Intel 8251A, a serial port, at the level of whole characters: what its line does within one is not described.
+//
+// Source: the Intel 8251A data sheet; derived from MAME's i8251.cpp (BSD-3-Clause, revision mame0270); see about.json
+// derivedFrom.
+//
+// - A write with `a` = 1 is, after a reset, the mode (asynchronous with a clock divided by 1, 16 or 64 in bits 1..0, the
+//   bits of a character in 3..2, parity in 5..4, stop bits in 7..6), and then, until a command with bit 6 resets the
+//   chip, commands: bit 0 lets it send, 1 DTR, 2 lets it receive, 3 a break, 4 clears the errors, 5 RTS. With bits 1..0 of the
+//   mode 0, a synchronous mode, one or two characters to synchronize follow it (one where bit 7 is 1).
+// - A read with `a` = 1 is the status: bit 0 the chip can take a character to send, 1 one has come, 2 none is being
+//   sent, 4 one was lost because the one before had not been read, 7 DSR. With `a` = 0 it is the data.
+// - `rx` is 1 in the tick in which `rx_byte` has come from the line. `tx` is 1 in the tick in which `tx_byte` begins to leave,
+//   which takes PERIOD ticks. The chip acts as `wr` rises and as `rd` falls.
+//
+// Not described: parity and framing errors, a synchronous line.
+component i8251(PERIOD: u32 = 1576) {
+  in a: u1;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  in rx: u1;
+  in rx_byte: u8;
+  in dsr: u1;
+  out dout: u8;
+  out rxrdy: u1;
+  out txrdy: u1;
+  out txempty: u1;
+  out tx: u1;
+  out tx_byte: u8;
+  out command: u8;
+
+  reg expects: u2;         // the next write with a = 1: 0 the mode, 1 a command, 2 and 3 characters to synchronize
+  reg orders: u8;
+  reg received: u8;
+  reg full: u1;
+  reg lost: u1;
+  reg waits: u1;           // a character waits to be sent
+  reg next: u8;
+  reg sends: u32;          // ticks until the one that leaves has left
+  reg rd_last: u1;
+  reg a_last: u1;
+  reg wr_last: u1;
+
+  comb {
+    rxrdy = full == 1 && orders[2] == 1;
+    txrdy = waits == 0 && orders[0] == 1;
+    txempty = waits == 0 && sends == 0;
+    tx = waits == 1 && sends == 0 && orders[0] == 1;
+    tx_byte = next;
+    command = orders;
+    dout = a == 0 ? received : cat(dsr, 2'b00, lost, 1'b0, txempty, full, !waits);
+  }
+
+  tick {
+    if sends != 0 { sends = sends - 1; }
+    if tx == 1 {
+      waits = 0;
+      sends = PERIOD;
+    }
+    if rd == 0 && rd_last == 1 && a_last == 0 { full = 0; }
+    if rx == 1 && orders[2] == 1 {
+      lost = lost | full;
+      full = 1;
+      received = rx_byte;
+    }
+    if wr == 1 && wr_last == 0 {
+      if a == 0 {
+        next = din;
+        waits = 1;
+      } else {
+        match expects {
+          0 => { expects = din[1:0] != 0 ? 2'd1 : din[7] == 1 ? 2'd2 : 2'd3; }
+          1 => {
+            orders = din;
+            if din[4] == 1 { lost = 0; }
+            if din[6] == 1 {
+              expects = 0;
+              orders = 0;
+              full = 0;
+              lost = 0;
+              waits = 0;
+              sends = 0;
+            }
+          }
+          2 => { expects = 1; }
+          3 => { expects = 2; }
+        }
+      }
+    }
+    rd_last = rd;
+    a_last = a;
+    wr_last = wr;
+  }
+}

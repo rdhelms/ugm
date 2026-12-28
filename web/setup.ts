@@ -95,8 +95,8 @@
 //                       set by the files that a person opens, and opens the set's root
 //               made    a made medium's id: its bytes
 //               served  a served medium's id: its bytes; with `into`, placed as a given file is
-//               folder  the name by which the machine's software calls the storage, such as "B:": a blank disk of the
-//                       storage's size (fat.ts blankDisk), holding the files of a folder the person opens: every file
+//               folder  the name by which the machine's software calls the storage, such as "B:": the largest blank disk
+//                       that the storage holds (fat.ts blankDisk), holding the files of a folder the person opens: every file
 //                       whose path is made of DOS names, in the order of their paths, and none of the others, which
 //                       are listed as left out. Of a setup's storages with `folder`, the folder goes to the first, in
 //                       the order of `storages`, whose disk holds it; the others are not made

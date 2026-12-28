@@ -338,6 +338,8 @@ component neogeo_board(MVS: u1 = 0, MIB: u32 = 16, CD: u1 = 0) {
 
     calendar.wr = MVS == 1 && writes == 1 && region == 3 && part == 4 && ba[6:4] == 5 && lower == 1;
     calendar.din = going[2:0];
+    calendar.c = 7;
+    calendar.date = 0;
 
     // The Z80's side.
     let za: u16 = zcpu.addr;

@@ -34,8 +34,8 @@ const sreg = (o: Operand): number => (typeof o === 'string' ? SREG.indexOf(o) : 
 
 export class Asm {
   readonly bytes: number[] = [];
-  private readonly labels = new Map<string, number>();
-  private readonly fixups: { at: number; label: string; kind: 'rel8' | 'rel16' | 'abs16'; from: number }[] = [];
+  protected readonly labels = new Map<string, number>();
+  protected readonly fixups: { at: number; label: string; kind: 'rel8' | 'rel16' | 'abs16'; from: number }[] = [];
 
   readonly origin: number;
 
@@ -76,12 +76,12 @@ export class Asm {
     return this.dw(0);
   }
 
-  private prefix(m: Operand): void {
+  protected prefix(m: Operand): void {
     if (isMem(m) && m.seg !== null) this.db(0x26 + sreg(m.seg) * 8);
   }
 
   // The ModR/M byte (and displacement) for register field `reg` and operand `o`.
-  private modrm(reg: number, o: Operand): void {
+  protected modrm(reg: number, o: Operand): void {
     if (!isMem(o)) {
       const n = r16(o) >= 0 ? r16(o) : r8(o);
       if (n < 0) throw new Error(`"${String(o)}" is not a register`);
@@ -98,7 +98,7 @@ export class Asm {
     else this.db(0x80 | (reg << 3) | rm).dw(o.disp);
   }
 
-  private width(a: Operand, b?: Operand): 1 | 2 {
+  protected width(a: Operand, b?: Operand): 1 | 2 {
     if (r16(a) >= 0 || (b !== undefined && r16(b) >= 0)) return 2;
     if (r8(a) >= 0 || (b !== undefined && r8(b) >= 0)) return 1;
     const m = isMem(a) ? a : b !== undefined && isMem(b) ? b : null;
@@ -205,7 +205,7 @@ export class Asm {
   }
 
   // RCL, RCR, SHL and SHR (sel 2, 3, 4, 5) by 1 or by CL.
-  private shift(sel: number, o: Operand, by: 1 | 'cl'): this {
+  protected shift(sel: number, o: Operand, by: 1 | 'cl'): this {
     const w = this.width(o);
     this.prefix(o);
     this.db((by === 'cl' ? 0xD2 : 0xD0) + (w === 2 ? 1 : 0));
@@ -314,7 +314,7 @@ export class Asm {
   callFar(m: Mem): this { return this.far(0xFF, 3, m); }
   les(r: string, m: Mem): this { return this.far(0xC4, r16(r), m); }
   lds(r: string, m: Mem): this { return this.far(0xC5, r16(r), m); }
-  private far(op: number, reg: number, m: Mem): this {
+  protected far(op: number, reg: number, m: Mem): this {
     this.prefix(m);
     this.db(op);
     this.modrm(reg, m);

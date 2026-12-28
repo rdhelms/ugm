@@ -1,0 +1,473 @@
+// The NEC PC-9801, the computer of Japan's games of the 1980s and 1990s, as its late models have it: an 80486 at 33 MHz
+// (machines/x86), 8 MiB of memory, two uPD7220 with the display circuits GRCG and EGC and 16 of 4096 colours (video.ugm), two
+// floppy disk drives (drive.ugm) on a uPD765A (machines/upd765), the mouse, and the sound board PC-9801-86 (sound.ugm)
+// with a joystick.
+//
+// Sources: derived from MAME's pc9801.cpp and pc9801_v.cpp (BSD-3-Clause, revision mame0270) and from Neko Project II
+// (licences/np2kai-MIT.txt); see about.json derivedFrom. Evidence: claims.json.
+//
+// Memory:
+//   00000-9FFFF, 100000-7FFFFF RAM; A0000-A3FFF the text and its attributes, A4000-A4FFF the characters' window; A8000-BFFFF
+//   and E0000-E7FFF the graphics' four planes; F0000-FFFFF, and FFFF0000-FFFFFFFF, the start-up program (BIOS). Any other
+//   place reads FF. Address bit 20 is 0 until a program opens the gate A20 at port F2 or F6.
+// Ports:
+//   00, 02 and 08, 0A two 8259A; 01-1F odd the 8237A; 20 the clock uPD4990A; 21-27 odd the DMA's addresses above 64 KiB (of
+//   channels 1, 2, 3 and 0), 29 how they count on; 30, 32 the serial port; 31-37 odd, 40-46 even the two 8255 of the system
+//   and the printer; 41, 43 the keyboard; 50, 52 the NMI; 5C-5F a counter of 307.2 kHz; 60-7E, A0-AE, 4A0-4AF, 9A0 the
+//   picture's (video.ugm); 64 lets the next vertical sync interrupt; 71-77 odd, and 3FD9-3FDF, the 8253; 90-94 the disk
+//   controller for disks of 1 MB and C8-CC for those of 640 KB, BE which of the two answers; F0 resets the processor;
+//   439 bit 2 holds the DMA in the first MiB; 4BE the drives' speed; 7FD9-7FDF, BFDB the mouse; 188-18E and A460-A46E even
+//   the sound board.
+// Interrupts: 0 the timer, 1 the keyboard, 2 the vertical sync, 4 the serial port, 7 the second 8259A: 10 the disks of 640 KB, 11
+//   those of 1 MB, 12 the sound board, 13 the mouse.
+//
+// Time: a tick is 1/2,750,000 of a second, in which the processor runs the instructions that 12 of its clocks hold
+// (machines/x86, "One tick is one instruction"). An access to a port takes 2 ticks for each byte, one to the display
+// memory a tick for each word: the real models' times differ from each other, and none is described exactly.
+//
+// Not described: the expansion slots, the serial port's line and the printer, the picture of 15.75 kHz, models with a
+// V30, and what the BIOS of NEC says of itself.
+component pc98 {
+  in keys: u117;
+  in mouse_x: u16;
+  in mouse_y: u16;
+  in mouse_buttons: u2;
+  in stick: u6;             // 1: pressed. Bits 0..5 up, down, left, right, button 1, button 2
+  in now: u40;
+
+  const TICKS: u32 = 2750000;
+  const RAM: u32 = 8388608;
+  mem ram: u8[RAM];
+  mem bios: u8[65536];
+  mem pages: u16[1048576];
+  reg mapped: u1;
+
+  inst cpu: x86(GEN = 4, ADDR = 32, QUEUE_BITS = 5, FPU = 3, BUS = 2, TICK = 1, CLOCKS = 12, RAM_BITS = 23, ROM_BITS = 16,
+    ram = ram, rom = bios, pages = pages);
+  inst pic1: i8259;
+  inst pic2: i8259;
+  inst pit: i8253;
+  inst dma: i8237;
+  inst clock_chip: upd4990a(CLOCK = TICKS);
+  inst keyboard: pc98_keyboard(TICKS = TICKS);
+  inst line: i8251(PERIOD = 1576);       // to the keyboard
+  inst serial: i8251(PERIOD = 2865);     // the serial port, at 9600 bits a second
+  inst mouse: pc98_mouse(TICKS = TICKS);
+  inst video: pc98_video(TICKS = TICKS);
+  inst fdc: upd765a(UNIT = 2750) clock disks_run;
+  inst drive_0: pc98_drive(CLOCK = TICKS);
+  inst drive_1: pc98_drive(CLOCK = TICKS);
+  inst sound: pc98_sound(TICKS = TICKS);
+  wire disks_run: u1;
+
+  const SPAN: u16 = (TICKS / 44100)[15:0];
+  const GAIN: u16 = 8208 / SPAN;
+
+  host clock main(ticks = TICKS);
+  host time clock(input = now);
+  host video screen(memory = video.screen, width = 640, height = 480, frame = video.frame, shown_width = video.shown_dots,
+    shown_height = video.shown_lines, pixel_shape = [video.across, video.down]);
+  host audio buzzer(samples = TICKS, seconds = SPAN, strobe = sample, channels = [level]);
+  host audio fm(samples = 7987200, seconds = 144, strobe = sound.strobe, channels = [sound.left, sound.right]);
+  host audio squares(samples = 7987200, seconds = 32, strobe = sound.square_strobe, channels = [sound.square]);
+  host audio samples(samples = 132300, seconds = 1, strobe = sound.pcm_strobe, channels = [sound.pcm_left, sound.pcm_right]);
+  host media bios(memory = bios);
+  host media characters(memory = video.font, length = video.font_size);
+  host media rhythm(memory = sound.rhythm, length = sound.rhythm_size);
+  host media drive_a(memory = drive_0.disk, length = drive_0.size, optional = 1, removable = 1);
+  host media drive_b(memory = drive_1.disk, length = drive_1.size, optional = 1, removable = 1);
+  host save switches(memory = video.switches);
+  host keyboard typing(input = keys, chars = pc98_keyboard.CHARS);
+  host keyboard shifted(input = keys, chars = pc98_keyboard.SHIFTED, held = [0x70]);
+  host pad joystick(input = stick, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["1", "2"]);
+  host places keyboard98(input = keys, usages = pc98_keyboard.PLACES);
+  host places right_hand(input = keys, usages = pc98_keyboard.SECOND);
+  host pad arrows(input = keys, up = 0x3A, down = 0x3D, left = 0x3B, right = 0x3C, buttons = [0x29, 0x2A, 0x1C, 0x34],
+    labels = ["Z", "X", "RETURN", "SPACE"]);
+  host pointer mouse(video = screen, motion_x = mouse_x, motion_y = mouse_y, buttons = mouse_buttons);
+
+  // The bus.
+  reg xt: u4;              // the ticks of the processor's cycle so far
+  reg read: u32;           // what they have read
+  wire sample: u1;
+  wire level: u16;
+  wire outside: u1;        // the cycle is not the memory's
+  wire a: u32;
+  wire step: u2;           // the byte that moves in this tick (a port), or the half (the display memory)
+  wire done: u1;
+  wire port: u16;
+  wire ior: u1;
+  wire iow: u1;
+  wire d: u8;              // the byte that is written
+
+  reg a20: u1;
+  reg resets: u1;
+  mem page: u8[4];         // the DMA's addresses above 64 KiB, by the channel
+  mem counts_on: u2[4];
+  reg below_1m: u1;
+  reg clock_pins: u6;      // port 20
+  reg system_c: u8 = 0xB9; // port 35
+  reg system_mode: u8 = 0x92;
+  reg nmi_on: u1;
+  reg sync_waits: u1;      // the next vertical sync interrupts
+  reg sync_irq: u1;
+  reg vsync_last: u1;
+  reg interface: u2 = 3;   // port BE: bit 0 the ports of 1 MB answer, 1 the higher density
+  reg disk_control: u8;    // port 94 or CC
+  reg speeds: u4;          // the drives that turn at 300 a minute
+  reg speed_of: u2;
+  reg timer: u32;
+  reg stamp: u24;
+  reg stamp_time: u32;
+  reg mouse_rate: u2;
+  reg fdc_a: u1;
+  reg span: u16;
+  reg pushed: u16;
+  reg heard: u16;
+
+  const PIT_CLOCK: u32 = 1996800;
+
+  fn is_ram(p: u32) -> u1 { return p < 0xA0000 || (p >= 0x100000 && p < RAM); }
+  // The start-up ROM answers at its second place, where the processor starts, whether or not A20 is closed.
+  fn is_rom(p: u32) -> u1 { return (p >= 0xF0000 && p < 0x100000) || (p | 0x100000) >= 0xFFFF0000; }
+  fn is_text(p: u32) -> u1 { return p >= 0xA0000 && p < 0xA5000; }
+  fn is_planes(p: u32) -> u1 { return (p >= 0xA8000 && p < 0xC0000) || (p >= 0xE0000 && p < 0xE8000); }
+  fn board_byte(p: u32) -> u8 { return is_rom(p) == 1 ? bios[p[15:0]] : is_ram(p) == 1 ? ram[p[22:0]] : 8'hFF; }
+
+  // The first of the bytes that move, and the one after byte n, or 4.
+  fn next_byte(be: u4, n: u3) -> u3 {
+    for k: u3 in 0..4 {
+      if k >= n && (be >> k[1:0])[0] == 1 { return k; }
+    }
+    return 4;
+  }
+  fn count_bytes(be: u4) -> u4 {
+    return zext(be[0], 4) + zext(be[1], 4) + zext(be[2], 4) + zext(be[3], 4);
+  }
+  // The byte that moves after n others.
+  fn byte_after(be: u4, n: u2) -> u2 {
+    var left: u2 = n;
+    for k: u3 in 0..4 {
+      if (be >> k[1:0])[0] == 1 {
+        if left == 0 { return k[1:0]; }
+        left = left - 1;
+      }
+    }
+    return 0;
+  }
+
+  fn dma_channel() -> u2 { return dma.dack[1] == 1 ? 2'd1 : dma.dack[2] == 1 ? 2'd2 : dma.dack[3] == 1 ? 2'd3 : 2'd0; }
+  fn dma_address() -> u32 {
+    let p: u32 = zext(cat(page[dma_channel()], dma.addr), 32);
+    return below_1m == 1 ? p & 0xFFFFF : p;
+  }
+
+  fn read_port() -> u8 {
+    if port[15:5] == 0 && port[0] == 1 { return dma.dout; }
+    if port[15:4] == 0 && port[0] == 0 && port[2] == 0 { return port[3] == 0 ? pic1.dout : pic2.dout; }
+    if port[15:3] == 0xE && port[0] == 1 { return pit.dout; }
+    if port[15:3] == 0x7FB && port[0] == 1 { return pit.dout; }
+    if port[15:3] == 0xFFB && port[0] == 1 { return mouse.dout; }
+    match port {
+      0x30 | 0x32 => { return serial.dout; }
+      // The switches: 80 columns, 25 lines, the memory's switches are kept.
+      0x31 => { return 8'hE3; }
+      0x33 => { return cat(3'b111, 1'b0, 1'b1, 2'b00, clock_chip.data_out); }
+      0x35 => { return system_c; }
+      // A computer of the 8 MHz family with 16 colours and no printer.
+      0x42 => { return 8'hBC; }
+      0x41 | 0x43 => { return line.dout; }
+      0x5C => { return stamp[7:0]; }
+      0x5D | 0x5E => { return stamp[15:8]; }
+      0x5F => { return stamp[23:16]; }
+      0x90 | 0x92 => { return interface[0] == 1 ? fdc.dout : 8'hFF; }
+      0xC8 | 0xCA => { return interface[0] == 0 ? fdc.dout : 8'hFF; }
+      0x94 => { return interface[0] == 1 ? 8'h44 : 8'hFF; }
+      0xCC => { return interface[0] == 0 ? 8'h74 : 8'hFF; }
+      0xBE => { return cat(6'b111110, interface); }
+      0xF0 => { return 0; }
+      0xF2 => { return cat(7'h7F, !a20); }
+      0xF6 => { return cat(6'd0, nmi_on, !a20); }
+      0x4BE => { return cat(7'h7F, (speeds >> speed_of)[0]); }
+      _ => { return sound.here == 1 ? sound.dout : video.dout[7:0]; }
+    }
+  }
+
+  comb {
+    // ----- the processor's cycle -----
+    a = a20 == 1 ? cpu.addr : cpu.addr & 0xFFEFFFFF;
+    let be: u4 = cpu.be;
+    let strobe: u1 = (cpu.rd == 1 || cpu.wr == 1) && cpu.inta == 0;
+    let text: u1 = is_text(a);
+    let picture: u1 = cpu.io == 0 && (text == 1 || is_planes(a) == 1);
+    outside = strobe == 1 && (cpu.io == 1 || picture == 1);
+    // A port: each byte has two ticks, its strobe and its end. The display memory: each half has one.
+    let halves: u1 = be[1:0] != 0 && be[3:2] != 0;
+    step = cpu.io == 1 ? byte_after(be, xt[2:1]) : be[1:0] == 0 || xt[0] == 1 ? 2'd2 : 2'd0;
+    done = cpu.io == 1 ? zext(xt, 5) + 1 == zext(count_bytes(be), 5) << 1 : video.ready == 1 && xt[0] == halves;
+    ior = strobe == 1 && cpu.io == 1 && cpu.rd == 1 && xt[0] == 0;
+    iow = strobe == 1 && cpu.io == 1 && cpu.wr == 1 && xt[0] == 0;
+    port = a[15:0] + zext(step, 16);
+    d = (cpu.data >> (zext(step, 5) << 3))[7:0];
+
+    video.access = strobe == 1 && (cpu.io == 1 ? xt[0] == 0 : picture == 1);
+    video.area = cpu.io == 1 ? 2'd3 : text == 0 ? 2'd0 : a[14] == 1 ? 2'd2 : 2'd1;
+    video.plane = a[18] == 1 ? 2'd3 : cat(a[16], a[15]) - 1;
+    video.at = a[14:0] + zext(step, 15);
+    video.port = port;
+    video.rw = cpu.rd;
+    video.lanes = cpu.io == 1 ? 2'd1 : step == 0 ? be[1:0] : be[3:2];
+    video.din = cpu.io == 1 ? zext(d, 16) : step == 0 ? cpu.data[15:0] : cpu.data[31:16];
+
+    // ----- the chips -----
+    let from: u8 = dma.dack != 0 ? board_byte(dma_address()) : d;
+    dma.a = port[4:1];
+    dma.rd = ior == 1 && port[15:5] == 0 && port[0] == 1;
+    dma.wr = iow == 1 && port[15:5] == 0 && port[0] == 1;
+    dma.din = d;
+    dma.hlda = cpu.hlda;
+    // The lines are low when a device asks (the start-up program writes 40h, bit 6, as the controller's command).
+    dma.dreq = fdc.drq == 1 && disk_control[4] == 1 ? (interface[0] == 1 ? 4'b1011 : 4'b0111) : 4'b1111;
+
+    let on_pic: u1 = port[15:4] == 0 && port[2] == 0 && port[0] == 0;
+    pic1.a0 = port[1];
+    pic1.rd = ior == 1 && on_pic == 1 && port[3] == 0;
+    pic1.wr = iow == 1 && on_pic == 1 && port[3] == 0;
+    pic1.din = d;
+    pic1.inta = cpu.inta;
+    pic1.sp = 1;
+    pic1.cas_in = 0;
+    pic1.ir = cat(pic2.intr, 2'd0, serial_irq(), 1'b0, sync_irq, line.rxrdy, pit.outs[0]);
+    pic2.a0 = port[1];
+    pic2.rd = ior == 1 && on_pic == 1 && port[3] == 1;
+    pic2.wr = iow == 1 && on_pic == 1 && port[3] == 1;
+    pic2.din = d;
+    pic2.inta = cpu.inta;
+    pic2.sp = 0;
+    pic2.cas_in = pic1.cas_out;
+    pic2.ir = cat(2'd0, mouse.irq, sound.irq, fdc.irq == 1 && interface[0] == 1, fdc.irq == 1 && interface[0] == 0, 2'd0);
+
+    let on_pit: u1 = (port[15:3] == 0xE || port[15:3] == 0x7FB) && port[0] == 1;
+    pit.a = port[2:1];
+    pit.rd = ior == 1 && on_pit == 1;
+    pit.wr = iow == 1 && on_pit == 1;
+    pit.din = d;
+    pit.clk = timer < PIT_CLOCK ? 3'b111 : 3'b000;
+    pit.gate = 7;
+
+    clock_chip.c = clock_pins[2:0];
+    clock_chip.wr = 1;
+    clock_chip.din = cat(clock_pins[3], clock_pins[4], clock_pins[5]);
+    clock_chip.date = now;
+
+    line.a = port[1];
+    line.rd = ior == 1 && port[15:2] == 0x10 && port[0] == 1;
+    line.wr = iow == 1 && port[15:2] == 0x10 && port[0] == 1;
+    line.din = d;
+    line.dsr = 1;
+    line.rx = keyboard.send;
+    line.rx_byte = keyboard.byte;
+    keyboard.keys = keys;
+    keyboard.rty = 0;
+    keyboard.take = line.tx;
+    keyboard.order = line.tx_byte;
+    serial.a = port[1];
+    serial.rd = ior == 1 && port[15:2] == 0xC && port[0] == 0;
+    serial.wr = iow == 1 && port[15:2] == 0xC && port[0] == 0;
+    serial.din = d;
+    serial.dsr = 0;
+    serial.rx = 0;
+    serial.rx_byte = 0;
+
+    mouse.x = mouse_x;
+    mouse.y = mouse_y;
+    mouse.buttons = mouse_buttons;
+    mouse.a = port[2:1];
+    mouse.rd = ior == 1 && port[15:3] == 0xFFB && port[0] == 1;
+    mouse.wr = iow == 1 && port[15:3] == 0xFFB && port[0] == 1;
+    mouse.din = d;
+    mouse.rate = mouse_rate;
+
+    sound.port = port;
+    sound.wr = iow;
+    sound.din = d;
+    sound.stick = stick;
+
+    // ----- the disks -----
+    let on_fdc: u1 = (interface[0] == 1 ? port == 0x90 || port == 0x92 : port == 0xC8 || port == 0xCA) && (ior == 1 || iow == 1);
+    fdc.reset = disk_control[7];
+    fdc.a = dma.dack != 0 ? 1'b1 : on_fdc == 1 ? port[1] : fdc_a;
+    fdc.rd = (on_fdc == 1 && ior == 1) || dma.ior == 1;
+    fdc.wr = (on_fdc == 1 && iow == 1) || dma.iow == 1;
+    fdc.din = from;
+    fdc.dack = dma.dack[2] == 1 || dma.dack[3] == 1;
+    fdc.tc = dma.tc;
+    let forced: u1 = disk_control[6];
+    fdc.ready = cat(2'd0, drive_1.ready | forced, drive_0.ready | forced);
+    fdc.track0 = cat(2'd0, drive_1.track0, drive_0.track0);
+    fdc.protected = 0;
+    fdc.one_side = 0;
+    let second: u1 = fdc.unit == 1;
+    let first: u1 = fdc.unit == 0;
+    fdc.index = first == 1 ? drive_0.index : second == 1 && drive_1.index == 1;
+    fdc.cell = first == 1 ? drive_0.cell : second == 1 && drive_1.cell == 1;
+    fdc.byte = second == 1 ? drive_1.byte : drive_0.byte;
+    fdc.mark = first == 1 ? drive_0.mark : second == 1 ? drive_1.mark : 2'd0;
+    fdc.bad = first == 1 ? drive_0.bad : second == 1 && drive_1.bad == 1;
+    disks_run = fdc.works == 1 || on_fdc == 1 || disk_control[7] == 1 || dma.dack != 0;
+    drive_0.slow = !interface[1];
+    drive_1.slow = !interface[1];
+    drive_0.side = fdc.side;
+    drive_1.side = fdc.side;
+    drive_0.step = fdc.step[0];
+    drive_1.step = fdc.step[1];
+    drive_0.inward = fdc.inward;
+    drive_1.inward = fdc.inward;
+    drive_0.write = fdc.write == 1 && first == 1;
+    drive_1.write = fdc.write == 1 && second == 1;
+    drive_0.wbyte = fdc.wbyte;
+    drive_1.wbyte = fdc.wbyte;
+    drive_0.wmark = fdc.wmark;
+    drive_1.wmark = fdc.wmark;
+
+    // ----- the processor -----
+    cpu.intr = pic1.intr;
+    cpu.nmi = 0;
+    cpu.hold = dma.hrq;
+    cpu.reset = resets | cpu.shut;
+    cpu.busy = 0;
+    cpu.error = 0;
+    cpu.bs8 = 0;
+    cpu.bs16 = 0;
+    cpu.ready = cpu.inta == 1 ? xt == 1 : outside == 0 || done == 1;
+    cpu.brdy = 0;
+    cpu.ken = 0;
+    cpu.cache_flush = 0;
+    cpu.eads = 0;
+    cpu.eaddr = 0;
+    cpu.a20m = !a20;
+    let byte_in: u32 = zext(read_port(), 32) << (zext(step, 5) << 3);
+    let half_in: u32 = step == 0 ? zext(video.dout, 32) : cat(video.dout, 16'd0);
+    cpu.din = cpu.inta == 1 ? zext(pic1.drive == 1 ? pic1.dout : pic2.dout, 32)
+      : outside == 0 ? cat(board_byte(a + 3), board_byte(a + 2), board_byte(a + 1), board_byte(a))
+      : cpu.io == 1 ? (xt[0] == 1 ? read : read | byte_in) : read | half_in;
+    sample = span == SPAN - 1;
+    level = heard;
+  }
+
+  // The serial port asks when a character has come, or it can take one to send, as the system's port C lets it.
+  fn serial_irq() -> u1 {
+    return (system_c[0] & serial.rxrdy) | (system_c[1] & serial.txempty & serial.command[0]) | (system_c[2] & serial.txrdy);
+  }
+
+  proc write_port(p: u16, b: u8) {
+    match p {
+      0x20 => { clock_pins = b[5:0]; }
+      0x21 | 0x23 | 0x25 | 0x27 => { page[p[2:1] + 1] = b; }
+      0x29 => { counts_on[b[1:0]] = b[3:2]; }
+      0x35 => { system_c = b; }
+      0x37 => {
+        if b[7] == 1 {
+          system_mode = b;
+        } else {
+          let bit: u8 = 8'd1 << b[3:1];
+          system_c = b[0] == 1 ? system_c | bit : system_c & ~bit;
+        }
+      }
+      0x50 => { nmi_on = 0; }
+      0x52 => { nmi_on = 1; }
+      0x64 => {
+        sync_waits = 1;
+        sync_irq = 0;
+      }
+      0x94 => { if interface[0] == 1 { disk_control = b; } }
+      0xCC => { if interface[0] == 0 { disk_control = b; } }
+      0xBE => { interface = b[1:0]; }
+      0x4BE => {
+        speed_of = b[6:5];
+        if b[4] == 1 {
+          let bit: u4 = 4'd1 << b[6:5];
+          speeds = b[0] == 1 ? speeds | bit : speeds & ~bit;
+        }
+      }
+      0xF0 => {
+        resets = 1;
+        a20 = 0;
+      }
+      0xF2 => { a20 = 1; }
+      0xF6 => {
+        if b == 2 { a20 = 1; }
+        if b == 3 { a20 = 0; }
+      }
+      0x439 => { below_1m = b[2]; }
+      0xBFDB => { mouse_rate = b[1:0]; }
+      _ => {}
+    }
+  }
+
+  tick {
+    if mapped == 0 {
+      for p: u21 in 0..1048576 {
+        let at: u32 = cat(p[19:0], 12'h000);
+        pages[p[19:0]] = is_ram(at) == 1 ? cat(2'b01, 2'b00, p[11:0]) : is_rom(at) == 1 ? cat(2'b10, 10'h000, p[3:0]) : 16'd0;
+      }
+      mapped = 1;
+    }
+    resets = 0;
+    if cpu.wr == 1 && cpu.io == 0 && outside == 0 {
+      for k: u3 in 0..4 {
+        let x: u32 = a + zext(k, 32);
+        if (cpu.be >> k[1:0])[0] == 1 && is_ram(x) == 1 { ram[x[22:0]] = (cpu.data >> (zext(k, 6) * 8))[7:0]; }
+      }
+    }
+    if iow == 1 { write_port(port, d); }
+    if fdc.a != fdc_a && disks_run == 1 { fdc_a = fdc.a; }
+    if cpu.ready == 1 {
+      xt = 0;
+      read = 0;
+    } else if cpu.inta == 1 || (outside == 1 && (cpu.io == 1 || video.ready == 1)) {
+      if outside == 1 && cpu.rd == 1 { read = cpu.din; }
+      xt = xt + 1;
+    }
+
+    // ----- a transfer by DMA -----
+    if dma.dack != 0 {
+      let at: u32 = dma_address();
+      if dma.memw == 1 && is_ram(at) == 1 { ram[at[22:0]] = fdc.dout; }
+      if (dma.memw == 1 || dma.memr == 1) && dma.addr == 0xFFFF && counts_on[dma_channel()] != 0 {
+        carry = 1;
+        carry_of = dma_channel();
+      }
+    } else if carry == 1 {
+      page[carry_of] = page[carry_of] + 1;
+      carry = 0;
+    }
+
+    // ----- time -----
+    timer = timer + PIT_CLOCK >= TICKS ? timer + PIT_CLOCK - TICKS : timer + PIT_CLOCK;
+    stamp_time = stamp_time + 307200;
+    if stamp_time >= TICKS {
+      stamp_time = stamp_time - TICKS;
+      stamp = stamp + 1;
+    }
+    if video.vsync == 1 && vsync_last == 0 && sync_waits == 1 {
+      sync_waits = 0;
+      sync_irq = 1;
+    }
+    vsync_last = video.vsync;
+
+    // ----- the buzzer -----
+    let cone: u16 = pit.outs[1] == 1 && system_c[3] == 0 ? 1 : 0;
+    if span == SPAN - 1 {
+      heard = (pushed + cone) * GAIN;
+      pushed = 0;
+      span = 0;
+    } else {
+      pushed = pushed + cone;
+      span = span + 1;
+    }
+  }
+
+  reg carry: u1;           // the DMA has passed a border of 64 KiB,
+  reg carry_of: u2;        //   in this channel
+}

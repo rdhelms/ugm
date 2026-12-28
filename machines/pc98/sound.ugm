@@ -1,0 +1,174 @@
+// The sound board PC-9801-86 of the NEC PC-9801: a YM2608 (machines/ym2608), a store of sampled sound that plays by itself, and a
+// joystick's port.
+//
+// Sources: derived from MAME's bus/cbus/pc9801_86.cpp (BSD-3-Clause, revision mame0270) and from Neko Project II's
+// cbus/pcm86io.c and sound/pcm86c.c (licences/np2kai-MIT.txt); see about.json derivedFrom.
+//
+// Ports (the board's switches at 188, interrupt 12):
+//   188 the chip's address and status, 18A its data, 18C and 18E those of its part II
+//      the chip's register 0E reads the joystick in bits 5..0 (up, down, left, right, the two buttons; 0: pressed) while bit
+//      6 of its register 0F is 0, and the board's interrupt in bits 7..6 (3: interrupt 12)
+//   A460 what the board is: 40h, with the bits 1 and 0 that were written
+//   A466 written: bits 7..5 choose a volume, bits 3..0 how much less it is; 5 is that of the sampled sound. Read: bit 7
+//      the store is full, 6 it is empty, 0 is 1 in the second half of the time of a sample
+//   A468 bit 7 plays, bit 5 lets the store ask for an interrupt, bit 3 empties it, bits 2..0 the rate: 44100, 33075, 22050,
+//      16537.5, 11025, 8268.75, 5512.5 or 4134.375 a second. Read: bit 4 it asks; a write with bit 4 = 0 answers it
+//   A46A while bit 5 of A468 is 1, how few bytes ask, in 128s less 1; else bits 6..4 the kind of samples: 3 both sides of
+//      16 bits, 2 the left one, 1 the right one, 7, 6 and 5 the same of 8 bits
+//   A46C a byte for the store, which holds 32768; a sample's high byte comes first
+//
+// Not described: the board's own program ROM, which games do not need, what bit 1 of A460 silences, and the
+// time that the chip loses when it is written while busy.
+component pc98_sound(TICKS: u32 = 2750000) {
+  in port: u16;
+  in wr: u1;
+  in din: u8;
+  in stick: u6;            // 1: pressed. Bits 0..5 up, down, left, right, button 1, button 2
+  out dout: u8;
+  out here: u1;            // the port is the board's
+  out irq: u1;
+  out left: u16;           // the chip's, two's complement
+  out right: u16;
+  out strobe: u1;
+  out square: u16;
+  out square_strobe: u1;
+  out pcm_left: u16;       // the sampled sound, at 132300 a second, which each of its rates divides
+  out pcm_right: u16;
+  out pcm_strobe: u1;
+
+  const CLOCK: u32 = 7987200;
+  const DIVIDE: u5[8] = [2, 3, 5, 7, 11, 15, 23, 31];   // 132300 / a rate, less 1
+
+  inst chip: ym2608;
+  mem rhythm: u8[8192];
+  reg rhythm_size: u32;
+  mem store: u8[32768];
+
+  reg part: u32;           // of the chip's next cycle, in 1/TICKS
+  reg slot: u32;           // of the next 1/132300 second
+  reg count: u5;
+  reg head: u15;
+  reg tail: u15;
+  reg held: u16;           // bytes in the store
+  reg ident: u2;
+  reg less: u4;
+  reg control: u8;
+  reg kind: u3 = 3;
+  reg few: u16 = 128;
+  reg asks: u1;
+  reg sample_left: u16;
+  reg sample_right: u16;
+
+  // CLOCK and TICKS are such that a tick has 2 to 4 of the chip's cycles.
+  fn whole() -> u3 {
+    let sum: u32 = part + CLOCK;
+    return sum >= 4 * TICKS ? 3'd4 : sum >= 3 * TICKS ? 3'd3 : 3'd2;
+  }
+  // The bytes of one sample.
+  fn size() -> u3 {
+    return kind[1:0] == 0 ? 3'd1 : (kind[2] == 1 ? 3'd1 : 3'd2) << (kind[1:0] == 3 ? 2'd1 : 2'd0);
+  }
+  fn quieter(v: u16) -> u16 {
+    return sar(sext(v, 32) * (zext(4'd15 - less, 32) * 4369), 16)[15:0];
+  }
+  fn sample_at(p: u15) -> u16 {
+    return cat(store[p], kind[2] == 1 ? 8'd0 : store[p + 1]);
+  }
+
+  fn answer(r: u3) -> u8 {
+    match r {
+      0 => { return cat(6'b010000, ident); }
+      3 => { return cat(held >= 32768, held < zext(size(), 16), 5'd0, count <= DIVIDE[control[2:0]] >> 1); }
+      4 => { return cat(control[7:5], asks, control[3:0]); }
+      5 => { return cat(1'b0, kind, 4'd2); }
+      6 => { return 0; }
+      _ => { return 0xFF; }
+    }
+  }
+
+  comb {
+    let of_chip: u1 = port[15:3] == 0x31 && port[0] == 0;
+    let of_store: u1 = port[15:4] == 0xA46 && port[0] == 0;
+    here = of_chip | of_store;
+    chip.cycles = whole();
+    chip.a = port[2:1];
+    chip.wr = wr == 1 && of_chip == 1;
+    chip.din = din;
+    chip.pa_in = cat(2'd3, chip.pb[6] == 0 ? ~stick : 6'h3F);
+    chip.pb_in = 0xFF;
+    chip.rhythm_byte = rhythm[chip.rhythm];
+    chip.sampled_byte = 0xFF;
+    chip.reset = 0;
+    irq = chip.irq | asks;
+    left = chip.left;
+    right = chip.right;
+    strobe = chip.strobe;
+    square = chip.ssg;
+    square_strobe = chip.ssg_strobe;
+    pcm_left = quieter(sample_left);
+    pcm_right = quieter(sample_right);
+    pcm_strobe = slot + 132300 >= TICKS;
+    dout = of_chip == 1 ? chip.dout : of_store == 1 ? answer(port[3:1]) : 8'hFF;
+  }
+
+  proc write() {
+    match port[3:1] {
+      0 => { ident = din[1:0]; }
+      3 => { if din[7:5] == 5 { less = din[3:0]; } }
+      4 => {
+        control = din;
+        if din[3] == 1 {
+          head = 0;
+          tail = 0;
+          held = 0;
+        }
+        if din[4] == 0 { asks = 0; }
+      }
+      5 => {
+        if control[5] == 1 {
+          few = (zext(din, 16) + 1) << 7;
+        } else {
+          kind = din[6:4];
+        }
+      }
+      6 => {
+        if held < 32768 {
+          store[head] = din;
+          head = head + 1;
+          held = held + 1;
+        }
+      }
+      _ => {}
+    }
+  }
+
+  proc play() {
+    if control[7] == 0 || control[6] == 1 {
+      return;
+    }
+    let bytes: u3 = size();
+    if held >= zext(bytes, 16) && kind[1:0] != 0 {
+      if kind[1] == 1 { sample_left = sample_at(tail); }
+      if kind[0] == 1 { sample_right = sample_at(kind[1] == 0 ? tail : tail + (kind[2] == 1 ? 15'd1 : 15'd2)); }
+      tail = tail + zext(bytes, 15);
+      held = held - zext(bytes, 16);
+    }
+    if control[5] == 1 && held <= few { asks = 1; }
+  }
+
+  tick {
+    part = part + CLOCK - zext(whole(), 32) * TICKS;
+    if pcm_strobe == 1 {
+      slot = slot + 132300 - TICKS;
+      if count == 0 {
+        count = DIVIDE[control[2:0]];
+        play();
+      } else {
+        count = count - 1;
+      }
+    } else {
+      slot = slot + 132300;
+    }
+    if wr == 1 && port[15:4] == 0xA46 && port[0] == 0 { write(); }
+  }
+}

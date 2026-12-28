@@ -4841,7 +4841,7 @@ describe('the site', () => {
     const context = await browser.newContext({ viewport: { width: 375, height: 740 }, isMobile: true, hasTouch: true });
     const { page } = await visit(context, 'play/?machine=ibmpc');
     await page.waitForSelector('#needs:not([hidden]) input[type="file"]', { state: 'attached' });
-    assert.deepEqual(await page.locator('#needs label.button').allTextContents(), ['Open its folder…', 'Open its .zip…']);
+    assert.deepEqual(await page.locator('#needs label.button').allTextContents(), ['Open its folder…', 'Open its .zip or .lzh…']);
     await page.waitForSelector('#setup .setup-folder');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375, 'nothing is wider than the screen');
     // Where each part is in the page, all read at one moment.

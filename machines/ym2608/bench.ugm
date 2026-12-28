@@ -1,0 +1,38 @@
+// A YM2608 with the memories of its rhythm sounds and its sampled sound in place, for checks/ym2608-ymfm.ts: the byte at
+// each address is a function of the address. The chip's clock runs, 4 cycles a tick, while `run` is 1. `sound` holds what
+// the chip gives after the last sample on both sides, `low` and `high` its two status bytes, and `ssg` its square waves.
+component ym2608_bench {
+  in run: u1;
+  in a: u2;
+  in wr: u1;
+  in din: u8;
+  out left: u16;
+  out right: u16;
+  out ssg: u16;
+  out dout: u8;
+
+  inst chip: ym2608;
+
+  host clock main(ticks = 1996800);
+
+  fn byte_at(at: u24) -> u8 {
+    let x: u24 = at * 167 + (at >> 8) * 59;
+    return x[7:0] ^ (at >> 5)[7:0];
+  }
+
+  comb {
+    chip.cycles = run == 1 ? 3'd4 : 3'd0;
+    chip.a = a;
+    chip.wr = wr;
+    chip.din = din;
+    chip.pa_in = 0xFF;
+    chip.pb_in = 0xFF;
+    chip.reset = 0;
+    chip.rhythm_byte = byte_at(zext(chip.rhythm, 24));
+    chip.sampled_byte = byte_at(chip.sampled);
+    left = chip.left;
+    right = chip.right;
+    ssg = chip.ssg;
+    dout = chip.dout;
+  }
+}

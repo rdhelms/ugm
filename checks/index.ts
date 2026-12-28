@@ -234,6 +234,9 @@ import { toaplan2Mame } from './toaplan2-mame.ts';
 import { macMame } from './mac-mame.ts';
 import { qlMame } from './ql-mame.ts';
 import { x68000Mame } from './x68000-mame.ts';
+import { pc98Egc } from './pc98-egc.ts';
+import { pc98Mame } from './pc98-mame.ts';
+import { ym2608Ymfm } from './ym2608-ymfm.ts';
 import { i8237Mame } from './i8237-mame.ts';
 import { mc146818Mame } from './mc146818-mame.ts';
 import { dosPcRombiosPost, dosPcRombiosPost486, dosPcRombiosPostInstructions, i8042Rombios } from './dos-pc-rombios.ts';
@@ -458,8 +461,10 @@ export const CHECKS: Check[] = [
   lspc2Mame,
   atariStBusErrors, atariStHatari, atariStHatariTests, atariSteBusErrors, atariSteHatari, atariSteHatariTests,
   msm6258Mame, x68000Mame, macMame, qlMame,
+  pc98Mame, pc98Egc,
   neoGeoAres, neoGeoKrom, neoGeoStartRomCalls, neoGeoTestCardCheck, neoGeoCdMame, neoGeoCdStartRomCalls,
   ym2203Ymfm, sharedComponentCheck('ym2203-ay38910-of-ym2149', 'ym2203', 'ym2149', 'ay38910'),
+  ym2608Ymfm, sharedComponentCheck('ym2608-ay38910-of-ym2149', 'ym2608', 'ym2149', 'ay38910'),
   y8950Ymfm, ym2610Ymfm, sharedComponentCheck('ym2610-ay38910-of-ym2149', 'ym2610', 'ym2149', 'ay38910'),
   sdspSnesSpcWasm,
   snesSoundSnesSpcWasm,

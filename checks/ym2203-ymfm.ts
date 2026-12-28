@@ -6,8 +6,10 @@
 // exactly these hashes. The check runs each run on the WebAssembly tier and requires the same bytes. The unit of the
 // result is one run.
 //
-// Not compared: the square waves, which are the YM2149's of machines/ay38910 (checks/ay38910-mame.ts compares them with
-// MAME's), and a change of the prescaler while a timer runs.
+// In the runs of the square waves, the bytes are how long each of channel A's halves lasts (lengths, checks/ym2608-ymfm.ts).
+//
+// Not compared: the levels of the square waves, which are the YM2149's of machines/ay38910 (checks/ay38910-mame.ts
+// compares them with MAME's), and a change of the prescaler while a timer runs.
 
 import { elaborate } from '../src/elaborate.ts';
 import { Session } from '../src/host.ts';
@@ -15,13 +17,15 @@ import { sha256 } from '../src/sha256.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { wasm } from '../src/wasm.ts';
 import { RUNS as OF_YM2612, voice } from './ym2612-ymfm.ts';
+import { lengths } from './ym2608-ymfm.ts';
 import { YMFM_REVISION } from './ym3812-ymfm.ts';
 
 export { YMFM_REVISION };
 export const FILES = ['machines/ym2203/ym2203.ugm', 'machines/ym2612/ym2612.ugm', 'machines/ym3812/ym3812.ugm', 'machines/ay38910/ay38910.ugm'];
 
-// A run: writes of a register ([register, value]), writes of an address alone ([address]) and runs of samples (a count).
-export type Command = [number, number] | [number] | number;
+// A run: writes of a register ([register, value]), writes of an address alone ([address]), runs of samples (a count),
+// and runs of the square waves ({ squares: a count of 4 cycles }).
+export type Command = [number, number] | [number] | number | { squares: number };
 
 const held = (tl: number, mul = 1): number[] => [mul, tl, 0x1F, 0x00, 0x00, 0x0F, 0x00];
 const CHANNELS = [0, 1, 2];
@@ -36,6 +40,9 @@ const SCENARIOS: [string, Command[]][] = [
   ['the prescaler at 6, 3 and 2, chosen in each order, with the busy flag at each', [
     ...instrument(1, [held(0x10, 2), held(0x18), held(0x14, 3), held(0)], 0x2C), ...freq(1, 4, 0x280), key(1), 100,
     [0x2E], 100, [0x90, 0], 20, [0x2E], 50, [0x2F], 100, [0x90, 0], 20, [0x2E], 50, [0x2D], 100, [0x90, 0], 20, [0x2F], 50, [0x2D], [0x2E], 50, [0x2D], 50]],
+  ...([[6, 0x001], [6, 0x123], [3, 0x035], [2, 0x035]] as const).map(([prescaler, period]): [string, Command[]] => [
+    `the square waves' pitch, with the prescaler at ${prescaler} and a period of ${period}`,
+    [[prescaler === 6 ? 0x2D : prescaler === 3 ? 0x2E : 0x2F], [0x08, 0x0F], [0x00, period & 0xFF], [0x01, period >> 8], [0x07, 0x3E], { squares: 6000 }]]),
 ];
 
 // The YM2612's runs, without the writes to the part that this chip does not have and, in the random ones, without the
@@ -49,6 +56,10 @@ export const RUNS: [string, Command[]][] = [...SCENARIOS, ...SHARED];
 export const YMFM_HEARD: string[] = [
   '66b93c7613fa3abb64f06ddcb517fc5af517d13afa5cb8ff3e5222fa5f9b1d68',
   'f208db011aa62d595f421ad9c9597f4a3ce54a28c9d66c554a764b6c8de61da7',
+  '86fc8a341b4d5bc8dc3fa5317199ae7712f6f0df0b74738775ee9923f30d4306',
+  '55adee43cf43a19bb582a7480e893440496c0cb88ce89aab6773cee82e8f577d',
+  '989883751220c5fe9d618cbaad7f57274b4198fbef8766bc26bde279e6e772f6',
+  '473022f57f60497010382efe76d8628fc8eef6db59b67e5fc9e79c6bd6baa308',
   'd430f29193a05aa8795f7deb915ae5c7b11a94765fdf78e7c30b0a7e1129b8d0',
   'edeafceeb78e2c6348a0a1d984cb4292e0a9f9c2172222d0954786bd29140b0f',
   '8f8182f280b32889d4b935c06f7d4476e09ad305662ef22968d133d8fa37933a',
@@ -84,6 +95,18 @@ export function heard(s: Session, commands: Command[]): Uint8Array {
     if (a === 0) prescale = v === 0x2D ? 6 : v === 0x2F ? 2 : v === 0x2E && prescale === 6 ? 3 : prescale;
   };
   for (const c of commands) {
+    if (!Array.isArray(c) && typeof c !== 'number') {
+      const levels: number[] = [];
+      set('clock', 1);
+      for (let i = 0; i < c.squares; i++) {
+        s.run(4);
+        s.machine.settle();
+        levels.push(Number(s.machine.signal('ssg')) > 0 ? 1 : 0);
+      }
+      set('clock', 0);
+      out.push(...lengths(levels));
+      continue;
+    }
     if (typeof c !== 'number') {
       put(0, c[0]);
       if (c.length === 2) put(1, c[1]);

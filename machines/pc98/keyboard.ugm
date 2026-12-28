@@ -1,0 +1,207 @@
+// The keyboard of the NEC PC-9801, by the bytes that it exchanges with the computer, and the mouse and its port.
+//
+// Sources: derived from MAME's pc9801_kbd.cpp and pc9801.cpp (BSD-3-Clause, revision mame0270) and from Neko Project II's
+// keystat.c and mouseif.c (licences/np2kai-MIT.txt); see about.json derivedFrom.
+//
+// The keyboard:
+// - A key that is pressed sends its code, and one that is released its code with bit 7 at 1. While the key that was pressed
+//   last is held, both are sent again and again; SHIFT, CAPS, KANA, GRPH and CTRL (70 to 74) are not repeated.
+// - CAPS and KANA lock: they send their code when they are pressed for the first time, and the one of their release when they
+//   are pressed again.
+// - The computer's commands, from 90 on, are answered with FA: 9C is followed by a byte whose bits 6..5 give the time
+//   before the first repetition (250 ms and 250 more for each) and bits 4..0 the time between two, 9D by one for the lamps.
+//   Another byte is answered with FC. While `rty` is 1 nothing is sent.
+// - `send` is 1 in the tick in which `byte` leaves: at 19200 bits a second, one byte takes PERIOD ticks.
+component pc98_keyboard(TICKS: u32 = 2750000) {
+  in keys: u117;           // 1: held. Bit k: the key of code k
+  in rty: u1;
+  in take: u1;             // 1 in the tick in which `order` comes from the computer
+  in order: u8;
+  out send: u1;
+  out byte: u8;
+
+  // The key at each code: its place on a keyboard as USB's usage tables number it (0: no key). Of the keys that other
+  // keyboards lack, HOME CLR is at Home's place, HELP at End's, STOP at Pause's, COPY at Print Screen's, GRPH at the Alt
+  // keys', XFER and NFER at those of a Japanese keyboard, KANA at Scroll Lock's, and VF1 to VF5 at F11's to F15's.
+  const PLACES: u8[117] = [
+    0x29, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2D, 0x2E, 0x89, 0x2A, 0x2B,
+    0x14, 0x1A, 0x08, 0x15, 0x17, 0x1C, 0x18, 0x0C, 0x12, 0x13, 0x2F, 0x30, 0x28, 0x04, 0x16, 0x07,
+    0x09, 0x0A, 0x0B, 0x0D, 0x0E, 0x0F, 0x33, 0x34, 0x31, 0x1D, 0x1B, 0x06, 0x19, 0x05, 0x11, 0x10,
+    0x36, 0x37, 0x38, 0x35, 0x2C, 0x8A, 0x4E, 0x4B, 0x49, 0x4C, 0x52, 0x50, 0x4F, 0x51, 0x4A, 0x4D,
+    0x56, 0x54, 0x5F, 0x60, 0x61, 0x55, 0x5C, 0x5D, 0x5E, 0x57, 0x59, 0x5A, 0x5B, 0x58, 0x62, 0x85,
+    0x63, 0x8B, 0x44, 0x45, 0x68, 0x69, 0x6A, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0x48, 0x46, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0, 0, 0, 0,
+    0xE1, 0x39, 0x47, 0xE2, 0xE0,
+  ];
+  // The keys that another keyboard has twice.
+  const SECOND: u8[117] = [0; 112, 0xE5, 0, 0, 0xE6, 0xE4];
+  // The characters that the keys type, alone and with SHIFT (0: none).
+  const CHARS: u8[117] = [27, "1234567890-^", 92, 8, 9, "qwertyuiop@[", 13, "asdfghjkl;:]zxcvbnm,./_ ", 0; 64];
+  const SHIFTED: u8[117] = [0, "!", 34, "#$%&'()", 0, "=`|", 0, 0, "QWERTYUIOP~{", 0, "ASDFGHJKL+*}ZXCVBNM<>?_", 0; 65];
+
+  const PERIOD: u32 = TICKS / 1745;          // a byte's 11 bits
+  const MS: u32 = TICKS / 1000;
+
+  reg first: u16 = 500;    // the times of the repetition, in ms
+  reg next: u16 = 40;
+  reg expects: u8;         // the command whose second byte comes
+  reg down: u117;          // the keys as they were seen last
+  reg locks: u2;           // CAPS and KANA
+  reg scan: u7;
+  reg held: u8 = 0xFF;     // the key that is repeated, or FF
+  reg left: u16;
+  reg part: u16;           // ticks of the millisecond
+  mem queue: u8[64];
+  reg from: u6;
+  reg waiting: u7;
+  reg time: u16;           // ticks until the next byte can leave
+
+  comb {
+    send = waiting != 0 && time == 0 && rty == 0;
+    byte = queue[from];
+  }
+
+  proc say(b: u8) {
+    if waiting[6] == 0 {
+      queue[from + waiting[5:0]] = b;
+      waiting = waiting + 1;
+    }
+  }
+
+  tick {
+    if time != 0 { time = time - 1; }
+    if send == 1 {
+      from = from + 1;
+      waiting = waiting - 1;
+      time = PERIOD[15:0];
+    }
+    if take == 1 {
+      if expects != 0 {
+        if expects == 0x9C {
+          first = 250 + zext(order[6:5], 16) * 250;
+          next = order[4:0] == 0 ? 16'd20 : zext(order[4:0], 16) * 10;
+        }
+        expects = 0;
+        say(0xFA);
+      } else if order[7:4] == 9 {
+        if order == 0x9C || order == 0x9D || order == 0x95 { expects = order; }
+        say(0xFA);
+      } else {
+        say(0xFC);
+      }
+    }
+
+    scan = scan == 116 ? 7'd0 : scan + 1;
+    let now: u1 = (keys >> scan)[0];
+    if now != (down >> scan)[0] && waiting < 60 {
+      down = down ^ (117'd1 << scan);
+      if scan == 0x71 || scan == 0x72 {
+        if now == 1 {
+          locks = locks ^ (scan == 0x71 ? 2'd1 : 2'd2);
+          say(cat(scan == 0x71 ? !locks[0] : !locks[1], scan));
+        }
+      } else {
+        say(cat(!now, scan));
+        if now == 1 {
+          if scan < 0x70 {
+            held = zext(scan, 8);
+            left = first;
+          }
+        } else if held == zext(scan, 8) {
+          held = 0xFF;
+        }
+      }
+    }
+    part = part + 1;
+    if part >= MS[15:0] {
+      part = 0;
+      if held != 0xFF {
+        left = left - 1;
+        if left == 0 {
+          if waiting < 8 {
+            say(cat(1'b1, held[6:0]));
+            say(held);
+          }
+          left = next;
+        }
+      }
+    }
+  }
+}
+
+// The mouse and its port, an 8255 whose port A reads the mouse: bit 7 is 0 while the left button is held and bit 5 while the
+// right one is, and bits 3..0 are half of a counter of the motion to the right (port C bit 6 at 0) or down (1), the lower half
+// (bit 5 at 0) or the higher. As port C bit 7 rises, the counters are kept for the reads and begin again from 0; while it is
+// 0 the reads see them count. A counter goes no further than 127 and -128. Port C bit 4 at 0 lets the port ask for an
+// interrupt 120 times a second, or half, a quarter or an eighth as often, as `rate` says.
+component pc98_mouse(TICKS: u32 = 2750000) {
+  in x: u16;               // counts of motion to the right and down, which wrap
+  in y: u16;
+  in buttons: u2;
+  in a: u2;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  in rate: u2;
+  out dout: u8;
+  out irq: u1;
+
+  reg port_a: u8;
+  reg port_b: u8;
+  reg port_c: u8 = 0xF0;
+  reg mode: u8 = 0x93;
+  reg seen_x: u16;
+  reg seen_y: u16;
+  reg moved_x: u8;         // in two's complement
+  reg moved_y: u8;
+  reg kept_x: u8;
+  reg kept_y: u8;
+  reg time: u20;
+  reg wr_last: u1;
+
+  const TURN: u32 = TICKS / 120;
+
+  fn sum(n: u8, more: u16) -> u8 {
+    let s: u16 = sext(n, 16) + more;
+    return sgt(s, 16'd127) == 1 ? 8'h7F : slt(s, 16'hFF80) == 1 ? 8'h80 : s[7:0];
+  }
+
+  comb {
+    let one: u8 = port_c[7] == 1 ? (port_c[6] == 1 ? kept_y : kept_x) : port_c[6] == 1 ? moved_y : moved_x;
+    dout = a == 0 ? (mode[4] == 1 ? cat(!buttons[0], 1'b1, !buttons[1], 1'b0, port_c[5] == 1 ? one[7:4] : one[3:0]) : port_a)
+      : a == 1 ? (mode[1] == 1 ? 8'h40 : port_b)
+      : a == 2 ? cat(mode[3] == 1 ? 4'd0 : port_c[7:4], mode[0] == 1 ? 4'd8 : port_c[3:0]) : 8'hFF;
+    irq = time < 40 && port_c[4] == 0;
+  }
+
+  tick {
+    moved_x = sum(moved_x, x - seen_x);
+    moved_y = sum(moved_y, y - seen_y);
+    seen_x = x;
+    seen_y = y;
+    time = zext(time, 32) >= (TURN << rate) ? 20'd0 : time + 1;
+    if wr == 1 && wr_last == 0 {
+      let before: u1 = port_c[7];
+      if a == 0 { port_a = din; }
+      if a == 1 { port_b = din; }
+      if a == 2 { port_c = din; }
+      if a == 3 {
+        if din[7] == 1 {
+          mode = din;
+          port_c = 0;
+        } else {
+          let bit: u8 = 8'd1 << din[3:1];
+          port_c = din[0] == 1 ? port_c | bit : port_c & ~bit;
+        }
+      }
+      if port_c[7] == 1 && before == 0 {
+        kept_x = moved_x;
+        kept_y = moved_y;
+        moved_x = 0;
+        moved_y = 0;
+      }
+      if port_c[4] == 1 { time = 40; }
+    }
+    wr_last = wr;
+  }
+}
