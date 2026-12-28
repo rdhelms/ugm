@@ -44,7 +44,8 @@ export async function love(): Promise<Original | null> {
         mkdirSync(dirname(join(files, f.name)), { recursive: true });
         writeFileSync(join(files, f.name), f.bytes);
       }
-      const { stdout, error } = spawnSync('xvfb-run', ['-a', '-s', '-screen 0 1280x1024x24', join(folder, 'bin', 'love'), files], {
+      // Without -noreset, Xvfb starts anew when its last program ends, and can miss the signal to end that xvfb-run sends it then.
+      const { stdout, error } = spawnSync('xvfb-run', ['-a', '-s', '-screen 0 1280x1024x24 -noreset', join(folder, 'bin', 'love'), files], {
         encoding: 'latin1', maxBuffer: 1 << 28, timeout: 300_000,
         env: { PATH: process.env.PATH, HOME: place, LD_LIBRARY_PATH: join(folder, 'lib'), SDL_AUDIODRIVER: 'dummy', ALSOFT_DRIVERS: 'null', ALSOFT_LOGLEVEL: '0', LIBGL_ALWAYS_SOFTWARE: '1' },
       });
