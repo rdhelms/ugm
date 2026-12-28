@@ -163,6 +163,12 @@ export const BOARD_SOURCES = [ // one a line, so that git can merge branches tha
   'pacman/pacman',
   'seta/downtown',
   'seta/seta',
+  'sega/segahang',
+  'sega/segaorun',
+  'sega/segas16a',
+  'sega/segas16b',
+  'sega/segaxbd',
+  'sega/segaybd',
   'sharp/x68k',
   'sinclair/ql',
   'snk/snk',
@@ -180,6 +186,9 @@ export const BOARD_SOURCES = [ // one a line, so that git can merge branches tha
   'universal/ladybug',
   'universal/mrdo',
 ].map((x) => `src/mame/${x}.cpp`);
+
+// Switches in those sources: System 16B's sound past its chips goes through a simulated circuit of MAME's, whose own description gives no exact samples; with this one off MAME adds the chips' samples as on other boards.
+const SWITCHES = [['src/mame/sega/segas16b.cpp', '#define USE_NL (1)', '#define USE_NL (0)']];
 
 // A MAME that holds only the drivers of BOARD_SOURCES, built once per revision; null when this host cannot build it (no
 // C++ compiler, or no SDL2 headers, which MAME's own interface needs).
@@ -205,6 +214,11 @@ function build(dir: string, name: string, revision: string, exe: string): void {
     rmSync(tree, { recursive: true, force: true });
     mkdirSync(dirname(tree), { recursive: true });
     execFileSync('git', ['clone', '--quiet', '--depth', '1', '--branch', revision, `${MAME_REPOSITORY}.git`, tree], { stdio: 'inherit' });
+  }
+  for (const [path, from, to] of SWITCHES) {
+    const text = readFileSync(join(tree, path), 'utf8');
+    if (!text.includes(from) && !text.includes(to)) throw new Error(`${path}: no "${from}"`);
+    writeFileSync(join(tree, path), text.replace(from, to));
   }
   // The compilers are CC and CXX where they are set (GCC 15's headers no longer give what MAME_REVISION's sources
   // take from them, so a host whose own GCC is 15 or later sets an earlier one). GCC 14 makes an error of a template

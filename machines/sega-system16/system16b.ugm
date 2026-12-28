@@ -1,0 +1,367 @@
+// Sega's System 16B, the arcade board of 1986 to 1991 on which Shinobi, Alien Syndrome, Golden Axe and some fifty more games ran: a 68000 (machines/m68000) of 10 MHz, two layers of tiles,
+// characters and 128 sprites that shrink (machines/sega-16bit), and a Z80 (machines/z80) of 5 MHz that plays a YM2151 (machines/ym2151) and a uPD7759 (machines/upd7759).
+//
+// Derived from MAME's segas16b.cpp and segas16b_v.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: one tick is one cycle of the 68000. A line is 400 pixels of 25.1748 MHz / 4, 635.56 ticks; a picture has 262 lines, of which 0 to 223 are shown, 320 pixels each. As soon as the picture is drawn, at the start of
+//   line 224, the 68000 gets an interrupt of level 4, by its autovector, which goes when it is taken.
+// - An access of the 68000 takes effect in the second tick in which AS is asserted. Where things lie the mapper says (sega_mapper), whose regions are:
+//     0 to 2 the board of ROMs (below)    3 RAM, RAM words    4 the sprites, 2 KiB    5 0 the tiles' RAM, 64 KiB; 10000 the characters', 4 KiB    6 the colours, 4 KiB    7 the controls, 16 KiB
+//   Each is there again and again over its region's size.
+// - The controls: a write to 0-FFF: bit 5 there is a picture, 6 it is turned half round; 1000-1FFF read: `wiring`'s bits 0..31, 8 at each word; 2000-2FFF its bits 32..47.
+//   `own_*` is the mapper's other side, for a second processor (one that is not there drives 0s), for which the mapper also reads and writes in the 68000's addresses.
+//
+// BOARD is the board with the ROMs, by Sega's numbers for it, and what the mapper's first three regions have there:
+//   0 (171-5358, small ROMs) `maincpu` from 0, 10000 and 20000 on, 128 KiB each    1 (171-5358) from 0, 20000 and 40000 on
+//   2 (171-5521 and 171-5704) from 0 and 40000 on, 256 KiB each; and the tiles' banks: a write of the number of the 4096 tiles that a word's bit 12 chooses, 0 at even words and 1 at odd ones
+//   3 (171-5797) from 0 on, 512 KiB; 0 a multiplier (sega_multiplier), 1000 a comparer (sega_comparer), 2000 the tiles' banks; and another comparer
+// Its sound: the bank of `soundcpu` (from 10000 on, 16 KiB each) that the Z80 has at 8000-DFFF: with boards 0 and 1 bits 1..0 of its control, and 5..2 which ROM of 64 KiB, by a 0; with 2 its bits
+// 3..0, bit 3 being 128 KiB; with 3 its bits 2..0, 4 (128 KiB) and 3 (256 KiB).
+//
+// `facts`: 0 to 2 as sega_picture has them, 3 how many banks the sound's ROMs are.
+//
+// The Z80: 0000-7FFF `soundcpu`, 8000-DFFF the bank, E800 (and ports C0-FF) the byte that the 68000 gave the mapper, which is an interrupt until it is read, F800-FFFF RAM. Ports: 00-3F the YM2151;
+// 40-7F written: the bank, 6 the uPD7759 is not reset, 7 it is given its samples byte by byte; 80-BF written: a byte for it, read: bit 7 it is busy. Each byte that it asks for is an NMI.
+//
+// At power-on the beam is at the start of the vertical blank (MAME's start), which gives no interrupt.
+//
+// Not described: the lamps, the filter behind the uPD7759, and what boards of single games add for more controls.
+component system16b_board(BOARD: u2, TILES: u2, RAM: u32, TURN: u1) {
+  in p1: u16;
+  in p2: u16;
+  in own_a: u5;
+  in own_wr: u1;
+  in own_din: u8;
+  in own_rd: u1;
+  in own_irq: u1;           // 1: the vertical blank does not interrupt the 68000, the other processor does
+  out own_dout: u8;
+  out blank: u1;            // the vertical blank
+  out coins: u8;            // `wiring`'s bits 7..0
+  out frame: u1;
+  out cycle: u1;            // the YM2151 has a cycle in this tick
+  out fm_strobe: u1;
+  out fm: u16;
+  out voice_cycle: u1;      // and the uPD7759
+  out voice_strobe: u1;
+  out voice: u16;
+
+  const SOUND: u32 = 589824;
+
+  mem maincpu: u8[524288];
+  mem tiles: u8[786432];
+  mem sprites: u8[2097152];
+  mem soundcpu: u8[SOUND];
+  mem facts: u8[8];
+  mem wiring: u8[64];
+
+  mem ram: u16[RAM];
+  mem tile_ram: u16[32768];
+  mem text: u16[2048];
+  mem palette: u16[2048];
+  mem sprite_ram: u16[1024];
+  mem sound_ram: u8[2048];
+  mem screen: u24[71680];
+  mem road_ram: u16[4096];
+  mem no_road: u8[1];
+  mem no_zoom: u8[8192];
+  mem no_start: u8[16];
+
+  inst cpu: m68000;
+  inst mapper: sega_mapper(start = no_start);
+  inst beam: sega_beam(STEP = 62937, LINE = 40000000);
+  inst picture: sega_picture(TILES = TILES, PAGES = 15, SPRITES = 3, ROAD = 0, TEXT_BEHIND = 4, TILE_BYTES = 786432, ROAD_BYTES = 1, TURN = TURN,
+    tiles = tiles, sprites = sprites, zoom = no_zoom, road_rom = no_road, facts = facts, tile_ram = tile_ram, text = text, sprite_ram = sprite_ram, road_ram = road_ram, palette = palette, screen = screen);
+  inst product: sega_multiplier;
+  inst compared: sega_comparer;
+  inst compared_more: sega_comparer;
+  inst scpu: z80;
+  inst ym: ym2151;
+  inst upd: upd7759;
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst panel_more: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+
+  reg as_ticks: u2;            // ticks in which AS has been asserted, up to 2
+  reg blank_irq: u1;
+  reg shows: u1;
+  reg turned: u1;
+  const FIRST_BANKS: u3[2] = [0, 1];
+  mem bank: u3[2] = FIRST_BANKS;
+  reg fifth: u3;               // the tick's place in five
+  reg half: u1;
+  reg ym_cycle: u6 = 63;
+  reg ym_busy: u7;
+  reg voice_due: u7;
+  reg control: u8 = 0x40;      // the uPD7759's
+  reg sound_bank: u8;
+  reg given: u8;               // the last byte for it
+  reg taking: u1;
+
+  wire inside: u21;            // the 68000's address in the mapper's region
+  wire kind: u4;               // what is there: a number of KINDS
+  wire writes: u1;             // for one tick: the 68000, or the mapper for the other processor while the 68000 leaves the bus free, writes there
+  wire data: u16;
+  wire high: u1;
+  wire low: u1;
+  wire found: u16;             // what is read there
+  wire reads: u1;
+  wire io: u1;                 // the Z80 is at a port
+
+  // KINDS
+  const NOTHING: u4 = 0;
+  const ROM: u4 = 1;
+  const WORK: u4 = 2;
+  const TILE: u4 = 3;
+  const TEXT: u4 = 4;
+  const COLOURS: u4 = 5;
+  const SPRITES: u4 = 6;
+  const OUTSIDE: u4 = 7;
+  const TILE_BANK: u4 = 8;
+  const PRODUCT: u4 = 9;
+  const COMPARED: u4 = 10;
+  const COMPARED_MORE: u4 = 11;
+
+  fn merged(old: u16, v: u16, hi: u1, lo: u1) -> u16 {
+    return cat(hi == 1 ? v[15:8] : old[15:8], lo == 1 ? v[7:0] : old[7:0]);
+  }
+
+  fn kind_of(region: u4, a: u21, size: u5) -> u4 {
+    return region == 0 ? ROM : region == 3 ? WORK : region == 4 ? SPRITES : region == 5 ? (a[16] == size[0] ? TEXT : TILE) : region == 6 ? COLOURS : region == 7 ? OUTSIDE
+      : region > 2 ? NOTHING : BOARD < 2 ? ROM : BOARD == 2 ? (region == 1 ? ROM : TILE_BANK)
+      : region == 2 ? COMPARED_MORE : a[13:12] == 0 ? PRODUCT : a[13:12] == 1 ? COMPARED : a[13:12] == 2 ? TILE_BANK : NOTHING;
+  }
+
+  // Where in `maincpu` the word at a place of one of the first regions is.
+  fn rom_place(region: u4, a: u21) -> u19 {
+    return BOARD == 3 ? a[18:0] : BOARD == 2 ? cat(region[0], a[17:0]) : zext(a[16:0], 19) + (BOARD == 1 ? cat(region[1:0], 17'd0) : cat(1'b0, region[1:0], 16'd0));
+  }
+
+  fn sounds_bank(v: u8) -> u8 {
+    let rom: u2 = v[5] == 0 ? 2'd3 : v[4] == 0 ? 2'd2 : v[3] == 0 ? 2'd1 : 2'd0;
+    return BOARD < 2 ? zext(cat(rom, v[1:0]), 8) : BOARD == 2 ? zext(v[3:0], 8) : zext(cat(v[3], v[4], v[2:0]), 8);
+  }
+
+  fn held(v: u32) -> u16 {
+    return sgt(v, 32'h7FFF) ? 16'h7FFF : slt(v, 0 - 32'h8000) ? 16'h8000 : v[15:0];
+  }
+
+  comb {
+    let iack: u1 = cpu.as == 1 && cpu.fc == 7;
+    let own: u1 = mapper.move != 0 && cpu.as == 0;
+    mapper.a = own == 1 ? mapper.move_a : cpu.addr;
+    mapper.moved = own;
+    data = own == 1 ? mapper.move_data : cpu.data;
+    high = own == 1 || cpu.uds == 1;
+    low = own == 1 || cpu.lds == 1;
+    inside = mapper.inside;
+    kind = kind_of(mapper.region, inside, mapper.size);
+    writes = own == 1 ? mapper.move == 1 : cpu.as == 1 && as_ticks == 1 && iack == 0 && cpu.rw == 0;
+    reads = own == 1 ? mapper.move == 2 : cpu.as == 1 && as_ticks == 1 && iack == 0 && cpu.rw == 1;
+    let place: u19 = rom_place(mapper.region, inside);
+    found = kind == ROM ? cat(maincpu[cat(place[18:1], 1'b0)], maincpu[cat(place[18:1], 1'b1)])
+      : kind == WORK ? ram[zext(inside[17:1], 32) & (RAM - 1)]
+      : kind == TILE ? tile_ram[inside[15:1]]
+      : kind == TEXT ? text[inside[11:1]]
+      : kind == COLOURS ? palette[inside[11:1]]
+      : kind == SPRITES ? sprite_ram[inside[10:1]]
+      : kind == OUTSIDE ? (inside[13:12] == 1 ? zext((panel.switches >> cat(inside[2:1], 3'd0))[7:0], 16) : inside[13:12] == 2 ? zext((panel_more.switches >> cat(inside[1], 3'd0))[7:0], 16) : 16'hFFFF)
+      : kind == PRODUCT ? product.dout : kind == COMPARED ? compared.dout : kind == COMPARED_MORE ? compared_more.dout
+      : kind == NOTHING ? cat(8'hFF, mapper.dout) : 16'hFFFF;
+    cpu.din = found;
+    mapper.move_din = found;
+    cpu.vpa = iack;
+    cpu.br = 0;
+    cpu.berr = 0;
+    cpu.in_reset = mapper.held;
+    cpu.ipl = blank_irq == 1 && mapper.level < 4 ? 3'd4 : mapper.level;
+
+    mapper.wr = writes == 1 && kind == NOTHING && low == 1;
+    mapper.rd = reads == 1 && kind == NOTHING;
+    mapper.din = data[7:0];
+    mapper.ack = iack == 1 && as_ticks == 1 ? cpu.addr[2:0] : 3'd0;
+    mapper.sound_din = 0;
+    mapper.sound_wr = 0;
+    mapper.own_a = own_a;
+    mapper.own_wr = own_wr;
+    mapper.own_din = own_din;
+    mapper.own_rd = own_rd;
+    own_dout = mapper.own_dout;
+
+    product.other_a = 0;
+    compared.other_a = 0;
+    compared_more.other_a = 0;
+    product.a = inside[2:1];
+    product.wr = writes == 1 && kind == PRODUCT;
+    product.hi = high;
+    product.lo = low;
+    product.din = data;
+    compared.a = inside[4:1];
+    compared.wr = writes == 1 && kind == COMPARED;
+    compared.rd = reads == 1 && kind == COMPARED;
+    compared.hi = high;
+    compared.lo = low;
+    compared.din = data;
+    compared.count = 0;
+    compared.sound_rd = 0;
+    compared_more.a = inside[4:1];
+    compared_more.wr = writes == 1 && kind == COMPARED_MORE;
+    compared_more.rd = reads == 1 && kind == COMPARED_MORE;
+    compared_more.hi = high;
+    compared_more.lo = low;
+    compared_more.din = data;
+    compared_more.count = 0;
+    compared_more.sound_rd = 0;
+
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    panel_more.p1 = p1;
+    panel_more.p2 = p2;
+    panel_more.p3 = 0;
+    panel_more.p4 = 0;
+    coins = panel.switches[7:0];
+
+    picture.along0 = beam.starts;
+    picture.line = beam.line;
+    picture.shows = shows;
+    picture.turned = turned;
+    picture.by_rows = 0;
+    picture.by_columns = 0;
+    picture.bank0 = bank[0];
+    picture.bank1 = bank[1];
+    picture.lighter = 0;
+    picture.road_in_front = 0;
+    picture.text_wr = writes == 1 && kind == TEXT;
+    picture.text_a = inside[11:1];
+    picture.text_din = data;
+    picture.text_hi = high;
+    picture.text_lo = low;
+    picture.side = 0;
+    picture.road_side = 0;
+    picture.turn_side = 0;
+    picture.road_control = 0;
+    frame = picture.done;
+    blank = beam.line > 223;
+
+    // The Z80.
+    let sa: u16 = scpu.addr;
+    io = scpu.iorq == 1 && scpu.m1 == 0;
+    let latch: u1 = io == 1 ? sa[7:6] == 3 : scpu.mreq == 1 && sa == 0xE800;
+    scpu.clock_enable = half;
+    scpu.reset = 0;
+    scpu.int = mapper.sound_waits;
+    scpu.nmi = upd.drq;
+    scpu.din = latch == 1 ? mapper.sound_dout
+      : scpu.iorq == 1 ? (io == 0 ? 8'hFF : sa[7:6] == 0 ? (sa[0] == 0 ? 8'hFF : cat(ym_busy != 0, ym.dout[6:0])) : sa[7:6] == 2 ? cat(upd.busy, 7'd0) : 8'hFF)
+      : sa < 0x8000 ? soundcpu[sa] : sa < 0xE000 ? soundcpu[zext(cat(sound_bank, 14'd0), 32) + 0x8000 + zext(sa, 32)] : sa[15:11] == 31 ? sound_ram[sa[10:0]] : 8'hFF;
+    mapper.sound_rd = latch == 1 && scpu.rd == 1 && taking == 0;
+    ym.a0 = sa[0];
+    ym.wr = io == 1 && scpu.wr == 1 && sa[7:6] == 0;
+    ym.din = scpu.data;
+    cycle = fifth == 0 || fifth == 2;
+    ym.step = cycle == 1 && ym_cycle == 63;
+    fm_strobe = ym.step;
+    fm = held(sar((sext(ym.left, 32) + sext(ym.right, 32)) * 28180, 16));
+
+    upd.clock = voice_due >= 117;
+    upd.wr = io == 1 && scpu.wr == 1 && sa[7:6] == 2;
+    upd.din = scpu.data;
+    upd.data = given;
+    upd.start = 0;
+    upd.reset = ~control[6];
+    upd.md = ~control[7];
+    voice_cycle = upd.clock;
+    voice_strobe = upd.strobe;
+    voice = sar(sext(upd.level, 32) * 15729, 8)[15:0];
+  }
+
+  tick {
+    if writes == 1 {
+      if kind == WORK {
+        ram[zext(inside[17:1], 32) & (RAM - 1)] = merged(ram[zext(inside[17:1], 32) & (RAM - 1)], data, high, low);
+      } else if kind == TILE {
+        tile_ram[inside[15:1]] = merged(tile_ram[inside[15:1]], data, high, low);
+      } else if kind == COLOURS {
+        palette[inside[11:1]] = merged(palette[inside[11:1]], data, high, low);
+      } else if kind == SPRITES {
+        sprite_ram[inside[10:1]] = merged(sprite_ram[inside[10:1]], data, high, low);
+      } else if kind == OUTSIDE && inside[13:12] == 0 {
+        shows = data[5];
+        turned = data[6];
+      } else if kind == TILE_BANK && low == 1 {
+        bank[inside[1]] = data[2:0];
+      }
+    }
+    if cpu.as == 1 && cpu.fc == 7 && as_ticks == 1 && cpu.addr[2:0] == 4 {
+      blank_irq = 0;
+    }
+    as_ticks = cpu.as == 0 ? 2'd0 : as_ticks == 2 ? 2'd2 : as_ticks + 1;
+    if frame == 1 && own_irq == 0 {
+      blank_irq = 1;
+    }
+
+    taking = (io == 1 ? scpu.addr[7:6] == 3 : scpu.mreq == 1 && scpu.addr == 0xE800) && scpu.rd == 1;
+    if scpu.mreq == 1 && scpu.wr == 1 && scpu.addr[15:11] == 31 {
+      sound_ram[scpu.addr[10:0]] = scpu.data;
+    }
+    if io == 1 && scpu.wr == 1 {
+      if scpu.addr[7:6] == 1 && facts[3] != 0 {
+        control = scpu.data;
+        sound_bank = sounds_bank(scpu.data) % (facts[3] == 0 ? 8'd1 : facts[3]);
+      } else if scpu.addr[7:6] == 2 {
+        given = scpu.data;
+      }
+    }
+    if cycle == 1 {
+      ym_cycle = ym_cycle + 1;
+      if ym_busy != 0 {
+        ym_busy = ym_busy - 1;
+      }
+    }
+    if ym.wr == 1 && scpu.addr[0] == 1 {
+      ym_busy = 64;
+    }
+    fifth = fifth == 4 ? 3'd0 : fifth + 1;
+    half = ~half;
+    voice_due = voice_due >= 117 ? voice_due - 117 : voice_due + 8;
+  }
+}
+
+component system16b(BOARD: u2 = 2, TILES: u2 = 1, RAM: u32 = 8192, TURN: u1 = 0) {
+  in p1: u16;
+  in p2: u16;
+
+  const WIDE: u32 = TURN == 1 ? 224 : 320;
+  const HIGH: u32 = TURN == 1 ? 320 : 224;
+
+  inst board: system16b_board(BOARD = BOARD, TILES = TILES, RAM = RAM, TURN = TURN);
+
+  wire fm: u16;
+  wire voice: u16;
+
+  host clock main(ticks = 10000000);
+  host video screen(memory = board.screen, width = WIDE, height = HIGH, frame = board.frame);
+  host audio fm(samples = 4000000, seconds = 64, strobe = board.fm_strobe, channels = [fm]);
+  host audio voice(samples = 640000, seconds = 4, strobe = board.voice_strobe, channels = [voice]);
+  host media maincpu(memory = board.maincpu);
+  host media tiles(memory = board.tiles);
+  host media sprites(memory = board.sprites);
+  host media soundcpu(memory = board.soundcpu);
+  host media facts(memory = board.facts);
+  host media wiring(memory = board.wiring);
+  host save battery(memory = board.ram);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    board.own_a = 0;
+    board.own_wr = 0;
+    board.own_din = 0;
+    board.own_rd = 0;
+    board.own_irq = 0;
+    fm = board.fm;
+    voice = board.voice;
+  }
+}

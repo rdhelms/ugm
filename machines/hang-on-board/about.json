@@ -1,0 +1,81 @@
+{
+  "machine": "hang-on-board",
+  "name": "Sega Hang-On board",
+  "summary": "The arcade board of Hang-On, the motorcycle race of 1985: two 68000s, a road, sprites that shrink, and stereo sound. It has no program of its own: it runs the ROMs that you supply.",
+  "games": [
+    "Hang-On"
+  ],
+  "parts": {
+    "hang_on_board": {
+      "name": "Hang-On board",
+      "about": "The processors, the picture and the sound.",
+      "members": {
+        "maincpu": "Program ROM",
+        "subcpu": "Second processor's program ROM",
+        "tiles": "Tile ROM",
+        "sprites": "Sprite ROM",
+        "zoom": "ROM of which lines a smaller sprite passes over",
+        "road": "Road ROM",
+        "soundcpu": "Sound program ROM",
+        "pcm": "Sample ROM",
+        "facts": "What the board knows of the game's ROMs",
+        "wiring": "Which control is which switch",
+        "turns": "How the turned controls turn",
+        "ram": "Work memory",
+        "sub_ram": "Second processor's memory",
+        "tile_ram": "Tile maps",
+        "text": "Characters and scrolls",
+        "palette": "Colours",
+        "sprite_ram": "Sprites",
+        "road_ram": "Road",
+        "screen": "Picture",
+        "cpu": "Game processor (68000)",
+        "sub": "Second processor (68000)",
+        "beam": "Beam",
+        "picture": "Picture chips",
+        "sound": "Sound part",
+        "first_ports": "Input and output chip (8255)",
+        "more_ports": "Second input and output chip (8255)",
+        "adc": "Voltage measurer",
+        "panel": "Cabinet wiring",
+        "panel_more": "Cabinet wiring, further inputs",
+        "axes": "Turned controls",
+        "turned": "Turned controls, as bits",
+        "turned_more": "Turned controls, further bits"
+      }
+    },
+    "hang_on": {
+      "name": "Hang-On",
+      "about": "The board as it was sold.",
+      "members": {
+        "board": "Board"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's segahang.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segahang.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segahang_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segahang_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segaipt.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaipt.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

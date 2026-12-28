@@ -1,0 +1,52 @@
+{
+  "machine": "sega-x-board",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-x-board",
+      "subject": "x_board",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 8 runs of checks/x-board-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for this board (segaxbd.cpp) gives for them: every frame's picture as the monitor shows it, after the last frame the memory in which the processors keep what they read, and, in the runs of the sound, every sample from the third or an earlier one on, of the left or the right speaker. Two draw random tiles, characters, roads, sprites of every size and shadows, changed in every frame. Four play the YM2151 and the sample player at random, each alone. Two have the 68000s write and read the board's memories, the chips that reckon, and the controls, and count the comparer's interrupts. Not compared: the lamps, the watchdog and the cabinet's motors, which are not described.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for this board (src/mame/sega/segaxbd.cpp), built by test/mame.ts and run as the board's sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaxbd.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's segaxbd.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaxbd.cpp"
+        }
+      },
+      "check": "x-board-mame",
+      "expect": {
+        "unit": "run",
+        "total": 8,
+        "passing": 8
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "x_board",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), x_board runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that x_board uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs x_board). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "sega-x-board-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,374 @@
+// Sega's X Board, 1987 to 1991, the board of After Burner and Thunder Blade: two 68000s (machines/m68000) at 12.5 MHz, each with chips that multiply, divide and compare for it, 256 sprites that grow and
+// shrink, layers of tiles and roads (machines/sega-16bit), and a sound part with a YM2151 and sixteen channels of samples.
+//
+// Derived from MAME's segaxbd.cpp and segaxbd_v.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: one tick is one cycle of the 68000s, 12.5 MHz. A line is 800 ticks; a picture has 262 lines, of which 0 to 223 are shown, 320 pixels each. During line 223 both 68000s get an interrupt of level 4.
+//   The first one's comparer counts every other line, and interrupts it when that counter overflows: level 2, or with the other 6.
+// - An access of a 68000 takes effect in the second tick in which AS is asserted, and in the third where the second 68000 would write to a chip that the first one is at. The first 68000's addresses, of 22 bits:
+//     000000 `maincpu`, 512 KiB    080000 and 3F8000 RAM kept by a battery, 16 KiB    0A0000 and 3FC000 another    0C0000 the tiles' RAM, 64 KiB    0D0000 the characters', 4 KiB
+//     0E0000 its multiplier    0E4000 its divider    0E8000 its comparer    100000 the sprites, 4 KiB: the half that the chip has not    110000 a write changes the halves over
+//     120000 the colours, 16 KiB    130000 an ADC0804    140000 a CXD1095 (A below)    150000 another (B)    200000 the second 68000's addresses
+//   The second's, of 20 bits:
+//     00000 `subcpu`, 512 KiB    80000 RAM, 16 KiB    A0000 another    E0000 its multiplier    E4000 its divider    E8000 its comparer    EC000 the road's RAM, 4 KiB: the half that the chip has not
+//     EE000 a read changes the halves over; a write says how the roads are drawn
+// - A's port A, which is read: 6 the ADC0804 has not finished. Its port C: 0 the Z80 runs, 4..2 which voltage is measured, 5 there is a picture. Its port D: 7 there is sound. All of B's ports are read.
+//   The second 68000 is reset with the first one's instruction RESET. The Z80 gets its bytes from the first one's comparer.
+//
+// AFTER_BURNER = 1: the roads are all behind the tiles, and the voltages 3 and 4, where the cabinet has moved to, are 80. Else they are 10.
+//
+// The bits of `wiring` (machines/cabinet) are MAME's ports IO1PORTA, IO1PORTB, IO1PORTC, IO1PORTD, ADC0, ADC1 and ADC2. `turns` says how what is measured turns.
+//
+// At power-on the beam is at the start of the vertical blank (MAME's start).
+//
+// Not described: the watchdog, the lamps and the cabinet's motors.
+component x_board(AFTER_BURNER: u1 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+
+  mem maincpu: u8[524288];
+  mem subcpu: u8[524288];
+  mem tiles: u8[196608];
+  mem sprites: u8[2097152];
+  mem road: u8[65536];
+  mem soundcpu: u8[65536];
+  mem pcm: u8[524288];
+  mem facts: u8[8];
+  mem wiring: u8[64];
+  mem turns: u8[48];
+
+  mem ram: u16[16384];            // both
+  mem sub_ram: u16[16384];
+  mem tile_ram: u16[32768];
+  mem text: u16[2048];
+  mem palette: u16[8192];
+  mem sprite_ram: u16[4096];
+  mem road_ram: u16[4096];
+  mem screen: u24[71680];
+  mem no_zoom: u8[8192];
+
+  inst cpu: m68000;
+  inst sub: m68000;
+  inst multiplier: sega_multiplier;
+  inst divider: sega_divider;
+  inst comparer: sega_comparer;
+  inst sub_multiplier: sega_multiplier;
+  inst sub_divider: sega_divider;
+  inst sub_comparer: sega_comparer;
+  inst beam: sega_beam(STEP = 1, LINE = 800);
+  inst picture: sega_picture(TILES = 1, PAGES = 15, SPRITES = 5, ROAD = 3, TILE_BASE = 0x1C00, SPRITE_BASE = 0, ROAD1 = 0x1700, ROAD2 = 0x1720, ROAD3 = 0x1780, ROAD_X = 0xFF5A, TEXT_BEHIND = 4,
+    COLOURS = 8192, LIST = 256,
+    tiles = tiles, sprites = sprites, zoom = no_zoom, road_rom = road, facts = facts, tile_ram = tile_ram, text = text, sprite_ram = sprite_ram, road_ram = road_ram, palette = palette, screen = screen);
+  inst sound: sega_sound(INTERRUPTS = 1, soundcpu = soundcpu, pcm = pcm);
+  inst ports: cxd1095;
+  inst more_ports: cxd1095;
+  inst adc: adc0804(TICKS = 740);
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst panel_more: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+  inst axes: cabinet_axes(axes = turns);
+  inst turned: cabinet_turns(wiring[i] = wiring[i]);
+  inst turned_more: cabinet_turns(wiring[i] = wiring[zext(i, 6) + 32]);
+
+  reg as_ticks: u2;            // ticks in which AS has been asserted, up to 2
+  reg sub_ticks: u2;
+  reg along: u5;               // of a cycle of the sound part, in 25ths
+  reg blank_irq: u1;
+  reg side: u1;                // the half of the sprites' RAM that the chip has, and of the road's
+  reg road_side: u1;
+  reg road_control: u3;
+  reg holding: u1;             // port C was written to, so it says whether the Z80 runs,
+  reg muting: u1;              //   and port D, so it says whether there is sound
+
+  wire a: u22;                 // the first 68000's address
+  wire sub_a: u20;
+  wire kind: u5;               // what is there: a number of KINDS
+  wire sub_kind: u5;
+  wire writes: u1;
+  wire reads: u1;
+  wire sub_writes: u1;
+  wire sub_reads: u1;
+  wire waits: u1;              // the second 68000 does, for the first at its chips
+  wire switches: u64;
+  wire fm_left: u16;
+  wire fm_right: u16;
+  wire pcm_left: u16;
+  wire pcm_right: u16;
+
+  // KINDS
+  const NOTHING: u5 = 0;
+  const ROM: u5 = 1;
+  const RAM: u5 = 2;
+  const TILES: u5 = 3;
+  const TEXT: u5 = 4;
+  const COLOURS: u5 = 5;
+  const SPRITES: u5 = 6;
+  const CHANGE: u5 = 7;
+  const MULTIPLIER: u5 = 8;
+  const DIVIDER: u5 = 9;
+  const COMPARER: u5 = 10;
+  const MEASURED: u5 = 11;
+  const PORTS: u5 = 12;
+  const MORE_PORTS: u5 = 13;
+  const SUB_ROM: u5 = 16;
+  const SUB_RAM: u5 = 17;
+  const ROAD: u5 = 18;
+  const ROAD_CONTROL: u5 = 19;
+  const SUB_MULTIPLIER: u5 = 20;
+  const SUB_DIVIDER: u5 = 21;
+  const SUB_COMPARER: u5 = 22;
+
+  host clock main(ticks = 12500000);
+  host video screen(memory = screen, width = 320, height = 224, frame = picture.done);
+  host audio fm(samples = 12500000, seconds = 200, strobe = sound.fm_strobe, channels = [fm_left, fm_right]);
+  host audio sampled(samples = 12500000, seconds = 400, strobe = sound.pcm_strobe, channels = [pcm_left, pcm_right]);
+  host media maincpu(memory = maincpu);
+  host media subcpu(memory = subcpu);
+  host media tiles(memory = tiles);
+  host media sprites(memory = sprites);
+  host media road(memory = road);
+  host media soundcpu(memory = soundcpu);
+  host media pcm(memory = pcm);
+  host media facts(memory = facts);
+  host media wiring(memory = wiring);
+  host media turns(memory = turns);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+
+  fn sub_place(at: u20) -> u5 {
+    let page: u3 = at[19:17];
+    return page < 4 ? SUB_ROM : page < 6 ? SUB_RAM : at[19:16] != 14 ? NOTHING : at[15:14] == 0 ? SUB_MULTIPLIER : at[15:14] == 1 ? SUB_DIVIDER : at[15:14] == 2 ? SUB_COMPARER : at[13] == 0 ? ROAD : ROAD_CONTROL;
+  }
+
+  fn place(at: u22) -> u5 {
+    let page: u5 = at[20:16];
+    return at[21] == 1 ? (at[20:15] == 0x3F ? RAM : at[20] == 1 ? NOTHING : sub_place(at[19:0]))
+      : page < 8 ? ROM : page < 12 ? RAM : page == 12 ? TILES : page == 13 ? TEXT : page == 14 ? (at[15:14] == 0 ? MULTIPLIER : at[15:14] == 1 ? DIVIDER : at[15:14] == 2 ? COMPARER : NOTHING)
+      : page == 16 ? SPRITES : page == 17 ? CHANGE : page == 18 ? COLOURS : page == 19 ? MEASURED : page == 20 ? PORTS : page == 21 ? MORE_PORTS : NOTHING;
+  }
+
+  fn merged(old: u16, v: u16, high: u1, low: u1) -> u16 {
+    return cat(high == 1 ? v[15:8] : old[15:8], low == 1 ? v[7:0] : old[7:0]);
+  }
+
+  fn ram_place(at: u22) -> u14 {
+    return cat(at[21] == 1 ? at[14] : at[17], at[13:1]);
+  }
+
+  // What the 68000s share, but for the chips that reckon.
+  fn shared(what: u5, at: u20) -> u16 {
+    return what == SUB_ROM ? cat(subcpu[cat(at[18:1], 1'b0)], subcpu[cat(at[18:1], 1'b1)])
+      : what == SUB_RAM ? sub_ram[cat(at[17], at[13:1])]
+      : what == ROAD ? road_ram[cat(~road_side, at[11:1])] : 16'hFFFF;
+  }
+
+  proc share(what: u5, at: u20, v: u16, high: u1, low: u1) {
+    if what == SUB_RAM {
+      sub_ram[cat(at[17], at[13:1])] = merged(sub_ram[cat(at[17], at[13:1])], v, high, low);
+    } else if what == ROAD {
+      road_ram[cat(~road_side, at[11:1])] = merged(road_ram[cat(~road_side, at[11:1])], v, high, low);
+    } else if what == ROAD_CONTROL && low == 1 {
+      road_control = v[2:0];
+    }
+  }
+
+  fn quiet(v: u16) -> u16 {
+    return (muting & ~ports.pd[7]) == 0 ? v : 16'd0;
+  }
+
+  comb {
+    // The first 68000.
+    let iack: u1 = cpu.as == 1 && cpu.fc == 7;
+    a = cat(cpu.addr[20:0], 1'b0);
+    kind = iack == 1 ? NOTHING : place(a);
+    writes = cpu.as == 1 && as_ticks == 1 && cpu.rw == 0;
+    reads = cpu.as == 1 && as_ticks == 1 && cpu.rw == 1;
+    cpu.din = kind == ROM ? cat(maincpu[cat(a[18:1], 1'b0)], maincpu[cat(a[18:1], 1'b1)])
+      : kind == RAM ? ram[ram_place(a)]
+      : kind == TILES ? tile_ram[a[15:1]]
+      : kind == TEXT ? text[a[11:1]]
+      : kind == COLOURS ? palette[a[13:1]]
+      : kind == SPRITES ? sprite_ram[cat(~side, a[11:1])]
+      : kind == MULTIPLIER ? multiplier.dout : kind == DIVIDER ? divider.dout : kind == COMPARER ? comparer.dout
+      : kind == SUB_MULTIPLIER ? sub_multiplier.dout : kind == SUB_DIVIDER ? sub_divider.dout : kind == SUB_COMPARER ? sub_comparer.dout
+      : kind == MEASURED ? cat(8'hFF, adc.dout) : kind == PORTS ? cat(8'hFF, ports.dout) : kind == MORE_PORTS ? cat(8'hFF, more_ports.dout) : shared(kind, a[19:0]);
+    cpu.vpa = iack;
+    cpu.br = 0;
+    cpu.berr = 0;
+    cpu.in_reset = 0;
+    cpu.ipl = cat(blank_irq, comparer.irq, 1'b0);
+
+    // The second.
+    let sub_iack: u1 = sub.as == 1 && sub.fc == 7;
+    sub_a = cat(sub.addr[18:0], 1'b0);
+    sub_kind = sub_iack == 1 ? NOTHING : sub_place(sub_a);
+    waits = cpu.as == 1 && as_ticks == 1 && cpu.rw == 0 && kind == sub_kind && sub_kind >= SUB_MULTIPLIER;
+    sub_writes = sub.as == 1 && sub_ticks == 1 && sub.rw == 0 && waits == 0;
+    sub_reads = sub.as == 1 && sub_ticks == 1 && sub.rw == 1;
+    sub.din = sub_kind == SUB_MULTIPLIER ? sub_multiplier.other : sub_kind == SUB_DIVIDER ? sub_divider.other : sub_kind == SUB_COMPARER ? sub_comparer.other : shared(sub_kind, sub_a);
+    sub.vpa = sub_iack;
+    sub.br = 0;
+    sub.berr = 0;
+    sub.in_reset = cpu.reset;
+    sub.ipl = cat(blank_irq, 2'd0);
+
+    // The chips that reckon.
+    multiplier.a = a[2:1];
+    multiplier.other_a = 0;
+    multiplier.wr = writes == 1 && kind == MULTIPLIER;
+    multiplier.hi = cpu.uds;
+    multiplier.lo = cpu.lds;
+    multiplier.din = cpu.data;
+    divider.a = a[4:1];
+    divider.other_a = 0;
+    divider.wr = writes == 1 && kind == DIVIDER;
+    divider.hi = cpu.uds;
+    divider.lo = cpu.lds;
+    divider.din = cpu.data;
+    comparer.a = a[4:1];
+    comparer.other_a = 0;
+    comparer.wr = writes == 1 && kind == COMPARER;
+    comparer.rd = reads == 1 && kind == COMPARER;
+    comparer.hi = cpu.uds;
+    comparer.lo = cpu.lds;
+    comparer.din = cpu.data;
+    comparer.count = beam.line[0];
+    comparer.sound_rd = sound.took;
+    let to: u1 = writes == 1 && kind == SUB_MULTIPLIER;                // the first 68000 writes to it
+    sub_multiplier.a = to == 1 || sub_writes == 0 ? a[2:1] : sub_a[2:1];
+    sub_multiplier.other_a = sub_a[2:1];
+    sub_multiplier.wr = to == 1 || (sub_writes == 1 && sub_kind == SUB_MULTIPLIER);
+    sub_multiplier.hi = to == 1 ? cpu.uds : sub.uds;
+    sub_multiplier.lo = to == 1 ? cpu.lds : sub.lds;
+    sub_multiplier.din = to == 1 ? cpu.data : sub.data;
+    let into: u1 = writes == 1 && kind == SUB_DIVIDER;
+    sub_divider.a = into == 1 || sub_writes == 0 ? a[4:1] : sub_a[4:1];
+    sub_divider.other_a = sub_a[4:1];
+    sub_divider.wr = into == 1 || (sub_writes == 1 && sub_kind == SUB_DIVIDER);
+    sub_divider.hi = into == 1 ? cpu.uds : sub.uds;
+    sub_divider.lo = into == 1 ? cpu.lds : sub.lds;
+    sub_divider.din = into == 1 ? cpu.data : sub.data;
+    let onto: u1 = writes == 1 && kind == SUB_COMPARER;
+    sub_comparer.a = onto == 1 || sub_writes == 0 ? cat(1'b0, a[3:1]) : cat(1'b0, sub_a[3:1]);
+    sub_comparer.other_a = cat(1'b0, sub_a[3:1]);
+    sub_comparer.wr = onto == 1 || (sub_writes == 1 && sub_kind == SUB_COMPARER);
+    sub_comparer.rd = 0;
+    sub_comparer.hi = onto == 1 ? cpu.uds : sub.uds;
+    sub_comparer.lo = onto == 1 ? cpu.lds : sub.lds;
+    sub_comparer.din = onto == 1 ? cpu.data : sub.data;
+    sub_comparer.count = 0;
+    sub_comparer.sound_rd = 0;
+
+    // The controls.
+    ports.a = a[3:1];
+    ports.wr = writes == 1 && kind == PORTS && cpu.lds == 1;
+    ports.din = cpu.data[7:0];
+    ports.pa_in = cat(1'b1, ~adc.intr, 6'h3F);
+    ports.pb_in = 0xFF;
+    ports.pc_in = 0;
+    ports.pd_in = 0;
+    ports.pe_in = 0;
+    more_ports.a = a[3:1];
+    more_ports.wr = writes == 1 && kind == MORE_PORTS && cpu.lds == 1;
+    more_ports.din = cpu.data[7:0];
+    more_ports.pa_in = switches[7:0];
+    more_ports.pb_in = switches[15:8];
+    more_ports.pc_in = switches[23:16];
+    more_ports.pd_in = switches[31:24];
+    more_ports.pe_in = 0;
+    let measured: u3 = ports.pc[4:2];
+    adc.value = measured < 3 ? (switches >> cat(1'b1, measured[1:0], 3'd0))[7:0] : AFTER_BURNER == 1 && measured < 5 ? 8'h80 : 8'h10;
+    adc.wr = writes == 1 && kind == MEASURED && cpu.lds == 1;
+    adc.rd = reads == 1 && kind == MEASURED && cpu.lds == 1;
+
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    panel_more.p1 = p1;
+    panel_more.p2 = p2;
+    panel_more.p3 = 0;
+    panel_more.p4 = 0;
+    axes.p1 = p1;
+    axes.p2 = p2;
+    axes.p3 = 0;
+    axes.p4 = 0;
+    axes.motion_x = motion_x;
+    axes.motion_y = motion_y;
+    axes.step = picture.done;
+    turned.values = axes.values;
+    turned_more.values = axes.values;
+    switches = cat(panel_more.switches ^ turned_more.switches, panel.switches ^ turned.switches);
+
+    // The picture.
+    picture.along0 = beam.starts;
+    picture.line = beam.line;
+    picture.shows = ports.pc[5];
+    picture.turned = 0;
+    picture.by_rows = 0;
+    picture.by_columns = 0;
+    picture.bank0 = 0;
+    picture.bank1 = 1;
+    picture.lighter = 0;
+    picture.road_in_front = ~AFTER_BURNER;
+    picture.text_wr = writes == 1 && kind == TEXT;
+    picture.text_a = a[11:1];
+    picture.text_din = cpu.data;
+    picture.text_hi = cpu.uds;
+    picture.text_lo = cpu.lds;
+    picture.side = side;
+    picture.road_side = road_side;
+    picture.turn_side = 0;
+    picture.road_control = road_control;
+
+    // The sound.
+    sound.cycle = along >= 17;
+    sound.reset = holding == 1 && ports.pc[0] == 0;
+    sound.command = comparer.sound;
+    sound.waits = comparer.sound_waits;
+    fm_left = quiet(sound.fm_left);
+    fm_right = quiet(sound.fm_right);
+    pcm_left = quiet(sound.pcm_left);
+    pcm_right = quiet(sound.pcm_right);
+  }
+
+  tick {
+    if writes == 1 {
+      if kind == RAM {
+        ram[ram_place(a)] = merged(ram[ram_place(a)], cpu.data, cpu.uds, cpu.lds);
+      } else if kind == TILES {
+        tile_ram[a[15:1]] = merged(tile_ram[a[15:1]], cpu.data, cpu.uds, cpu.lds);
+      } else if kind == COLOURS {
+        palette[a[13:1]] = merged(palette[a[13:1]], cpu.data, cpu.uds, cpu.lds);
+      } else if kind == SPRITES {
+        sprite_ram[cat(~side, a[11:1])] = merged(sprite_ram[cat(~side, a[11:1])], cpu.data, cpu.uds, cpu.lds);
+      } else if kind == CHANGE {
+        side = ~side;
+        sprite_ram[cat(~side, 11'd0)] = 0xFFFF;
+      } else if kind == PORTS && cpu.lds == 1 {
+        if a[3:1] == 2 {
+          holding = 1;
+        } else if a[3:1] == 3 {
+          muting = 1;
+        }
+      } else {
+        share(kind, a[19:0], cpu.data, cpu.uds, cpu.lds);
+      }
+    }
+    if sub_writes == 1 {
+      share(sub_kind, sub_a, sub.data, sub.uds, sub.lds);
+    }
+    if (reads == 1 && kind == ROAD_CONTROL) || (sub_reads == 1 && sub_kind == ROAD_CONTROL) {
+      road_side = ~road_side;
+    }
+    as_ticks = cpu.as == 0 ? 2'd0 : as_ticks == 2 ? 2'd2 : as_ticks + 1;
+    if waits == 0 || sub_ticks != 1 || sub.rw == 1 {
+      sub_ticks = sub.as == 0 ? 2'd0 : sub_ticks == 2 ? 2'd2 : sub_ticks + 1;
+    }
+    along = along >= 17 ? along - 17 : along + 8;
+    if beam.starts == 1 {
+      blank_irq = beam.line == 223;
+    }
+  }
+}

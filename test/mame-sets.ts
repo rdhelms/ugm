@@ -32,6 +32,7 @@ import { namco8bitData } from './mame-namco-8bit.ts';
 import { namcoMappyData } from './mame-namco-mappy.ts';
 import { iremM72Data } from './mame-irem-m72.ts';
 import { nemesisData } from './mame-nemesis.ts';
+import { hangOnData, outrunData, system16Data, xBoardData, yBoardData } from './mame-sega.ts';
 import { setaData } from './mame-seta.ts';
 import { vfdGames } from './mame-vfd-games.ts';
 import { toaplan1Data } from './mame-toaplan1.ts';
@@ -63,6 +64,11 @@ const DATA: Record<string, (texts: string[]) => (g: Game, regions: Map<string, n
   'namco-8bit': () => namco8bitData,
   'namco-mappy': () => namcoMappyData,
   nemesis: () => nemesisData,
+  'hang-on-board': () => hangOnData,
+  'outrun-board': () => outrunData,
+  'sega-system16': () => system16Data,
+  'sega-x-board': () => xBoardData,
+  'sega-y-board': () => yBoardData,
   seta: () => setaData,
   downtown: () => setaData,
   'taito-f2': () => taitoF2Data,
@@ -375,14 +381,15 @@ export function setsOf(board: Board, texts: string[], others: string[] = [], dev
     };
     const wiring: number[] = [];
     const names: Record<number, string> = {};
-    for (const { tag, or = [], bits, from = 0, others = {} } of board.ports) {
-      const port = [tag, ...or].map((name) => ports.get(name)).find((p) => p) ?? [];
+    for (const { tag, or = [], bits, from = 0, others = {}, absent = 0 } of board.ports) {
+      const own = [tag, ...or].map((name) => ports.get(name)).find((p) => p);
+      const port = own ?? [];
       for (let i = from; i < from + bits; i++) {
         const b = port[i];
         const axis = b?.turns ? axes.indexOf(b.turns) : -1;
         if (axis >= 0) { wiring.push(0x60 | (axis << 3) | (i - b!.turns!.first) | (b!.turns!.inverted ? INVERT : 0)); continue; }
         const control = !b ? CONTROL.none : b.type === 'IPT_OTHER' ? others[i] ?? CONTROL.none : controlFor(b);
-        wiring.push(control | (b?.idle ? INVERT : 0));
+        wiring.push(control | (b?.idle || (!own && (absent >> i) & 1) ? INVERT : 0));
         if (b?.name && isButton(control)) names[control] = buttonName(b.name);
       }
     }

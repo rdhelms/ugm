@@ -1,0 +1,78 @@
+// Sega's sample player of 1985 to 1991 (315-5218 and its kin): sixteen channels that each play 8-bit samples out of a ROM at a pitch
+// of their own, to the left and to the right. Beside a Z80 it is the drums and voices of Hang-On, Out Run, After Burner and Galaxy Force.
+//
+// Derived from MAME's segapcm.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// `din` is written to register `a` in each tick in which `wr` is 1; `dout` is the register that `a` names. The chip makes one
+// sample in each tick in which `step` is 1, which a board gives at its clock / 128; `left` and `right` hold the last one, two's
+// complement, held within 16 bits. A register is a byte of RAM; those of channel c, from 8 * c on:
+//   02, 03 how loud it is to the left and to the right (bits 6..0)    04, 05 where it goes on after its end, in 256s of samples: the low byte first
+//   06 its last 64 KiB    07 its pitch: how far it goes on for each sample, in 256ths    84, 85 where it is, as 04 and 05
+//   86 bit 0: silent; bit 1: at its end it falls silent instead of going on; the other bits: which part of the ROM it plays
+// A channel plays the byte of `rom` at (86 & BANKS) << SHIFT plus 85, 84 and what comes below them (0 after it fell silent). 80 is the middle of a sample.
+// At power-on every register is FF.
+component segapcm(BYTES: u32 = 524288, SHIFT: u8 = 12, BANKS: u8 = 0x70) {
+  in a: u8;
+  in wr: u1;
+  in din: u8;
+  in step: u1;
+  out dout: u8;
+  out left: u16;
+  out right: u16;
+
+  const FULL: u8[256] = [255; 256];
+
+  mem rom: u8[BYTES];
+
+  mem regs: u8[256] = FULL;
+  mem low: u8[16];     // of where each channel is, in 256ths of a sample
+  reg left_now: u16;
+  reg right_now: u16;
+
+  fn held(v: u24) -> u16 {
+    let high: u9 = v[23:15];
+    return high == 0 || high == 0x1FF ? v[15:0] : v[23] == 1 ? 16'h8000 : 16'h7FFF;
+  }
+
+  comb {
+    dout = regs[a];
+    left = left_now;
+    right = right_now;
+  }
+
+  tick {
+    if wr == 1 {
+      regs[a] = din;
+    }
+    if step == 1 {
+      var to_left: u24 = 0;
+      var to_right: u24 = 0;
+      for ch: u5 in 0..16 {
+        let c: u4 = ch[3:0];
+        let how: u8 = regs[cat(1'b1, c, 3'd6)];
+        if how[0] == 0 {
+          var at: u24 = cat(regs[cat(1'b1, c, 3'd5)], regs[cat(1'b1, c, 3'd4)], low[c]);
+          let ended: u1 = at[23:16] == regs[cat(1'b0, c, 3'd6)] + 1;
+          if ended == 1 && how[1] == 1 {
+            regs[cat(1'b1, c, 3'd6)] = how | 1;
+            low[c] = 0;
+          } else {
+            if ended == 1 {
+              at = cat(regs[cat(1'b0, c, 3'd5)], regs[cat(1'b0, c, 3'd4)], 8'd0);
+            }
+            let from: u32 = (zext(how & BANKS, 32) << SHIFT) + zext(at[23:8], 32);
+            let v: u24 = zext(rom[from & (BYTES - 1)], 24) - 0x80;
+            to_left = to_left + v * zext(regs[cat(1'b0, c, 3'd2)][6:0], 24);
+            to_right = to_right + v * zext(regs[cat(1'b0, c, 3'd3)][6:0], 24);
+            at = at + zext(regs[cat(1'b0, c, 3'd7)], 24);
+            regs[cat(1'b1, c, 3'd5)] = at[23:16];
+            regs[cat(1'b1, c, 3'd4)] = at[15:8];
+            low[c] = at[7:0];
+          }
+        }
+      }
+      left_now = held(to_left);
+      right_now = held(to_right);
+    }
+  }
+}

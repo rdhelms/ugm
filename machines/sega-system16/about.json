@@ -1,0 +1,146 @@
+{
+  "machine": "sega-system16",
+  "name": "Sega System 16",
+  "summary": "Sega's arcade boards of 1985 to 1989, System 16A and System 16B: a 68000, two layers of tiles that scroll, sprites, and a Z80 that plays the music and the voices. They have no program of their own: they run the ROMs that you supply.",
+  "games": [
+    "Shinobi",
+    "Alien Syndrome",
+    "Fantasy Zone",
+    "Alex Kidd: The Lost Stars",
+    "Quartet 2",
+    "Action Fighter",
+    "Aurail",
+    "Time Scanner",
+    "Toryumon",
+    "Waku Waku Ultraman Racing",
+    "Fantasy Zone II"
+  ],
+  "parts": {
+    "system16a_board": {
+      "name": "System 16A board",
+      "about": "The processors, the picture and the sound.",
+      "members": {
+        "maincpu": "Program ROM",
+        "tiles": "Tile ROM",
+        "sprites": "Sprite ROM",
+        "soundcpu": "Sound program ROM",
+        "upd7751": "Speech processor's program ROM",
+        "speech": "Speech ROM",
+        "facts": "What the board knows of the game's ROMs",
+        "wiring": "Which control is which switch",
+        "ram": "Work memory",
+        "tile_ram": "Tile maps",
+        "text": "Characters and scrolls",
+        "palette": "Colours",
+        "sprite_ram": "Sprites",
+        "sound_ram": "The sound processor's memory",
+        "screen": "Picture",
+        "road_ram": "Road",
+        "no_road": "Empty: this board has no road",
+        "no_zoom": "Empty: this board has no such ROM",
+        "place": "Where the speech is read",
+        "cpu": "Game processor (68000)",
+        "ports": "Input and output chip (8255)",
+        "beam": "Beam",
+        "picture": "Picture chips",
+        "scpu": "Sound processor (Z80)",
+        "ym": "Music chip (YM2151)",
+        "speaker": "Speech processor (uPD7751)",
+        "panel": "Cabinet wiring",
+        "panel_more": "Cabinet wiring, further inputs"
+      }
+    },
+    "system16a": {
+      "name": "System 16A",
+      "about": "The board as it was sold.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "system16b_board": {
+      "name": "System 16B board",
+      "about": "The processors, the picture and the sound.",
+      "members": {
+        "maincpu": "Program ROM",
+        "tiles": "Tile ROM",
+        "sprites": "Sprite ROM",
+        "soundcpu": "Sound program ROM",
+        "facts": "What the board knows of the game's ROMs",
+        "wiring": "Which control is which switch",
+        "ram": "Work memory",
+        "tile_ram": "Tile maps",
+        "text": "Characters and scrolls",
+        "palette": "Colours",
+        "sprite_ram": "Sprites",
+        "sound_ram": "The sound processor's memory",
+        "screen": "Picture",
+        "road_ram": "Road",
+        "no_road": "Empty: this board has no road",
+        "no_zoom": "Empty: this board has no such ROM",
+        "no_start": "Empty: the mapper starts from nothing",
+        "cpu": "Game processor (68000)",
+        "mapper": "Memory mapper (315-5195)",
+        "beam": "Beam",
+        "picture": "Picture chips",
+        "product": "Multiplier (315-5248)",
+        "compared": "Comparer (315-5250)",
+        "compared_more": "Second comparer (315-5250)",
+        "scpu": "Sound processor (Z80)",
+        "ym": "Music chip (YM2151)",
+        "upd": "Speech chip (uPD7759)",
+        "panel": "Cabinet wiring",
+        "panel_more": "Cabinet wiring, further inputs",
+        "bank": "Banks of tiles"
+      }
+    },
+    "system16b": {
+      "name": "System 16B",
+      "about": "The board as it was sold.",
+      "members": {
+        "board": "Board"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's segas16a.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segas16a.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segas16a_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segas16a_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segas16b.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segas16b.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segas16b_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segas16b_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segaipt.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaipt.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

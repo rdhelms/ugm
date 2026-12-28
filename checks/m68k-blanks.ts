@@ -22,10 +22,10 @@ export type Write = [address: number, word: number];
 // 1000 hexadecimal past `ram`, on from the last. `level` is that of the board's interrupt, by its autovector; interrupts of the
 // level `counted`, for a board that has another, are counted in the word 10 hexadecimal past `ram`. An interrupt of a level that
 // `falls` has falls when 0 is written to the address there; of one that `fallsRead` has when that address is read; `enter` of `more` is what the program does first in a vertical blank, and may branch to
-// `done`, when the interrupt was not that one, and `count` what it does at each interrupt that it counts, with no register changed.
+// `done`, when the interrupt was not that one, `start` what it does before it uses any RAM, and `count` what it does at each interrupt that it counts, with no register changed.
 export function blanksProgram(
   board: { ram: number; stack: number; level: number; counted?: number; falls?: Partial<Record<number, number>>; fallsRead?: Partial<Record<number, number>> }, first: Words[], blanks: Write[][], reads: number[] = [],
-  more: { before?: (a: Asm68k) => void; enter?: (a: Asm68k) => void; count?: (a: Asm68k) => void; code: (a: Asm68k) => void; data: (a: Asm68k) => void } = { code: () => {}, data: () => {} },
+  more: { start?: (a: Asm68k) => void; before?: (a: Asm68k) => void; enter?: (a: Asm68k) => void; count?: (a: Asm68k) => void; code: (a: Asm68k) => void; data: (a: Asm68k) => void } = { code: () => {}, data: () => {} },
 ): Uint8Array {
   const { ram, stack, level, counted, falls = {}, fallsRead = {} } = board;
   const acknowledge = (a: Asm68k, n: number): Asm68k => {
@@ -43,6 +43,7 @@ export function blanksProgram(
     a.rte();
   }
   a.label('start').moveToSr(imm(0x2700));
+  more.start?.(a);
   a.move('l', imm('blanks'), abs(ram)).move('l', imm(ram + 0x1000), abs(ram + 4));
   more.before?.(a);
   first.forEach((w, k) => {

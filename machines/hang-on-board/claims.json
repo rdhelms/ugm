@@ -1,0 +1,52 @@
+{
+  "machine": "hang-on-board",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-hang-on",
+      "subject": "hang_on",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 6 runs of checks/hang-on-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for this board (segahang.cpp) gives for them: every frame's picture as the monitor shows it, after the last frame the memory in which the processors keep what they read, and, in the runs of the sound, every sample from the third or an earlier one on, of the left or the right speaker. Two draw random tiles, characters, roads, sprites of every size and shadows, changed in every frame. Three play the YM2203's FM and the sample player at random, each alone. One has the 68000s write and read the board's memories, chips and controls. Not compared: the YM2203's square waves as the board mixes them; the lamps, the watchdog and the cabinet's motors, which are not described.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for this board (src/mame/sega/segahang.cpp), built by test/mame.ts and run as the board's sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segahang.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's segahang.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segahang.cpp"
+        }
+      },
+      "check": "hang-on-mame",
+      "expect": {
+        "unit": "run",
+        "total": 6,
+        "passing": 6
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "hang_on",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), hang_on runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that hang_on uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs hang_on). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "hang-on-board-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

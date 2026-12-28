@@ -1,0 +1,298 @@
+{
+  "machine": "sega-16bit",
+  "name": "Parts of Sega's 16-bit arcade boards",
+  "summary": "The parts that Sega's arcade boards of 1985 to 1991 share, from Hang-On to G-LOC: the chips that draw tiles, roads and sprites that grow and shrink, the chips that multiply, divide and compare for the 68000s, and the sound parts.",
+  "partOf": [
+    "Sega System 16",
+    "Sega Out Run board",
+    "Sega Hang-On board",
+    "Sega X Board",
+    "Sega Y Board"
+  ],
+  "parts": {
+    "sega_multiplier": {
+      "name": "Multiplier (315-5248)",
+      "about": "Multiplies two signed numbers for a 68000.",
+      "members": {
+        "regs": "The two factors"
+      }
+    },
+    "sega_divider": {
+      "name": "Divider (315-5249)",
+      "about": "Divides for a 68000, in two ways.",
+      "members": {
+        "regs": "Numbers and results"
+      }
+    },
+    "sega_comparer": {
+      "name": "Comparer (315-5250)",
+      "about": "Keeps a number between two bounds, counts lines, and passes the sound processor its bytes.",
+      "members": {
+        "regs": "Bounds, number and result"
+      }
+    },
+    "sega_mapper": {
+      "name": "Memory mapper (315-5195)",
+      "about": "Says at which addresses the 68000 finds each part of the board.",
+      "members": {
+        "start": "What its registers are at power-on",
+        "regs": "Registers",
+        "places": "Where each part of the board is"
+      }
+    },
+    "adc0804": {
+      "name": "Voltage measurer (ADC0804)",
+      "about": "Makes a number of a voltage, such as how far a wheel is turned.",
+      "members": {}
+    },
+    "cxd1095": {
+      "name": "Input and output chip (CXD1095)",
+      "about": "Five ports.",
+      "members": {
+        "last": "What was written",
+        "inputs": "What comes in",
+        "given": "What goes out"
+      }
+    },
+    "sega_315_5296": {
+      "name": "Input and output chip (315-5296)",
+      "about": "Eight ports.",
+      "members": {
+        "last": "What was written"
+      }
+    },
+    "msm6253": {
+      "name": "Voltage measurer (MSM6253)",
+      "about": "Makes a number of one of four voltages, and gives it bit by bit.",
+      "members": {}
+    },
+    "sega_reckoning_68000": {
+      "name": "68000 with a multiplier and a divider",
+      "about": "One of the three processors of the Y Board, and what it alone reaches.",
+      "members": {
+        "cpu": "Processor (68000)",
+        "multiplier": "Multiplier (315-5248)",
+        "divider": "Divider (315-5249)"
+      }
+    },
+    "sega_picture": {
+      "name": "Picture chips",
+      "about": "Tiles, characters, roads and sprites, or a picture that is turned as a whole.",
+      "members": {
+        "tiles": "Tile ROM",
+        "sprites": "Sprite ROM",
+        "zoom": "ROM of how sprites shrink",
+        "road_rom": "Road ROM",
+        "facts": "What the board knows of the game's ROMs",
+        "tile_ram": "Tile maps",
+        "text": "Characters and scrolls",
+        "sprite_ram": "Sprites",
+        "road_ram": "Road",
+        "palette": "Colours",
+        "screen": "Picture",
+        "far_sprites": "ROM of the sprites of the turned picture",
+        "far_ram": "Sprites of the turned picture",
+        "turn_ram": "How the picture is turned",
+        "lines": "Finished lines",
+        "plane": "Line that is being drawn",
+        "line_colour": "Colours of the line behind the sprites",
+        "line_mark": "What is in front in that line",
+        "behind": "The picture that is turned",
+        "visited": "Sprites drawn already",
+        "latched": "Scrolls of this picture",
+        "road_colour": "Colours of a line's road"
+      }
+    },
+    "sega_beam": {
+      "name": "Beam",
+      "about": "Which line the monitor draws.",
+      "members": {}
+    },
+    "sega_sound": {
+      "name": "Sound part with a YM2151",
+      "about": "A Z80, the music chip and the sample player.",
+      "members": {
+        "soundcpu": "Sound program ROM",
+        "pcm": "Sample ROM",
+        "ram": "Sound memory",
+        "cpu": "Sound processor (Z80)",
+        "fm": "Music chip (YM2151)",
+        "samples": "Sample player (315-5218)"
+      }
+    },
+    "sega_sound_2203": {
+      "name": "Sound part with a YM2203",
+      "about": "A Z80, the music chip and the sample player.",
+      "members": {
+        "soundcpu": "Sound program ROM",
+        "pcm": "Sample ROM",
+        "ram": "Sound memory",
+        "cpu": "Sound processor (Z80)",
+        "chip": "Music chip (YM2203)",
+        "samples": "Sample player (315-5218)"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's segaic16.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaic16.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segaic16_road.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaic16_road.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's sega16sp.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/sega16sp.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segaic16_m.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaic16_m.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's 315_5195.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/315_5195.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's 315_5296.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/315_5296.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:hap",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segahang.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segahang.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segahang_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segahang_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segaorun.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaorun.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segaorun_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaorun_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segas16a_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segas16a_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segas16b_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segas16b_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segaxbd.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaxbd.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segaxbd_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaxbd_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segaybd.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaybd.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segaybd_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaybd_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's adc0804.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/adc0804.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:AJR",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's cxd1095.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/cxd1095.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:AJR",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's msm6253.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/msm6253.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:AJR",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's screen.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/screen.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

@@ -1,0 +1,146 @@
+// The sound of Sega's driving and flying games of 1986 to 1990: a Z80 with its program and 2 KiB of RAM, a YM2151 (machines/ym2151)
+// and the sample player (machines/segapcm).
+//
+// Derived from MAME's segaorun.cpp, segahang.cpp, segaxbd.cpp and segaybd.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// Memory: 0000-EFFF `soundcpu`, F000-F7FF the sample player's 256 registers, F800-FFFF RAM. Ports: 00-3F the YM2151, 40-7F the byte that the
+// board's 68000 wrote (`command`), whose arrival is an NMI (`waits`) until the Z80 takes it (`took`, for one tick). With INTERRUPTS = 1 the YM2151's timers interrupt it.
+component sega_sound(PCM_BYTES: u32 = 524288, SHIFT: u8 = 12, BANKS: u8 = 0x70, INTERRUPTS: u1 = 0) {
+  in cycle: u1;             // the Z80, the YM2151 and the sample player have a cycle in this tick
+  in reset: u1;             // the Z80's
+  in command: u8;
+  in waits: u1;
+  out took: u1;
+  out fm_strobe: u1;        // for one tick: a new sample of the YM2151, 64 cycles each
+  out fm_left: u16;
+  out fm_right: u16;
+  out pcm_strobe: u1;       // and of the sample player, 128 cycles each
+  out pcm_left: u16;
+  out pcm_right: u16;
+
+  mem soundcpu: u8[65536];
+  mem pcm: u8[PCM_BYTES];
+  mem ram: u8[2048];
+
+  inst cpu: z80;
+  inst fm: ym2151;
+  inst samples: segapcm(BYTES = PCM_BYTES, SHIFT = SHIFT, BANKS = BANKS, rom = pcm);
+
+  reg count: u7 = 127;      // of the cycles: both chips make their first samples at power-on, as MAME's do
+  reg busy: u7;             // the YM2151's cycles after a write of a register
+  reg taking: u1;
+
+  // As loud as the board has the YM2151 beside the samples: 0.43.
+  fn part(v: u16) -> u16 {
+    return (sext(v, 32) * 28180)[31:16];
+  }
+
+  comb {
+    let a: u16 = cpu.addr;
+    let io: u1 = cpu.iorq == 1 && cpu.m1 == 0;
+    cpu.clock_enable = cycle;
+    cpu.reset = reset;
+    cpu.int = INTERRUPTS == 1 && fm.irq == 1;
+    cpu.nmi = waits;
+    cpu.din = cpu.iorq == 1 ? (io == 0 ? 8'hFF : a[7:6] == 0 ? (a[0] == 0 ? 8'hFF : cat(busy != 0, fm.dout[6:0])) : a[7:6] == 1 ? command : 8'hFF)
+      : a < 0xF000 ? soundcpu[a]
+      : a[11] == 0 ? samples.dout : ram[a[10:0]];
+    took = io == 1 && cpu.rd == 1 && a[7:6] == 1 && taking == 0;
+    fm.a0 = a[0];
+    fm.wr = io == 1 && cpu.wr == 1 && a[7:6] == 0;
+    fm.din = cpu.data;
+    fm.step = cycle == 1 && count[5:0] == 63;
+    samples.a = a[7:0];
+    samples.wr = cpu.mreq == 1 && cpu.wr == 1 && a[15:11] == 30 && cycle == 1;
+    samples.din = cpu.data;
+    samples.step = cycle == 1 && count == 127;
+    fm_strobe = fm.step;
+    fm_left = part(fm.left);
+    fm_right = part(fm.right);
+    pcm_strobe = samples.step;
+    pcm_left = samples.left;
+    pcm_right = samples.right;
+  }
+
+  tick {
+    taking = cpu.iorq == 1 && cpu.m1 == 0 && cpu.rd == 1 && cpu.addr[7:6] == 1;
+    if cpu.mreq == 1 && cpu.wr == 1 && cpu.addr[15:11] == 31 {
+      ram[cpu.addr[10:0]] = cpu.data;
+    }
+    if cycle == 1 {
+      count = count + 1;
+      if busy != 0 {
+        busy = busy - 1;
+      }
+    }
+    if fm.wr == 1 && cpu.addr[0] == 1 {
+      busy = 64;
+    }
+  }
+}
+
+// The sound of Hang-On and Space Harrier: a Z80, a YM2203 (machines/ym2203), whose timers interrupt it, and the sample player.
+//
+// Memory: 0000-7FFF `soundcpu`, C000-CFFF RAM, 2 KiB twice, D000-DFFF the YM2203, E000-EFFF the sample player's 256 registers. Ports: 40-7F the byte that the board's 68000 wrote
+// (`command`); `takes` is 1 while the Z80 reads it.
+component sega_sound_2203 {
+  in cycle: u1;             // the Z80 and the YM2203 have a cycle in this tick
+  in reset: u1;             // the Z80's
+  in command: u8;
+  in nmi: u1;
+  out takes: u1;
+  out fm_strobe: u1;        // for one tick: a new sample of the YM2203, 72 cycles each
+  out fm: u16;
+  out ssg_strobe: u1;       // and of its square waves
+  out ssg: u16;
+  out pcm_strobe: u1;       // and of the sample player, 64 cycles each
+  out pcm_left: u16;
+  out pcm_right: u16;
+
+  mem soundcpu: u8[32768];
+  mem pcm: u8[65536];
+  mem ram: u8[2048];
+
+  inst cpu: z80;
+  inst chip: ym2203;
+  inst samples: segapcm(BYTES = 65536, SHIFT = 12, BANKS = 0x70, rom = pcm);
+
+  reg count: u6 = 63;
+
+  comb {
+    let a: u16 = cpu.addr;
+    cpu.clock_enable = cycle;
+    cpu.reset = reset;
+    cpu.int = chip.irq;
+    cpu.nmi = nmi;
+    takes = cpu.iorq == 1 && cpu.m1 == 0 && cpu.rd == 1 && a[7:6] == 1;
+    cpu.din = takes == 1 ? command : cpu.iorq == 1 ? 8'hFF : a[15] == 0 ? soundcpu[a[14:0]] : a[14:12] == 4 ? ram[a[10:0]] : a[14:12] == 5 ? chip.dout : a[14:12] == 6 ? samples.dout : 8'hFF;
+    chip.clock = cycle;
+    chip.a = a[0];
+    chip.wr = cpu.mreq == 1 && cpu.wr == 1 && a[15:12] == 13;
+    chip.din = cpu.data;
+    chip.pa_in = 0;
+    chip.pb_in = 0;
+    chip.reset = 0;
+    samples.a = a[7:0];
+    samples.wr = cpu.mreq == 1 && cpu.wr == 1 && a[15:12] == 14 && cycle == 1;
+    samples.din = cpu.data;
+    samples.step = cycle == 1 && count == 63;
+    fm_strobe = chip.strobe;
+    fm = (sext(chip.fm, 32) * 24248)[31:16];     // as loud as the board has them: 0.37
+    ssg_strobe = chip.ssg_strobe;
+    ssg = (sext(chip.ssg, 32) * 12780)[31:16];   // 0.13 of MAME's, whose levels are half as loud again as machines/ay38910's
+    pcm_strobe = samples.step;
+    pcm_left = samples.left;
+    pcm_right = samples.right;
+  }
+
+  tick {
+    if cpu.mreq == 1 && cpu.wr == 1 && cpu.addr[15:12] == 12 {
+      ram[cpu.addr[10:0]] = cpu.data;
+    }
+    if cycle == 1 {
+      count = count + 1;
+    }
+  }
+}

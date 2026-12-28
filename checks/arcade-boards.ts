@@ -9,8 +9,8 @@ import { CONTROL } from '../web/sets.ts';
 
 export type Game = { year: string; name: string; parent: string | null; machine: string; input: string; cls: string; init: string; monitor: string; maker: string; title: string; flags: string };
 // `or`: its names in the rest of the board's drivers, of which a set has the first that it finds; `others`: the controls (web/sets.ts, below 16, the first player's) that
-// close bits which MAME's driver knows by a name of the game's own only (IPT_OTHER), by the bit
-export type Port = { tag: string; or?: string[]; bits: number; from?: number; others?: Record<number, number> };
+// close bits which MAME's driver knows by a name of the game's own only (IPT_OTHER), by the bit; `absent`: what the board reads there in a game that has not the port, 0 if this does not say
+export type Port = { tag: string; or?: string[]; bits: number; from?: number; others?: Record<number, number>; absent?: number };
 export type Place = { name: string; at?: number; only?: string[]; inverted?: true; used?: number; halves?: true };
 export type Board = {
   machine: string;
@@ -776,4 +776,74 @@ const midway8080: Board = {
     : g.machine === 'invaders' && ['invaders_state', 'sisv_state'].includes(g.cls) ? 'space_invaders' : g.machine === 'invadpt2' && g.cls === '_8080bw_state' ? 'space_invaders(COLOUR = 1)' : null),
 };
 
-export const BOARDS: Board[] = [pacman, asteroids, astrocadeArcade, capcom1984, capcom8bit, cave, centipede, cps1, dkong, downtown, exidy1977, exidy440, exidy6502, galaga, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, midway8080, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, vertigo, victory, williams];
+// The sets whose first 68000 is a plain one, with no FD1094 or FD1089.
+const outrun: Board = {
+  machine: 'outrun-board',
+  sources: ['src/mame/sega/segaorun.cpp'],
+  macros: ['src/mame/sega/segaipt.h'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, subcpu: { name: 'subcpu' }, gfx1: { name: 'tiles' }, sprites: { name: 'sprites' }, segaic16road: { name: 'road' }, soundcpu: { name: 'soundcpu' }, pcm: { name: 'pcm' },
+  },
+  ports: ['SERVICE', 'UNKNOWN', 'COINAGE', 'DSW', 'ADC.0', 'ADC.1', 'ADC.2'].map((tag) => ({ tag, bits: 8 })),
+  axes: 'turns',
+  takes: (g) => (({ 'outrun init_outrun': 'outrun_board', 'outrundx init_outrun': 'outrun_board', 'shangon init_shangon': 'outrun_board(SUPER = 1)' } as Record<string, string>)[`${g.machine} ${g.init}`] ?? null),
+};
+
+const hangOn: Board = {
+  machine: 'hang-on-board',
+  sources: ['src/mame/sega/segahang.cpp'],
+  macros: ['src/mame/sega/segaipt.h'],
+  wiring: 'wiring',
+  storages: { ...outrun.storages, 'sprites:zoom': { name: 'zoom' } },
+  ports: ['SERVICE', 'UNKNOWN', 'COINAGE', 'DSW', 'ADC0', 'ADC1', 'ADC2'].map((tag) => ({ tag, bits: 8 })),
+  axes: 'turns',
+  takes: (g) => (g.machine === 'hangon' && g.maker === 'Sega' ? 'hang_on' : null),
+};
+
+const xBoard: Board = {
+  machine: 'sega-x-board',
+  sources: ['src/mame/sega/segaxbd.cpp'],
+  macros: ['src/mame/sega/segaipt.h'],
+  wiring: 'wiring',
+  storages: Object.fromEntries(Object.entries(outrun.storages).map(([region, to]) => [`mainpcb:${region}`, to])),
+  ports: ['IO1PORTA', 'IO1PORTB', 'IO1PORTC', 'IO1PORTD', 'ADC0', 'ADC1', 'ADC2'].map((tag) => ({ tag: `mainpcb:${tag}`, bits: 8 })),
+  axes: 'turns',
+  takes: (g) => (g.maker !== 'Sega' ? null : g.machine === 'sega_aburner2' ? 'x_board(AFTER_BURNER = 1)' : g.machine === 'sega_xboard' ? 'x_board' : null),
+};
+
+const yBoard: Board = {
+  machine: 'sega-y-board',
+  sources: ['src/mame/sega/segaybd.cpp'],
+  macros: ['src/mame/sega/segaipt.h'],
+  wiring: 'wiring',
+  storages: Object.fromEntries(Object.entries({ maincpu: 'maincpu', subx: 'subx', suby: 'suby', bsprites: 'sprites', ysprites: 'far_sprites', soundcpu: 'soundcpu', pcm: 'pcm' }).map(([region, name]) => [region, { name }])),
+  ports: [...['P1', 'GENERAL', 'LIMITSW', 'DSW', 'COINAGE'].map((tag) => ({ tag, bits: 8 })), ...[0, 1, 2, 3, 4, 5].map((k) => ({ tag: `ADC.${k}`, bits: 8, absent: k < 3 ? 0xff : 0x80 }))],
+  axes: 'turns',
+  takes: (g) => (g.maker === 'Sega' && ['yboard', 'yboard_deluxe'].includes(g.machine) && !g.flags.includes('NOT_WORKING') ? 'y_board' : null),
+};
+
+// The sets whose 68000 and Z80 are plain ones and whose board has neither an Intel 8751 nor controls of its own. By MAME's machine configuration, and for System 16B by what its driver starts it with, the root and its parameters.
+const SYSTEM16: Record<string, string[]> = {
+  'system16a init_generic': ['system16a'], 'system16a_no7751 init_generic': ['system16a', 'SPEAKS = 0'],
+  'system16b init_generic_5358_small': ['system16b', 'BOARD = 0'], 'system16b init_timescan_5358_small': ['system16b', 'BOARD = 0', 'TILES = 2'], 'system16b init_generic_5358': ['system16b', 'BOARD = 1'],
+  'system16b init_generic_5521': ['system16b'], 'system16b init_generic_5704': ['system16b'], 'system16c init_generic_5704': ['system16b', 'RAM = 131072'], 'system16b_5797 init_generic_5797': ['system16b', 'BOARD = 3'],
+};
+const system16: Board = {
+  machine: 'sega-system16',
+  sources: ['src/mame/sega/segas16a.cpp', 'src/mame/sega/segas16b.cpp'],
+  macros: ['src/mame/sega/segaipt.h'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, gfx1: { name: 'tiles' }, sprites: { name: 'sprites' }, soundcpu: { name: 'soundcpu' }, upd7751: { name: 'upd7751' }, upd7751data: { name: 'speech' },
+  },
+  ports: ['SERVICE', 'P1', 'UNUSED', 'P2', 'DSW2', 'DSW1'].map((tag) => ({ tag, bits: 8 })),
+  takes: (g) => {
+    const [root, ...set] = SYSTEM16[`${g.machine} ${g.init}`] ?? [];
+    if (!root || !['segas16a_state', 'segas16b_state'].includes(g.cls) || g.flags.includes('NOT_WORKING') || g.name === 'fantzonepr' || /bootleg/i.test(g.maker + g.title)) return null; // the prototype's ROMs are damaged
+    if (g.monitor === 'ROT270') set.push('TURN = 1');
+    return set.length ? `${root}(${set.join(', ')})` : root;
+  },
+};
+
+export const BOARDS: Board[] = [pacman, asteroids, astrocadeArcade, capcom1984, capcom8bit, cave, centipede, cps1, dkong, downtown, exidy1977, exidy440, exidy6502, galaga, galaxian, gridlee, hangOn, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, midway8080, namco8bit, namcoMappy, namcoSystem1, nemesis, outrun, seta, snk68, snkZ80, starfire, system16, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, vertigo, victory, williams, xBoard, yBoard];

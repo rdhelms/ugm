@@ -1,0 +1,82 @@
+{
+  "machine": "sega-x-board",
+  "name": "Sega X Board",
+  "summary": "The arcade board of After Burner and Thunder Blade: two 68000s with chips that reckon for them, 256 sprites that grow and shrink, tiles and roads, and stereo sound. It has no program of its own: it runs the ROMs that you supply.",
+  "games": [
+    "After Burner",
+    "After Burner II",
+    "Thunder Blade"
+  ],
+  "parts": {
+    "x_board": {
+      "name": "X Board",
+      "about": "The processors, the picture and the sound.",
+      "members": {
+        "maincpu": "Program ROM",
+        "subcpu": "Second processor's program ROM",
+        "tiles": "Tile ROM",
+        "sprites": "Sprite ROM",
+        "road": "Road ROM",
+        "soundcpu": "Sound program ROM",
+        "pcm": "Sample ROM",
+        "facts": "What the board knows of the game's ROMs",
+        "wiring": "Which control is which switch",
+        "turns": "How the turned controls turn",
+        "ram": "Work memory",
+        "sub_ram": "Second processor's memory",
+        "tile_ram": "Tile maps",
+        "text": "Characters and scrolls",
+        "palette": "Colours",
+        "sprite_ram": "Sprites",
+        "road_ram": "Road",
+        "screen": "Picture",
+        "no_zoom": "Empty: this board has no such ROM",
+        "cpu": "Game processor (68000)",
+        "sub": "Second processor (68000)",
+        "multiplier": "Multiplier (315-5248)",
+        "divider": "Divider (315-5249)",
+        "comparer": "Comparer (315-5250)",
+        "sub_multiplier": "Second processor's multiplier",
+        "sub_divider": "Second processor's divider",
+        "sub_comparer": "Second processor's comparer",
+        "beam": "Beam",
+        "picture": "Picture chips",
+        "sound": "Sound part",
+        "ports": "Input and output chip (CXD1095)",
+        "more_ports": "Second input and output chip (CXD1095)",
+        "adc": "Voltage measurer",
+        "panel": "Cabinet wiring",
+        "panel_more": "Cabinet wiring, further inputs",
+        "axes": "Turned controls",
+        "turned": "Turned controls, as bits",
+        "turned_more": "Turned controls, further bits"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's segaxbd.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaxbd.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segaxbd_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaxbd_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segaipt.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaipt.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}
