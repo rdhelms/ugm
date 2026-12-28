@@ -157,6 +157,7 @@ export const BOARD_SOURCES = [ // one a line, so that git can merge branches tha
   'namco/namcos86',
   'namco/pacland',
   'namco/skykid',
+  'nec/pc9801',
   'nintendo/dkong',
   'nmk/nmk16',
   'pacman/pacman',

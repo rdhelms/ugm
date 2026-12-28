@@ -1,0 +1,777 @@
+// The picture circuits of the NEC PC-9801 with its Enhanced Graphics Charger: the text memory and the characters' ROM, two
+// uPD7220s (machines/upd7220), one for the text and one for the graphics, the display memory with four planes and two pages,
+// the circuits through which the processor and the graphics' uPD7220 write several planes at once (the GRCG and the EGC),
+// the CRT controller's registers for the rows of the text, and the palettes.
+//
+// Sources: derived from MAME's pc9801_v.cpp and pc9801.cpp (BSD-3-Clause, revision mame0270), which give the registers, the
+// memories, the GRCG and the EGC's operations, and from Neko Project II's memegc.c, egc.c, maketext.c, cgrom.c, dispsync.c
+// and palettes.c (its licence: licences/np2kai-MIT.txt), which give how the EGC lines its dots up, how the text's rows
+// scroll, and which half of a character a cell shows; see about.json derivedFrom.
+//
+// Time. A tick is one of TICKS parts of a second. The dot clock is 21.0526 MHz, so that a raster of 106 characters of 8 dots
+// lasts 40.3 us and a picture of 440 rasters 17.7 ms. The text's uPD7220 says how many characters and rasters there are. A
+// raster begins with its dots; all 640 are drawn into `screen` in the tick in which they begin to be shown.
+//
+// The display memory: `planes` has a word of 32 bits for each byte that the processor sees of a plane: the blue plane's byte
+// in bits 7..0, then the red one's, the green one's and the fourth one's, and each byte's highest bit is its leftmost dot.
+// Bit 15 of the place is the page.
+//
+// The processor's side: `access` is 1 in the one tick in which an access takes effect. `area` says to what: 0 the display
+// memory, whose plane `plane` says; 1 the text memory (A0000-A3FFF); 2 the characters' window (A4000-A4FFF); 3 a port, whose
+// number is `port`. `at` is the byte's place in the plane or in the text memory, `lanes` the bytes that move: bit 0 the one
+// at the even place, bit 1 the next.
+//
+// Not described: the monochrome graphics mode, the picture of 15 and of 31 kHz, interlace, and the ticks for which the
+// memories make the processor wait.
+
+component pc98_video(TICKS: u32 = 2750000) {
+  in access: u1;
+  in area: u2;
+  in plane: u2;
+  in at: u15;
+  in port: u16;
+  in rw: u1;               // 1: a read
+  in lanes: u2;
+  in din: u16;
+  out dout: u16;
+  out frame: u1;           // a picture is whole in this tick
+  out shown_dots: u10;     // the picture's dots across
+  out shown_lines: u10;    // its lines
+  out across: u3;          // the shape of its dots, on a tube of 4 to 3
+  out down: u3;
+  out vsync: u1;           // the text's vertical sync
+  out raster: u1;          // a raster ends in this tick
+  out ready: u1;           // 0: the access waits, because the uPD7220 draws
+
+  const DOTS: u32 = 2631579;            // characters of 8 dots in a second
+
+  mem text: u16[4096];
+  mem attributes: u8[4096];
+  const SETTINGS: u8[8] = [0x48, 0x05, 0x04, 0x00, 0x01, 0x00, 0x00, 0x6E];
+  mem switches: u8[8] = SETTINGS;
+  mem planes: u32[65536];
+  // The characters' ROM: 256 characters of 8 x 8 dots, 256 of 8 x 16, and from 1800h on 94 rows of 96 characters of
+  // 16 x 16, the 16 lines of the left half and then those of the right half.
+  const FONT_BYTES: u32 = 294912;
+  mem font: u8[FONT_BYTES];
+  reg font_size: u20;
+  mem own: u8[8192];       // the rows 56h and 57h, which programs draw: bit 12 the row, 11..5 the character, 4 the half
+  mem screen: u24[307200];
+
+  mem master_areas: u8[16];
+  mem slave_areas: u8[16];
+  inst master: upd7220(TICKS = TICKS, ram = master_areas) clock master_runs;
+  inst slave: upd7220(TICKS = TICKS, ram = slave_areas) clock slave_runs;
+  wire master_runs: u1;
+  wire slave_runs: u1;
+
+  // ----- the registers -----
+  reg flags: u8;           // port 68: 0 simple graphics in place of vertical lines, 2 40 columns, 3 characters of 16 lines,
+                           // 4 of the rasters of 200 lines only each second is shown, 5 no kanji, 6 the switches can be
+                           // written, 7 the picture is on
+  reg colours16: u1;       // port 6A
+  reg egc_on: u1;
+  reg egc_allowed: u1;
+  reg fast: u2;            // the graphics' uPD7220 has a clock of 5 MHz
+  reg shown_page: u1;
+  reg page: u1;
+  mem rows: u8[6];         // ports 70 to 7A: the text's first raster in a row, its last, the characters' height, the lines
+                           // by which rows are scrolled, the rows above those that are, and the number of these
+  mem digital: u8[4];      // ports A8, AA, AC and AE
+  reg chosen: u4;
+  mem analog: u12[16];     // green, red, blue
+  reg code: u16;           // the character of the ports A1 to A9: its row in bits 7..0
+  reg line: u5;
+  reg left: u1;
+  reg grcg: u8;            // bit 7 on, 6 changes bits, 3..0 planes left out
+  mem tile: u8[4];
+  reg next_tile: u2;
+
+  // ----- the EGC -----
+  reg planes_out: u16;     // 4A0
+  reg colours: u16;        // 4A2: bits 14..13 what stands for the pattern: 0 the pattern, 1 the background, 2 the foreground
+  reg op: u16;             // 4A4: 7..0 the operation, 9..8 when the pattern is taken, 10 the source is the processor,
+                           // 12..11 what is written, 13 a read compares
+  reg fore: u4;            // 4A6
+  reg dots: u16 = 0xFFFF;  // 4A8: the dots that can change, as the processor writes them
+  reg ground: u4;          // 4AA
+  reg shift: u16;          // 4AC: 3..0 the source's first dot, 7..4 the destination's, 12 to the left
+  reg length: u12 = 15;    // 4AE: the dots less 1
+  mem pattern: u16[4];
+  // The dots on their way from the source to the destination, the next one in bit 31, for each plane.
+  mem queue: u32[4];
+  mem source: u16[4];      // those for the word that is written
+  reg queued: u6;
+  reg skip: u4;            // the dots left out before the first one,
+  reg indent: u4;          //   and those not written
+  reg remain: u13 = 16;
+  reg covered: u16 = 0xFFFF; // the dots of the word that lie in what is written
+  reg prepared: u1;        // a read has filled `source` for the next write
+
+  // ----- the time -----
+  reg beam: u32;           // of a raster, in parts of 1 / (TICKS * DOTS) of a second
+  reg y: u11;              // the raster, from the one in which vertical sync begins
+  reg blinks: u6;
+  reg count: u2;
+  wire active: u32;
+  wire whole_line: u32;
+  wire total: u11;
+  wire first: u11;         // the first raster that is shown
+  wire begins: u1;
+  wire blank: u1;
+
+  // The access of the display memory in this tick, the processor's or the uPD7220's.
+  wire lanes_now: u2;
+  wire value: u16;
+  wire word_now: u15;
+
+  // The text's rows (see below).
+  reg address: u12;
+  reg area_left: u10;
+  reg area_now: u2;
+  reg row_at: u12;
+  reg cells_left: u6;
+  reg in_row: u8;          // the line in the row, in two's complement
+  mem cells: u8[80];       // the dots of the raster, and their colours
+  mem inks: u3[80];
+  reg row: u8;
+  reg hold: u8;
+  reg wait: u8;
+  reg rolled: u8;          // the rows that are left of those that scroll: FF none
+  // The graphics'.
+  reg g_address: u16;      // a byte's place
+  reg g_left: u10;
+  reg g_area: u2;
+  reg g_repeat: u6;
+  reg g_shown: u1;
+  mem shades: u24[16];     // the graphics' colours
+
+  // Bits in the other order.
+  fn turn8(b: u8) -> u8 {
+    return cat(b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]);
+  }
+  fn turn16(w: u16) -> u16 {
+    return cat(turn8(w[7:0]), turn8(w[15:8]));
+  }
+  fn swap(w: u16) -> u16 {
+    return cat(w[7:0], w[15:8]);
+  }
+  // A word of plane p as the processor sees it; `w` is the word's place.
+  fn word(p: u2, w: u15) -> u16 {
+    let by: u5 = zext(p, 5) << 3;
+    return cat((planes[cat(w, 1'b1)] >> by)[7:0], (planes[cat(w, 1'b0)] >> by)[7:0]);
+  }
+
+  comb {
+    active = zext(master.columns, 32) * TICKS;
+    whole_line = (zext(master.columns, 32) + zext(master.front, 32) + zext(master.sync_x, 32) + zext(master.back, 32)) * TICKS;
+    first = zext(master.sync_y, 11) + zext(master.back_y, 11);
+    total = first + zext(master.lines, 11) + zext(master.front_y, 11);
+    raster = beam + DOTS >= whole_line;
+    blank = beam >= active;
+    vsync = y < zext(master.sync_y, 11);
+    begins = raster == 1 && y == first + zext(master.lines, 11) - 1;
+    frame = begins;
+    shown_dots = 640;
+    across = shown_lines == 480 ? 3'd1 : 3'd5;
+    down = shown_lines == 480 ? 3'd1 : 3'd6;
+    shown_lines = master.lines == 0 ? 10'd400 : master.lines > 480 ? 10'd480 : zext(master.lines, 10);
+    let on_port: u1 = access == 1 && area == 3;
+    master.a = port[1];
+    master.rd = on_port == 1 && port[15:2] == 0x18 && port[0] == 0 && rw == 1;
+    master.wr = on_port == 1 && port[15:2] == 0x18 && port[0] == 0 && rw == 0;
+    master.din = din[7:0];
+    master.vsync = vsync;
+    master.blank = blank;
+    master.hertz = 2500000;
+    master.halved = 0;
+    master.memory = master.at[12] == 1 ? cat(8'hFF, attributes[master.at[11:0]]) : text[master.at[11:0]];
+    master_runs = master.works == 1 || master.wr == 1 || master.rd == 1;
+    slave.a = port[1];
+    slave.rd = on_port == 1 && port[15:2] == 0x28 && port[0] == 0 && rw == 1;
+    slave.wr = on_port == 1 && port[15:2] == 0x28 && port[0] == 0 && rw == 0;
+    slave.din = din[7:0];
+    slave.vsync = vsync;
+    slave.blank = blank;
+    slave.hertz = fast == 0 ? 32'd2500000 : 32'd5000000;
+    slave.halved = fast != 0;
+    slave.memory = turn_both(word(plane_of(slave.at[15:14]), cat(page, slave.at[13:0])));
+    slave_runs = slave.works == 1 || slave.wr == 1 || slave.rd == 1;
+
+    ready = !(slave.draws == 1 && area == 0);
+    lanes_now = slave.draws == 1 ? 2'd3 : lanes;
+    value = slave.draws == 1 ? turn_both(slave.data & slave.mask) : din;
+    word_now = slave.draws == 1 ? cat(page, slave.at[13:0]) : cat(page, at[14:1]);
+
+    dout = area == 0 ? read_planes()
+      : area == 1 ? read_text()
+      : area == 2 ? cat(glyph(1), glyph(0))
+      : zext(read_port(), 16);
+  }
+
+  // The uPD7220 numbers the dots of a byte from the left, the processor from the right.
+  fn turn_both(w: u16) -> u16 {
+    return cat(turn8(w[15:8]), turn8(w[7:0]));
+  }
+  // The planes in the order of the uPD7220's addresses: the fourth, blue, red, green.
+  fn plane_of(n: u2) -> u2 {
+    return n - 1;
+  }
+
+  // ----- the processor's reads -----
+  fn read_text() -> u16 {
+    let w: u12 = at[12:1];
+    if at[13] == 0 { return text[w]; }
+    if w[11:4] == 0xFF && w[0] == 1 { return cat(8'hFF, switches[w[3:1]]); }
+    return cat(8'hFF, attributes[w]);
+  }
+
+  // A byte of the character of the ports A1 and A3: its line `line`, or in the window the line of the address.
+  fn glyph(odd: u1) -> u8 {
+    let n: u4 = at[4:1];
+    let ku: u7 = code[6:0];
+    if code[15:8] == 0 { return odd == 1 ? narrow(code[7:0], n) : 8'd0; }
+    if ku[6:1] == 0x2B { return odd == 1 ? own[cat(ku[0], code[14:8], !left, n)] : 8'd0; }
+    if ku >= 9 && ku < 12 { return odd == 1 && left == 1 ? kanji(ku, code[14:8], 1'b0, n) : 8'd0; }
+    return kanji(ku, code[14:8], odd, n);
+  }
+  fn narrow(c: u8, n: u4) -> u8 {
+    return flags[3] == 1 ? font[zext(c, 20) * 16 + 0x800 + zext(n, 20)] : n[3] == 1 ? 8'd0 : font[zext(c, 20) * 8 + zext(n, 20)];
+  }
+  // A line of one half of the character `c` (20 to 7F) in the row `ku`.
+  fn kanji(ku: u7, c: u7, half: u1, n: u4) -> u8 {
+    if ku[6:1] == 0x2B { return own[cat(ku[0], c, half, n)]; }
+    let to: u20 = 20'h1800 + ((zext(ku, 20) - 1) * 96 + zext(c, 20) - 32) * 32 + zext(cat(half, n), 20);
+    return ku == 0 || ku > 94 || c < 0x20 ? 8'd0 : font[to];
+  }
+
+  fn read_port() -> u8 {
+    match port {
+      0x60 | 0x62 => { return master.dout; }
+      0xA0 | 0xA2 => { return slave.dout; }
+      0xA4 => { return zext(shown_page, 8); }
+      0xA6 => { return zext(page, 8); }
+      0xA9 => {
+        if code[15:8] == 0 { return line[4] == 1 ? 8'd0 : narrow(code[7:0], line[3:0]); }
+        if code[6:0] >= 9 && code[6:0] < 12 { return left == 1 ? kanji(code[6:0], code[14:8], 1'b0, line[3:0]) : 8'd0; }
+        return kanji(code[6:0], code[14:8], !left, line[3:0]);
+      }
+      0x9A0 => { return cat(6'd0, fast[1], 1'b0); }
+      _ => { return port[15:3] == 0xE && port[0] == 0 && port[2:1] != 3 ? rows[port[3:1]] : 8'hFF; }
+    }
+  }
+
+  // The display memory as the processor reads it.
+  fn read_planes() -> u16 {
+    let w: u15 = word_now;
+    if grcg[7] == 0 || (egc_on == 0 && grcg[6] == 1) { return word(plane, w); }
+    if egc_on == 0 {
+      // The dots whose colour is the tile's.
+      var other: u16 = 0;
+      for p: u3 in 0..4 {
+        if (grcg >> p)[0] == 0 { other = other | (word(p[1:0], w) ^ cat(tile[p[1:0]], tile[p[1:0]])); }
+      }
+      return ~other;
+    }
+    if op[13] == 1 {
+      var other: u16 = 0;
+      for p: u3 in 0..4 { other = other | (word(p[1:0], w) ^ stands_for(p[1:0])); }
+      return ~other;
+    }
+    let p: u2 = colours[9:8];
+    return op[10] == 1 ? word(p, w) : arrives(p, word(p, w));
+  }
+
+  // ----- the EGC -----
+  // It moves dots from a source, which the processor's reads or its writes give, to where the processor writes. `queue`
+  // takes up the dots in the order of the movement, and gives those for each word that is written.
+  // The pattern, or the colour in its place, for plane p.
+  fn stands_for(p: u2) -> u16 {
+    let c: u1 = colours[14:13] == 1 ? (ground >> p)[0] : (fore >> p)[0];
+    return colours[14:13] == 0 || colours[14:13] == 3 ? pattern[p] : (c == 1 ? 16'hFFFF : 16'd0);
+  }
+  // The bytes that move, as dots in the order of the movement, in the low bits; and back.
+  fn ordered(w: u16) -> u16 {
+    let l: u16 = lanes_now == 3 ? swap(w) : zext(lanes_now[0] == 1 ? w[7:0] : w[15:8], 16);
+    if shift[12] == 0 { return l; }
+    return lanes_now == 3 ? turn16(l) : zext(turn8(l[7:0]), 16);
+  }
+  fn placed(o: u16) -> u16 {
+    let l: u16 = shift[12] == 0 ? o : lanes_now == 3 ? turn16(o) : zext(turn8(o[7:0]), 16);
+    return lanes_now == 3 ? swap(l) : cat(l[7:0], l[7:0]);
+  }
+  fn breadth() -> u6 {
+    return lanes_now == 3 ? 6'd16 : 6'd8;
+  }
+  // The dots that an access adds to the queue, those there are then, and those that the word it writes needs.
+  fn added() -> u6 {
+    return queued > 16 || zext(skip, 6) >= breadth() ? 6'd0 : breadth() - zext(skip, 6);
+  }
+  fn needed() -> u6 {
+    return zext(indent, 6) >= breadth() ? 6'd0 : breadth() - zext(indent, 6);
+  }
+  fn enough() -> u1 {
+    return queued + added() >= needed();
+  }
+  fn filled(p: u2, w: u16) -> u32 {
+    let n: u6 = added();
+    let more: u32 = zext(ordered(w), 32) & ((32'd1 << n) - 1);
+    return n == 0 ? queue[p] : queue[p] | (more << (32 - queued - n));
+  }
+  // What the source register of plane p holds after an access whose word is w.
+  fn arrives(p: u2, w: u16) -> u16 {
+    let keep: u16 = lanes_now == 3 ? 16'd0 : lanes_now[0] == 1 ? 16'hFF00 : 16'h00FF;
+    let n: u6 = needed();
+    if enough() == 0 || n == 0 { return source[p]; }
+    let o: u16 = (filled(p, w) >> (32 - n))[15:0];
+    return (source[p] & keep) | (placed(o) & ~keep);
+  }
+
+  proc start_blit() {
+    queued = 0;
+    for p: u3 in 0..4 { queue[p[1:0]] = 0; }
+    skip = shift[3:0];
+    indent = shift[7:4];
+    remain = zext(length, 13) + 1;
+    prepared = 0;
+  }
+
+  // One word or byte passes the shifter: `w` holds a word for each plane.
+  proc pass(w: u64) {
+    let keep: u16 = lanes_now == 3 ? 16'd0 : lanes_now[0] == 1 ? 16'hFF00 : 16'h00FF;
+    let n: u6 = needed();
+    let can: u1 = enough();
+    let more: u6 = added();
+    for p: u3 in 0..4 {
+      let mine: u16 = (w >> (zext(p, 6) << 4))[15:0];
+      let whole: u32 = filled(p[1:0], mine);
+      source[p[1:0]] = arrives(p[1:0], mine);
+      queue[p[1:0]] = can == 1 ? (n >= 32 ? 32'd0 : whole << n) : whole;
+    }
+    if queued <= 16 { skip = zext(skip, 6) >= breadth() ? skip - breadth()[3:0] : 4'd0; }
+    queued = queued + more;
+    if can == 0 || n == 0 {
+      covered = covered & keep;
+      if n == 0 { indent = indent - breadth()[3:0]; }
+    } else {
+      let k: u6 = remain < zext(n, 13) ? remain[5:0] : n;
+      let ones: u16 = (((32'd1 << k) - 1) << (n - k))[15:0];
+      covered = (covered & keep) | (placed(ones) & ~keep);
+      queued = queued - n;
+      indent = 0;
+      remain = remain - zext(k, 13);
+      if remain == 0 { start_blit(); }
+    }
+  }
+
+  // Each dot of the result by the operation: its bit 7 is for a source, a pattern and a destination of 1, 6 for a pattern
+  // of 0, 5 and 4 the same for a destination of 0, and 3 to 0 the same four for a source of 0.
+  fn combined(s: u16, p: u16, d: u16) -> u16 {
+    let one: u16 = (op[7] == 1 ? p & d : 16'd0) | (op[6] == 1 ? ~p & d : 16'd0) | (op[5] == 1 ? p & ~d : 16'd0)
+      | (op[4] == 1 ? ~p & ~d : 16'd0);
+    let zero: u16 = (op[3] == 1 ? p & d : 16'd0) | (op[2] == 1 ? ~p & d : 16'd0) | (op[1] == 1 ? p & ~d : 16'd0)
+      | (op[0] == 1 ? ~p & ~d : 16'd0);
+    return (s & one) | (~s & zero);
+  }
+
+  proc put(p: u2, w: u15, new: u16, bits: u16) {
+    let by: u5 = zext(p, 5) << 3;
+    let low: u16 = cat(w, 1'b0);
+    let high: u16 = cat(w, 1'b1);
+    if bits[7:0] != 0 {
+      planes[low] = (planes[low] & ~(zext(bits[7:0], 32) << by)) | (zext(new[7:0] & bits[7:0], 32) << by);
+    }
+    if bits[15:8] != 0 {
+      planes[high] = (planes[high] & ~(zext(bits[15:8], 32) << by)) | (zext(new[15:8] & bits[15:8], 32) << by);
+    }
+  }
+
+  fn all_planes(w: u15) -> u64 {
+    return cat(word(3, w), word(2, w), word(1, w), word(0, w));
+  }
+
+  proc read_through_egc(w: u15) {
+    if op[10] == 0 {
+      pass(all_planes(w));
+      prepared = 1;
+    }
+    if op[9:8] == 1 { for p: u3 in 0..4 { pattern[p[1:0]] = word(p[1:0], w); } }
+  }
+
+  proc write_through_egc(w: u15) {
+    if op[9:8] == 2 { for p: u3 in 0..4 { pattern[p[1:0]] = word(p[1:0], w); } }
+    if op[10] == 1 || (op[12:11] != 1 && prepared == 0) { pass(cat(value, value, value, value)); }
+    prepared = 0;
+    let bits: u16 = covered & dots & cat(lanes_now[1] == 1 ? 8'hFF : 8'd0, lanes_now[0] == 1 ? 8'hFF : 8'd0);
+    for p: u3 in 0..4 {
+      if (planes_out >> p)[0] == 0 {
+        let q: u2 = p[1:0];
+        put(q, w, op[12:11] == 1 ? combined(source[q], stands_for(q), word(q, w)) : op[12:11] == 2 ? stands_for(q) : value, bits);
+      }
+    }
+  }
+
+  proc write_planes(w: u15) {
+    let moved: u16 = cat(lanes_now[1] == 1 ? 8'hFF : 8'd0, lanes_now[0] == 1 ? 8'hFF : 8'd0);
+    if grcg[7] == 0 {
+      put(plane, w, value, moved);
+    } else if egc_on == 1 {
+      write_through_egc(w);
+    } else {
+      let bits: u16 = grcg[6] == 1 ? moved & value : moved;
+      for p: u3 in 0..4 {
+        if (grcg >> p)[0] == 0 { put(p[1:0], w, cat(tile[p[1:0]], tile[p[1:0]]), bits); }
+      }
+    }
+  }
+
+  // A word of memory after a step of a uPD7220's drawing.
+  fn drawn(old: u16, data: u16, mask: u16, way: u2) -> u16 {
+    let bits: u16 = data & mask;
+    return way == 0 ? (old & ~mask) | bits : way == 1 ? old ^ bits : way == 2 ? old & ~bits : old | bits;
+  }
+
+  proc write_text() {
+    let w: u12 = at[12:1];
+    if at[13] == 0 {
+      if lanes[0] == 1 { text[w][7:0] = din[7:0]; }
+      if lanes[1] == 1 { text[w][15:8] = din[15:8]; }
+    } else if lanes[0] == 1 {
+      if w[11:4] == 0xFF && w[0] == 1 {
+        if flags[6] == 1 { switches[w[3:1]] = din[7:0]; }
+      } else {
+        attributes[w] = din[7:0];
+      }
+    }
+  }
+
+  // ----- the palettes -----
+  proc recolour() {
+    for i: u5 in 0..16 {
+      let n: u4 = i[3:0];
+      if colours16 == 1 {
+        let c: u12 = analog[n];
+        shades[n] = cat(c[7:4], c[7:4], c[11:8], c[11:8], c[3:0], c[3:0]);
+      } else {
+        // Of 8 colours each has bit 0 for blue, 1 for red and 2 for green; the ports A8, AA, AC and AE hold the colours
+        // 3 and 7, 1 and 5, 2 and 6, and 0 and 4.
+        let b: u8 = digital[n[1:0] == 3 ? 2'd0 : n[1:0] == 0 ? 2'd3 : n[1:0]];
+        let c: u3 = n[2] == 0 ? b[6:4] : b[2:0];
+        shades[n] = eight(c);
+      }
+    }
+  }
+  fn eight(c: u3) -> u24 {
+    return cat(c[1] == 1 ? 8'hFF : 8'd0, c[2] == 1 ? 8'hFF : 8'd0, c[0] == 1 ? 8'hFF : 8'd0);
+  }
+
+  proc write_port(b: u8) {
+    if port[15:4] == 0x4A {
+      if egc_on == 1 {
+        let up: u1 = port[0];
+        match port[3:1] {
+          0 => { if up == 0 { planes_out[7:0] = b; } else { planes_out[15:8] = b; } }
+          1 => { if up == 0 { colours[7:0] = b; } else { colours[15:8] = b; } }
+          2 => { if up == 0 { op[7:0] = b; } else { op[15:8] = b; } }
+          3 => { if up == 0 { fore = b[3:0]; } }
+          4 => { if colours[14:13] == 0 { if up == 0 { dots[7:0] = b; } else { dots[15:8] = b; } } }
+          5 => { if up == 0 { ground = b[3:0]; } }
+          6 => {
+            if up == 0 { shift[7:0] = b; } else { shift[15:8] = b; }
+            start_blit();
+            covered = 0xFFFF;
+          }
+          _ => {
+            if up == 0 { length[7:0] = b; } else { length[11:8] = b[3:0]; }
+            start_blit();
+            covered = 0xFFFF;
+          }
+        }
+      }
+    } else if port[15:4] == 7 && port[0] == 0 && port[3:1] < 6 {
+      rows[port[3:1]] = b;
+    } else {
+      match port {
+        0x68 => {
+          if b[7:4] == 0 { flags = b[0] == 1 ? flags | (8'd1 << b[3:1]) : flags & ~(8'd1 << b[3:1]); }
+        }
+        0x6A => {
+          match b {
+            0x00 | 0x01 => {
+              colours16 = b[0];
+              recolour();
+            }
+            0x04 | 0x05 => { if egc_allowed == 1 { egc_on = b[0]; } }
+            0x06 | 0x07 => { egc_allowed = b[0]; }
+            0x82 | 0x83 => { fast[0] = b[0]; }
+            0x84 | 0x85 => { fast[1] = b[0]; }
+            _ => {}
+          }
+        }
+        0x7C => {
+          grcg = b;
+          next_tile = 0;
+        }
+        0x7E => {
+          tile[next_tile] = b;
+          next_tile = next_tile + 1;
+        }
+        0xA1 => { code[15:8] = b; }
+        0xA3 => { code[7:0] = b; }
+        0xA4 => { shown_page = b[0]; }
+        0xA5 => {
+          line = b[4:0];
+          left = b[5];
+        }
+        0xA6 => { page = b[0]; }
+        0xA9 => { if code[6:1] == 0x2B { own[cat(code[0], code[14:8], !left, line[3:0])] = b; } }
+        0xA8 | 0xAA | 0xAC | 0xAE => {
+          if colours16 == 1 {
+            match port[2:1] {
+              0 => { chosen = b[3:0]; }
+              1 => { analog[chosen][11:8] = b[3:0]; }
+              2 => { analog[chosen][7:4] = b[3:0]; }
+              _ => { analog[chosen][3:0] = b[3:0]; }
+            }
+          } else {
+            digital[port[2:1]] = b;
+          }
+          recolour();
+        }
+        _ => {}
+      }
+    }
+  }
+
+  // ----- a raster of the text -----
+  // A row of the text has the characters' lines from rows[0] on, a number of 5 bits of which 16 to 31 stand for -16 to -1,
+  // to rows[1]. From the row rows[4] on (it counts down from 32; 0: the first), rows[5] + 1 rows lie rows[3] lines
+  // higher: the first of them lacks its first lines, and the row after them has its first lines twice.
+  fn first_line() -> u8 {
+    return rows[0][4] == 1 ? cat(3'd7, rows[0][4:0]) : zext(rows[0][4:0], 8);
+  }
+  fn after_last() -> u8 {
+    let n: u8 = zext(rows[1][4:0], 8) + 1 - (rows[0][4] == 1 ? 8'd0 : zext(rows[0][4:0], 8));
+    return n[7] == 1 || n == 0 ? n + 32 : n;
+  }
+  proc take_area(n: u2) {
+    let to: u4 = cat(n, 2'd0);
+    area_now = n;
+    address = cat(master_areas[to + 1][3:0], master_areas[to]);
+    area_left = cat(master_areas[to + 3][5:0], master_areas[to + 2][7:4]);
+  }
+  proc start_text() {
+    take_area(0);
+    cells_left = 0;
+    in_row = first_line();
+    row = 0;
+    wait = 0;
+    hold = rows[4][4:0] == 0 ? zext(rows[3][4:0], 8) : 8'd0;
+    rolled = rows[4][4:0] == 0 ? zext(rows[5][4:0], 8) + 1 : 8'hFF;
+  }
+  proc enter_line() {
+    if wait == 0 {
+      if cells_left == 0 {
+        cells_left = master.rows - 1;
+        row_at = address;
+        address = address + zext(master.pitch, 12);
+      } else {
+        cells_left = cells_left - 1;
+      }
+    } else {
+      wait = wait - 1;
+    }
+    if rolled == 0 && !slt(in_row, first_line() + zext(rows[3][4:0], 8)) {
+      in_row = first_line();
+      rolled = 0xFF;
+      wait = zext(rows[3][4:0], 8);
+    }
+  }
+  proc leave_line() {
+    in_row = in_row + 1;
+    if rolled != 0 && !slt(in_row, after_last()) {
+      in_row = first_line();
+      rolled = rolled - 1;
+      row = row + 1;
+      if rows[4][4:0] != 0 && row == 32 - zext(rows[4][4:0], 8) {
+        hold = zext(rows[3][4:0], 8);
+        rolled = zext(rows[5][4:0], 8) + 1;
+      }
+    }
+  }
+
+  // The text's dots of the raster, 8 for each of the 80 cells, into `cells`, and their colours into `inks`.
+  proc draw_text() {
+    let ends: u1 = in_row + 1 == after_last();
+    let height: u8 = rows[2][4:0] > 16 ? 8'd16 : zext(rows[2][4:0], 8);
+    let inside: u1 = in_row < height;
+    let n: u4 = in_row[3:0];
+    let half: u4 = cat(1'b0, n[3:1]);
+    let cursor_now: u1 = master.cursor == 1 && (master.steady == 1 || count[0] == 1) && in_row >= zext(master.top, 8)
+      && in_row <= zext(master.bottom, 8);
+    var second: u1 = 0;            // this cell is a character's right half
+    var second_own: u1 = 0;
+    var before: u16 = 0;           // the cell before,
+    var before_line: u1 = 0;       //   whether it is underlined,
+    var before_cursor: u1 = 0;     //   and whether the cursor is there
+    let forty: u1 = flags[2];
+    for x: u7 in 0..80 {
+      if forty == 0 || x < 40 {
+        let a: u12 = row_at + (forty == 1 ? zext(x, 12) << 1 : zext(x, 12));
+        let c: u16 = text[a];
+        let attribute: u8 = attributes[a];
+        let ku: u7 = c[6:0];
+        let simple: u1 = attribute[4] == 1 && flags[0] == 1;
+        var b: u8 = 0;
+        let is_second: u1 = second;
+        if second == 1 {
+          b = kanji(before[6:0], before[14:8], 1'b1, flags[3] == 1 ? n : half);
+          second = 0;
+        } else if c[15:8] == 0 || flags[5] == 1 {
+          second_own = 0;
+          if simple == 1 {
+            b = cat(sext((c[7:0] >> n[3:2])[0], 4), sext((c[7:0] >> (zext(n[3:2], 3) + 4))[0], 4));
+          } else {
+            b = flags[3] == 1 ? narrow(c[7:0], n) : narrow(c[7:0], half);
+          }
+        } else if ku[6:1] == 0x2B {
+          b = own[cat(ku[0], c[14:8], second_own, flags[3] == 1 ? n : half)];
+          second_own = !second_own;
+        } else {
+          second_own = 0;
+          b = kanji(ku, c[14:8], 1'b0, flags[3] == 1 ? n : half);
+          second = ku < 9 || ku >= 12;
+        }
+        if inside == 0 || attribute[0] == 0 || (attribute[1] == 1 && count == 0) { b = 0; }
+        let here: u1 = a == master.at[11:0] && master.at[12] == 0;
+        if cursor_now == 1 && (here == 1 || (is_second == 1 && before_cursor == 1)) { b = ~b; }
+        if attribute[2] == 1 { b = ~b; }
+        if ends == 1 {
+          if attribute[3] == 1 { b = b | 0x0F; }
+          if before_line == 1 { b = b | 0xF0; }
+        }
+        if attribute[4] == 1 && flags[0] == 0 { b = b | 0x08; }
+        before = c;
+        before_line = attribute[3];
+        before_cursor = here;
+        if forty == 1 {
+          cells[cat(x[5:0], 1'b0)] = cat(b[7], b[7], b[6], b[6], b[5], b[5], b[4], b[4]);
+          cells[cat(x[5:0], 1'b1)] = cat(b[3], b[3], b[2], b[2], b[1], b[1], b[0], b[0]);
+          inks[cat(x[5:0], 1'b0)] = attribute[7:5];
+          inks[cat(x[5:0], 1'b1)] = attribute[7:5];
+        } else {
+          cells[x] = b;
+          inks[x] = attribute[7:5];
+        }
+      }
+    }
+  }
+
+  // ----- a raster of the graphics -----
+  proc take_graphics(n: u2) {
+    let to: u4 = cat(n, 2'd0);
+    g_area = n;
+    g_address = cat(slave_areas[to + 1][6:0], slave_areas[to], 1'b0);
+    g_left = cat(slave_areas[to + 3][5:0], slave_areas[to + 2][7:4]);
+    g_repeat = 0;
+  }
+
+  // The raster `at_y` of the picture, into `screen`.
+  proc show(at_y: u9) {
+    let to: u19 = zext(at_y, 19) * 640;
+    let text_on: u1 = flags[7] == 1 && master.shown == 1;
+    let graphics_on: u1 = flags[7] == 1 && slave.shown == 1 && g_shown == 1 && !(flags[4] == 1 && g_repeat[0] == 1);
+    if text_on == 1 { draw_text(); }
+    for x: u7 in 0..80 {
+      let v: u32 = graphics_on == 1 ? planes[cat(shown_page, g_address[14:0] + zext(x, 15))] : 32'd0;
+      let t: u8 = text_on == 1 ? cells[x] : 8'd0;
+      let ink: u24 = eight(inks[x]);
+      let left_dot: u19 = to + (zext(x, 19) << 3);
+      if v == 0 && t == 0 {
+        let c: u24 = graphics_on == 1 ? shades[0] : 24'd0;
+        for i: u4 in 0..8 { screen[left_dot + zext(i, 19)] = c; }
+      } else {
+        for i: u4 in 0..8 {
+          let k: u3 = 7 - i[2:0];
+          let n: u4 = cat(colours16 & (v[31:24] >> k)[0], (v[23:16] >> k)[0], (v[15:8] >> k)[0], (v[7:0] >> k)[0]);
+          screen[left_dot + zext(i, 19)] = (t >> k)[0] == 1 ? ink : graphics_on == 1 ? shades[n] : 24'd0;
+        }
+      }
+    }
+  }
+
+  // The raster that begins.
+  proc next_raster() {
+    let line_now: u11 = y - first;
+    if y == first { start_text(); }
+    let g_first: u11 = zext(slave.sync_y, 11) + zext(slave.back_y, 11);
+    if y == g_first { take_graphics(0); }
+    g_shown = y >= g_first && y < g_first + zext(slave.lines, 11);
+    if y >= first && y < first + zext(master.lines, 11) {
+      for n: u6 in 0..32 {
+        if hold != 0 {
+          enter_line();
+          hold = hold - 1;
+          leave_line();
+        }
+      }
+      enter_line();
+      if line_now < 480 { show(line_now[8:0]); }
+      area_left = area_left - 1;
+      leave_line();
+      if area_left == 0 {
+        take_area(area_now + 1);
+        cells_left = 0;
+      }
+    }
+    if g_shown == 1 {
+      g_repeat = g_repeat + 1;
+      g_left = g_left - 1;
+      if g_repeat == slave.rows {
+        g_repeat = 0;
+        g_address = g_address + (slave.halved == 1 ? zext(slave.pitch, 16) : zext(slave.pitch, 16) << 1);
+      }
+      if g_left == 0 { take_graphics(g_area + 1); }
+    }
+  }
+
+  tick {
+    // ----- the memories and the ports -----
+    if slave.draws == 1 && grcg[7] == 0 {
+      put(plane_of(slave.at[15:14]), word_now, turn_both(drawn(slave.memory, slave.data, slave.mask, slave.way)), 0xFFFF);
+    } else if slave.draws == 1 {
+      if value != 0 { write_planes(word_now); }
+    } else if access == 1 && area == 0 {
+      if rw == 0 { write_planes(word_now); } else if grcg[7] == 1 && egc_on == 1 { read_through_egc(word_now); }
+    }
+    if master.draws == 1 {
+      let new: u16 = drawn(master.memory, master.data, master.mask, master.way);
+      if master.at[12] == 1 { attributes[master.at[11:0]] = new[7:0]; } else { text[master.at[11:0]] = new; }
+    }
+    if access == 1 && rw == 0 {
+      if area == 1 { write_text(); }
+      if area == 2 && lanes[1] == 1 && code[6:1] == 0x2B { own[cat(code[0], code[14:8], !left, at[4:1])] = din[15:8]; }
+      if area == 3 { write_port(din[7:0]); }
+    }
+
+    // ----- the time -----
+    if raster == 1 {
+      beam = beam + DOTS - whole_line;
+      if y + 1 >= total {
+        y = 0;
+        // The cursor blinks with twice its rate of pictures, characters with four times that.
+        if blinks + 1 >= (master.rate == 0 ? 6'd32 : zext(master.rate, 6) << 1) {
+          blinks = 0;
+          count = count + 1;
+        } else {
+          blinks = blinks + 1;
+        }
+      } else {
+        y = y + 1;
+      }
+      next_raster();
+    } else {
+      beam = beam + DOTS;
+    }
+  }
+}

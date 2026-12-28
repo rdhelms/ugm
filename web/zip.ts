@@ -1,8 +1,9 @@
 // Files the page gives the person to save: a download of bytes, and a zip archive (stored, not compressed) of several
 // files, so that a description and its other files can be saved in one download; and the reading of such an archive
-// that a person opens, stored or deflated, and of a file that gzip compressed.
+// that a person opens, stored or deflated, of the other archives that a page takes, and of a file that gzip compressed.
 
-import { isLarge, readBytes, startOf, type FileBytes } from './files.ts';
+import { isLarge, readBytes, startOf, whole, type FileBytes } from './files.ts';
+import { lzhFiles } from './lzh.ts';
 
 const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
   let c = n;
@@ -101,6 +102,11 @@ export const unzipFile = (data: FileBytes, said: (part: number) => void = () => 
     return readBytes(stored ? raw : await inflated(raw).blob(), said);
   });
 };
+
+// An archive (.zip, or .lzh and .lha, lzh.ts) that a person gives by its name: the files it holds, and its comment.
+export const isArchive = (name: string): boolean => /\.(zip|lzh|lha)$/i.test(name);
+export const unarchived = async (name: string, data: FileBytes, said: (part: number) => void = () => {}): Promise<Archive<FileBytes>> =>
+  (/\.zip$/i.test(name) ? unzipFile(data, said) : { files: lzhFiles(await whole(data)), comment: '' });
 
 export const inflated = (raw: Blob, form: CompressionFormat = 'deflate-raw'): Response => new Response(raw.stream().pipeThrough(new DecompressionStream(form)));
 

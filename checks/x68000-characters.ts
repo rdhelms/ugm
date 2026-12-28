@@ -8,22 +8,7 @@
 // Shinonome has 16 x 16, 12 x 12, 8 x 16 and 6 x 12 dots. The larger characters are the 12 x 12 and the 6 x 12 ones with
 // each dot doubled, and the 8 x 8 ones are the middle of the 6 x 12 ones.
 
-import { tarFile } from './formats.ts';
-
-type Glyph = { width: number; rows: number[] };        // each row's leftmost dot in bit 31
-type Font = { glyph: (code: number) => Glyph | null };
-
-// The X Window System's font format BDF, as Shinonome's files use it: every character has the font's whole box.
-function readBdf(file: Uint8Array): Font {
-  const glyphs = new Map<number, Glyph>();
-  for (const part of new TextDecoder('latin1').decode(file).split('STARTCHAR').slice(1)) {
-    const code = Number(/^ENCODING (\d+)/m.exec(part)![1]);
-    const width = Number(/^BBX (\d+)/m.exec(part)![1]);
-    const rows = part.slice(part.indexOf('BITMAP') + 6, part.indexOf('ENDCHAR')).trim().split(/\s+/);
-    glyphs.set(code, { width, rows: rows.map((r) => (parseInt(r, 16) << (32 - 4 * r.length)) >>> 0) });
-  }
-  return { glyph: (code) => glyphs.get(code) ?? null };
-}
+import { narrow, shinonome, tall, wide, type Font } from './shinonome.ts';
 
 type Fonts = {
   kanji16: Font; // JIS X 0208 of 16 x 16
@@ -33,20 +18,6 @@ type Fonts = {
 };
 
 const SIZE = 0xc0000;
-
-// Rows whose dots are each `by` dots wide.
-const wide = (rows: number[], width: number, by: number): number[] => rows.map((r) => {
-  let to = 0;
-  for (let x = 0; x < width * by; x++) if ((r >>> (31 - Math.floor(x / by))) & 1) to |= 0x80000000 >>> x;
-  return to >>> 0;
-});
-const tall = (rows: number[]): number[] => rows.flatMap((r) => [r, r]);
-// Each two neighbouring dots of a row as one.
-const narrow = (rows: number[], width: number): number[] => rows.map((r) => {
-  let to = 0;
-  for (let x = 0; x < width; x++) if ((r >>> (31 - x)) & 1) to |= 0x80000000 >>> (x >> 1);
-  return to >>> 0;
-});
 
 // The hiragana at 86-9F and E0-FD of the characters of half a width, as JIS X 0208's row 4.
 const HIRAGANA = new Map<number, number>([
@@ -87,6 +58,6 @@ function charactersOf(f: Fonts): Uint8Array {
 
 // The ROM from the archive of Shinonome's sources (tar).
 export function charactersRom(archive: Uint8Array): Uint8Array {
-  const font = (name: string): Font => readBdf(tarFile(archive, `xfonts-shinonome-0.9.11/bdf/${name}.bdf`));
+  const font = shinonome(archive);
   return charactersOf({ kanji16: font('shnmk16'), kanji12: font('shnmk12'), half16: font('shnm8x16r'), half12: font('shnm6x12r') });
 }

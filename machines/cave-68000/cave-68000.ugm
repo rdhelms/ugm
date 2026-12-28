@@ -957,7 +957,7 @@ component cave_z80_ssg(CLOCK: u32 = 16000000, WIDTH: u32 = 384, HEIGHT: u32 = 24
   host clock main(ticks = CLOCK);
   host video screen(memory = board.screen, width = WIDE, height = HIGH, frame = board.frame);
   host audio fm(samples = 4000000, seconds = 72, strobe = fm.strobe, channels = [fm_level]);
-  host audio ssg(samples = 4000000, seconds = 32, strobe = fm.ssg_strobe, channels = [ssg_level]);
+  host audio ssg(samples = 4000000, seconds = 16, strobe = fm.ssg_strobe, channels = [ssg_level]);
   host audio speech1(samples = SOUND1, seconds = 132, strobe = oki1.strobe, channels = [level1]);
   host audio speech2(samples = SOUND2, seconds = 132, strobe = oki2.strobe, channels = [level2]);
   host media maincpu(memory = board.maincpu);

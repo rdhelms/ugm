@@ -5,7 +5,7 @@
     {
       "id": "matches-ymfm-ym2203",
       "subject": "ym2203",
-      "statement": "In each of the 20 runs of checks/ym2203-ymfm.ts (2 of its own: three channels at full level, past what 16 bits hold, then each a step quieter, and the prescaler at 6, 3 and 2; and the 18 of checks/ym2612-ymfm.ts, 8 of them of random writes, without the writes to the part that this chip does not have), the FM output and the status byte of every sample equal those of ymfm's YM2203 at revision 81aec25, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). The square waves are not compared here, nor a change of the prescaler while a timer runs. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "statement": "In each of the 24 runs of checks/ym2203-ymfm.ts (6 of its own: three channels at full level, past what 16 bits hold, then each a step quieter, the prescaler at 6, 3 and 2, and the pitch of a square wave at each; and the 18 of checks/ym2612-ymfm.ts, 8 of them of random writes, without the writes to the part that this chip does not have), the FM output and the status byte of every sample, and how long each half of the square wave lasts, equal those of ymfm's YM2203 at revision 81aec25, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). Of the square waves only how long each half lasts is compared here, nor a change of the prescaler while a timer runs. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
         "name": "ymfm's YM2203 (src/ymfm_opn.cpp and src/ymfm_fm.ipp), driven by test/ym2203-oracle.cpp",
@@ -21,14 +21,14 @@
       "check": "ym2203-ymfm",
       "expect": {
         "unit": "run",
-        "total": 20,
-        "passing": 20
+        "total": 24,
+        "passing": 24
       }
     },
     {
       "id": "ssg-is-the-ym2149",
       "subject": "ay38910",
-      "statement": "Its SSG gives what MAME's YM2149 gives: the description takes the component ay38910 from a source whose SHA-256 is that of the source from which machines/ym2149 takes it (checks/shared-component.ts), with YM = 1 as machines/ym2149 has it, and on that source the YM2149's claim matches-mame-ym2149 states that all 14 runs of checks/ay38910-mame.ts give the volumes and the bytes read that MAME's ym2149_device gives.",
+      "statement": "Its SSG gives what MAME's YM2149 gives: the description takes the component ay38910 from a source whose SHA-256 is that of the source from which machines/ym2149 takes it (checks/shared-component.ts), with YM = 1 as machines/ym2149 has it and steps of half as many cycles of its clock, and on that source the YM2149's claim matches-mame-ym2149 states that all 14 runs of checks/ay38910-mame.ts give the volumes and the bytes read that MAME's ym2149_device gives.",
       "evidence": "corpus",
       "source": {
         "name": "MAME's YM2149 (ym2149_device in src/devices/sound/ay8910.cpp), driven by test/ay38910-oracle.cpp built with UGM_YM2149",

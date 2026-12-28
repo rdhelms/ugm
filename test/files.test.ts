@@ -4,9 +4,9 @@
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { applyMod, checkMod, MOD_FORMAT, sha256, type Medium } from '../src/index.ts';
-import { lzhFile } from '../checks/formats.ts';
 import { sha256In } from '../src/content.ts';
 import { isLarge, LARGE, readBytes, sameBytes, whole, type Large } from '../web/files.ts';
+import { lzhFile, lzhFiles } from '../web/lzh.ts';
 import { meets } from '../web/setup.ts';
 import { ungzipped, unzipFile, zip, zipNames } from '../web/zip.ts';
 
@@ -110,12 +110,15 @@ test('an entry of an LHA archive is found by its name under each level of header
   const bits = (1).toString(2).padStart(16, '0') + '00000' + '00000' + '000000000' + (263).toString(2).padStart(9, '0') + '0000' + '0000';
   const copy = Array.from({ length: Math.ceil(bits.length / 8) }, (_, i) => parseInt(bits.slice(i * 8, i * 8 + 8).padEnd(8, '0'), 2));
   const archive = Uint8Array.from([0, 1, 2].flatMap((l) => [...entry(l, `STORED.${l}`, '-lh0-', abc, abc), ...entry(l, `COPY.${l}`, '-lh5-', copy, spaces)]).concat(0));
+  const [plain, below] = ['', 'dir/']; // a header of level 0 names no directory of its own
   for (const l of [0, 1, 2]) {
-    assert.deepEqual([...lzhFile(archive, `STORED.${l}`)], abc);
-    assert.deepEqual([...lzhFile(archive, `COPY.${l}`)], spaces);
+    assert.deepEqual([...lzhFile(archive, `${l === 0 ? plain : below}STORED.${l}`)], abc);
+    assert.deepEqual([...lzhFile(archive, `${l === 0 ? plain : below}COPY.${l}`)], spaces);
   }
+  assert.deepEqual(lzhFiles(archive).map((f) => f.name), ['STORED.0', 'COPY.0', 'dir/STORED.1', 'dir/COPY.1', 'dir/STORED.2', 'dir/COPY.2']);
+  assert.deepEqual(lzhFiles(Uint8Array.from([...entry(0, 'A\\B', '-lh0-', abc, abc), ...entry(0, 'D', '-lhd-', [], []), 0])).map((f) => f.name), ['A/B']);
   assert.throws(() => lzhFile(archive, 'NONE'), /holds no NONE/);
   const damaged = Uint8Array.from(entry(0, 'A', '-lh0-', latin('abd'), abc).concat(0));
   assert.throws(() => lzhFile(damaged, 'A'), /not the one that the LHA archive was made of/);
-  assert.throws(() => lzhFile(Uint8Array.from(entry(2, 'A', '-lh1-', abc, abc).concat(0)), 'A'), /method -lh1- is not read/);
+  assert.throws(() => lzhFile(Uint8Array.from(entry(2, 'A', '-lh1-', abc, abc).concat(0)), 'dir/A'), /method -lh1- is not read/);
 });

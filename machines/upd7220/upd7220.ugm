@@ -1,0 +1,464 @@
+// The NEC uPD7220 graphics display controller: its registers and commands, the parameters of the picture that it gives to
+// the circuits around it, and its drawing of dots, lines, arcs, rectangles and small patterns in the display memory.
+//
+// Sources: NEC's uPD7220/GDC design manual (the commands, the parameters, the figures and their DDA registers); derived from
+// MAME's upd7220.cpp (BSD-3-Clause, revision mame0270), which gives the steps of each figure; see about.json derivedFrom.
+//
+// - The processor's side: `rd` and `wr` are 1 for one tick. At `a` 0 a write gives a parameter and a read the status; at `a` 1
+//   a write gives a command and a read a byte of what a command answered. Up to 16 bytes wait in the FIFO: one is taken in
+//   each tick in which no drawing is under way.
+// - The status: bit 0 an answer can be read, 1 the FIFO is full, 2 it is empty, 3 drawing, 5 vertical sync, 6 blanking.
+// - The display memory is words of 16 bits, whose lowest bit is the leftmost dot. A drawing step reads the word at `at`,
+//   changes the bits of `mask` and writes it: `draws` is 1 in that tick, and `way` says how: 0 the bits become those of
+//   `data`, 1 those that are 1 in `data` are inverted, 2 cleared, 3 set. `memory` is the word at `at`.
+// - A step takes 4 cycles of the clock of `hertz` cycles a second; a tick is one of TICKS parts of a second. When the mode asks
+//   to draw only while the picture is blanked, the steps wait for that.
+// - Who counts the lines and the dots is outside of this description: it takes the parameters (`columns` words a line,
+//   `lines`, the blankings, the areas in `ram`) and gives `vsync` and `blank`.
+// - `halved`: the circuits around the chip show two of its cycles as one word, so that a line of the display memory is half
+//   of the pitch's number of words.
+//
+// Not described: the DMA commands, the light pen, and interlace, whose bits are kept in `mode`.
+
+component upd7220(TICKS: u32 = 2750000) {
+  in a: u1;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  out dout: u8;
+  in vsync: u1;
+  in blank: u1;
+  in hertz: u32;
+  in halved: u1;
+  in memory: u16;
+  out at: u18;
+  out draws: u1;
+  out data: u16;
+  out mask: u16;
+  out way: u2;
+  out works: u1;           // it has something to do, so that it needs its clock
+  // The picture's parameters, as the registers below hold them.
+  out columns: u9;
+  out sync_x: u6;
+  out front: u7;
+  out back: u7;
+  out lines: u10;
+  out sync_y: u5;
+  out front_y: u6;
+  out back_y: u6;
+  out pitch: u9;
+  out rows: u6;
+  out shown: u1;
+  out cursor: u1;
+  out steady: u1;
+  out rate: u5;
+  out top: u5;
+  out bottom: u5;
+
+  // ----- the picture's parameters -----
+  reg mode: u8;
+  reg shown_r: u1;           // the display is on
+  reg master: u1;
+  reg columns_r: u9 = 80;    // the words of a line that are shown,
+  reg sync_x_r: u6 = 8;      //   those of its sync pulse, and those before and after it
+  reg front_r: u7 = 10;
+  reg back_r: u7 = 8;
+  reg lines_r: u10 = 400;    // the lines that are shown, and those of the sync and before and after it
+  reg sync_y_r: u5 = 8;
+  reg front_y_r: u6 = 7;
+  reg back_y_r: u6 = 25;
+  reg pitch_r: u9 = 80;
+  mem ram: u8[16];         // the areas, and the pattern's
+  reg rows_r: u6 = 1;        // the lines of a row of characters
+  reg cursor_r: u1;
+  reg steady_r: u1;
+  reg rate_r: u5;            // of the cursor's blinking
+  reg top_r: u5;
+  reg bottom_r: u5;
+  reg enlarged: u4;        // the zoom of the picture, less 1
+  reg wide: u4;            // and of the patterns drawn
+
+  // ----- drawing -----
+  reg place: u18;          // the word of the cursor, or of the drawing,
+  reg dot: u16;            //   and its bits
+  reg pattern: u16;
+  reg how: u2;
+  reg figure: u5;          // bit 0 lines, 1 patterns, 2 arcs, 3 rectangles, 4 slanted patterns
+  reg heading: u3;         // 0 down, then counter-clockwise by 45 degrees
+  reg dc: u14;             // the figure's parameters
+  reg gd: u1;
+  reg d: u14 = 8;
+  reg d2: u14 = 8;
+  reg d1: u14 = 0x3FFF;
+  reg dm: u14 = 0x3FFF;
+
+  // What it does: 0 nothing, 1 writes words, 2 a row of dots, 3 a line, 4 an arc, 5 a rectangle, 6 a pattern, 7 reads words.
+  reg task: u3;
+  reg size: u2;            // of the words written and read: 0 both bytes, 2 the low one, 3 the high one
+  reg i: u14;
+  reg j: u14;
+  reg facing: u3;          // the heading at which the figure began
+  reg error: u16;
+  reg radius: u16;
+  reg zoomed_x: u4;
+  reg zoomed_y: u4;
+  reg backwards: u1;
+  reg time: u32;
+
+  // ----- the FIFO -----
+  mem fifo: u9[16];
+  reg from: u4;
+  reg waiting: u5;
+  reg reads: u1;           // the FIFO holds what a command answered
+  reg command: u8;
+  reg count: u4;           // the parameters taken since the command
+  mem par: u8[16];
+
+  wire bit: u1;
+  wire dots: u1;           // the pattern's bits are dots, not a word
+  wire down: u18;
+
+  comb {
+    columns = columns_r;
+    sync_x = sync_x_r;
+    front = front_r;
+    back = back_r;
+    lines = lines_r;
+    sync_y = sync_y_r;
+    front_y = front_y_r;
+    back_y = back_y_r;
+    pitch = pitch_r;
+    rows = rows_r;
+    shown = shown_r;
+    cursor = cursor_r;
+    steady = steady_r;
+    rate = rate_r;
+    top = top_r;
+    bottom = bottom_r;
+    works = waiting != 0 || task != 0;
+    at = place;
+    dots = mode[5] == 0 && (mode[1] == 1 || gd == 1);
+    down = zext(halved == 1 ? pitch_r >> 1 : pitch_r, 18);
+    let ready: u1 = task != 0 && time + hertz >= TICKS * 4 && (mode[4] == 0 || blank == 1);
+    let hidden: u1 = task == 4 && i < dm;
+    let empty: u1 = task == 5 && (j[0] == 1 ? d2 : d) == 0;
+    draws = ready == 1 && task != 7 && hidden == 0 && empty == 0;
+    let n: u4 = task == 6 && backwards == 1 ? 4'd15 - j[3:0] : task == 6 ? j[3:0] : task == 5 ? i[3:0] : i[3:0];
+    bit = (pattern >> n)[0];
+    data = task == 1 ? pattern : dots == 1 ? (bit == 1 ? 16'hFFFF : 16'd0) : pattern;
+    mask = task == 1 && size == 2 ? cat(8'd0, dot[7:0]) : task == 1 && size == 3 ? cat(dot[15:8], 8'd0) : dot;
+    way = how;
+    dout = a == 0 ? cat(1'b0, blank, vsync, 1'b0, task != 0, waiting == 0 || reads == 1, waiting == 16 && reads == 0,
+        reads == 1 && waiting != 0)
+      : reads == 1 && waiting != 0 ? fifo[from][7:0] : 8'hFF;
+  }
+
+  // One dot on in the direction h.
+  proc move(h: u3) {
+    let y: u18 = h == 0 || h == 1 || h == 7 ? down : h >= 3 && h <= 5 ? 18'd0 - down : 18'd0;
+    let right: u1 = h >= 1 && h <= 3;
+    let left: u1 = h >= 5;
+    let x: u18 = right == 1 && dot[15] == 1 ? 18'd1 : left == 1 && dot[0] == 1 ? 18'h3FFFF : 18'd0;
+    place = place + x + y;
+    if right == 1 { dot = cat(dot[14:0], dot[15]); }
+    if left == 1 { dot = cat(dot[0], dot[15:1]); }
+  }
+
+  // One word on.
+  proc pass() {
+    let h: u3 = heading;
+    let y: u18 = h == 0 || h == 1 || h == 7 ? down : h >= 3 && h <= 5 ? 18'd0 - down : 18'd0;
+    let x: u18 = h >= 1 && h <= 3 ? 18'd1 : h >= 5 ? 18'h3FFFF : 18'd0;
+    place = place + x + y;
+  }
+
+  proc finish() {
+    task = 0;
+    dc = 0;
+    d = 8;
+    d2 = 8;
+    d1 = 0x3FFF;
+    dm = 0x3FFF;
+    gd = 0;
+    figure = 0;
+    pattern = 0xFFFF;
+  }
+
+  proc answer(b: u8) {
+    fifo[from + waiting[3:0]] = zext(b, 9);
+    waiting = waiting + 1;
+  }
+
+  proc begin(what: u3) {
+    task = what;
+    i = 0;
+    j = 0;
+    facing = heading;
+    zoomed_x = 0;
+    zoomed_y = 0;
+    backwards = 0;
+    time = 0;
+    if what == 3 { error = sext(d, 16); }
+    if what == 4 {
+      error = 16'd0 - zext(d, 16);
+      radius = zext(d, 16) + 1;
+    }
+    if what == 6 { pattern = cat(ram[15], ram[15]); }
+  }
+
+  proc sync() {
+    mode = par[0];
+    columns_r = zext(par[1], 9) + 2;
+    pitch_r = zext(par[1], 9) + 2;
+    sync_x_r = zext(par[2][4:0], 6) + 1;
+    sync_y_r = cat(par[3][1:0], par[2][7:5]);
+    front_r = zext(par[3][7:2], 7) + 1;
+    back_r = zext(par[4][5:0], 7) + 1;
+    front_y_r = par[5][5:0];
+    lines_r = cat(par[7][1:0], par[6]);
+    back_y_r = par[7][7:2];
+  }
+
+  // A command's byte.
+  proc order(c: u8) {
+    command = c;
+    count = 0;
+    match c {
+      0x00 => {
+        shown_r = 0;
+        ram[0] = 0;
+        ram[1] = 0;
+        ram[2] = 0;
+        ram[3] = 0x19;
+        place = 0;
+        dot = 0;
+      }
+      0x6B => { shown_r = 1; }
+      0x6C => { begin(figure[3] == 1 ? 3'd5 : figure[2] == 1 ? 3'd4 : figure[0] == 1 ? 3'd3 : 3'd2); }
+      0x68 => { begin(3'd6); }
+      0xE0 => {
+        reads = 1;
+        from = 0;
+        waiting = 0;
+        answer(place[7:0]);
+        answer(place[15:8]);
+        answer(cat(6'd0, place[17:16]));
+        answer(dot[7:0]);
+        answer(dot[15:8]);
+      }
+      _ => {
+        if c[7:1] == 0x07 || c[7:1] == 0x06 { shown_r = c[0]; }
+        if c[7:1] == 0x37 { master = c[0]; }
+        if c[7:5] == 1 && c[2] == 0 { how = c[1:0]; }
+        if c[7:5] == 5 && c[2] == 0 && c[4:3] != 1 {
+          reads = 1;
+          from = 0;
+          waiting = 0;
+          size = c[4:3];
+          begin(3'd7);
+        }
+      }
+    }
+  }
+
+  // A parameter's byte.
+  proc take(b: u8) {
+    let n: u4 = count;
+    par[n] = b;
+    if count != 15 { count = count + 1; }
+    if command[7:4] == 7 {
+      let to: u5 = zext(command[3:0], 5) + zext(n, 5);
+      if to < 16 { ram[to[3:0]] = b; }
+      if to == 8 { pattern[7:0] = b; }
+      if to == 9 { pattern[15:8] = b; }
+    } else if command[7:5] == 1 && command[2] == 0 {
+      // WDAT: words, or, with a figure's parameters given, the pattern that the figure is drawn with.
+      if n == 0 { pattern[7:0] = b; }
+      if n == 1 || (command[4] == 1 && figure == 0) { pattern[15:8] = b; }
+      if (n == 1 || command[4] == 1) && figure == 0 && command[4:3] != 1 {
+        size = command[4:3];
+        count = 0;
+        begin(3'd1);
+      }
+    } else {
+      match command {
+        0x00 | 0x0E | 0x0F => { if n == 7 { sync(); } }
+        0x4B => {
+          if n == 0 {
+            rows_r = zext(b[4:0], 6) + 1;
+            cursor_r = b[7];
+          }
+          if n == 1 {
+            top_r = b[4:0];
+            steady_r = b[5];
+            rate_r[1:0] = b[7:6];
+          }
+          if n == 2 {
+            rate_r[4:2] = b[2:0];
+            bottom_r = b[7:3];
+          }
+        }
+        0x46 => {
+          enlarged = b[7:4];
+          wide = b[3:0];
+        }
+        0x47 => { pitch_r = zext(b, 9); }
+        0x49 => {
+          if n == 0 { place[7:0] = b; }
+          if n == 1 { place[15:8] = b; }
+          if n == 2 {
+            place[17:16] = b[1:0];
+            dot = 16'd1 << b[7:4];
+          }
+        }
+        0x4A => {
+          if n == 0 { dot[7:0] = b; }
+          if n == 1 { dot[15:8] = b; }
+        }
+        0x4C => {
+          match n {
+            0 => {
+              heading = b[2:0];
+              figure = b[7:3];
+            }
+            1 => { dc[7:0] = b; }
+            2 => {
+              dc[13:8] = b[5:0];
+              gd = b[6];
+            }
+            3 => { d[7:0] = b; }
+            4 => { d[13:8] = b[5:0]; }
+            5 => { d2[7:0] = b; }
+            6 => { d2[13:8] = b[5:0]; }
+            7 => { d1[7:0] = b; }
+            8 => { d1[13:8] = b[5:0]; }
+            9 => { dm[7:0] = b; }
+            10 => { dm[13:8] = b[5:0]; }
+            _ => {}
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+
+  // One step of the drawing: `draws` and the others said what it writes, and here it goes on to the next.
+  proc step() {
+    match task {
+      1 => {
+        pass();
+        if i == dc { finish(); } else { i = i + 1; }
+      }
+      7 => {
+        if waiting <= 14 {
+          if size != 3 { answer(memory[7:0]); }
+          if size == 0 || size == 3 { answer(memory[15:8]); }
+          pass();
+          i = i + 1;
+          if i >= dc { finish(); }
+        }
+      }
+      2 => {
+        move(heading);
+        if i == dc { finish(); } else { i = i + 1; }
+      }
+      3 => {
+        let below: u1 = error[15];
+        move(facing[0] == below ? facing + 1 : facing);
+        error = error + (below == 1 ? sext(d1, 16) : sext(d2, 16));
+        if i == dc { finish(); } else { i = i + 1; }
+      }
+      4 => {
+        let below: u1 = error[15];
+        move(facing[0] == below ? facing + 1 : facing);
+        if below == 1 {
+          error = error + ((zext(i, 16) + 1) << 1);
+        } else {
+          radius = radius - 1;
+          error = error + ((zext(i, 16) + 1 - radius) << 1);
+        }
+        if i == dc { finish(); } else { i = i + 1; }
+      }
+      5 => {
+        // i counts the dots of a side, j the sides.
+        let side: u14 = j[0] == 1 ? d2 : d;
+        if side != 0 {
+          if j != 0 && i == 0 { facing = facing + 2; }
+          move(facing);
+          i = i + 1;
+        }
+        if i >= side {
+          i = 0;
+          if j == dc { finish(); } else { j = j + 1; }
+        }
+      }
+      6 => {
+        // i counts the rows, j the dots of a row, there and back.
+        if zoomed_x != wide || j + 1 < d {
+          move(facing);
+          if zoomed_x == wide {
+            zoomed_x = 0;
+            j = j + 1;
+          } else {
+            zoomed_x = zoomed_x + 1;
+          }
+        } else {
+          let slanted: u1 = figure[4];
+          let back_now: u1 = backwards;
+          let first: u3 = slanted == 1 ? (back_now == 1 ? 3'd5 : 3'd1) : (back_now == 1 ? 3'd6 : 3'd2);
+          let then: u3 = slanted == 1 ? (back_now == 1 ? 3'd7 : 3'd3) : (back_now == 1 ? 3'd6 : 3'd2);
+          move(facing + first);
+          facing = facing + first + then;
+          backwards = !back_now;
+          zoomed_x = 0;
+          j = 0;
+          if zoomed_y == wide {
+            zoomed_y = 0;
+            if i == dc {
+              finish();
+            } else {
+              i = i + 1;
+              pattern = cat(ram[15 - (i[3:0] & 7)], ram[15 - (i[3:0] & 7)]);
+            }
+          } else {
+            zoomed_y = zoomed_y + 1;
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+
+  tick {
+    if task != 0 {
+      if mode[4] == 0 || blank == 1 {
+        if time + hertz >= TICKS * 4 {
+          time = time + hertz - TICKS * 4;
+          step();
+        } else {
+          time = time + hertz;
+        }
+      }
+    } else if waiting != 0 && reads == 0 {
+      let b: u9 = fifo[from];
+      from = from + 1;
+      waiting = waiting - 1;
+      if b[8] == 1 { order(b[7:0]); } else { take(b[7:0]); }
+    }
+    if rd == 1 && a == 1 && reads == 1 && waiting != 0 {
+      from = from + 1;
+      waiting = waiting - 1;
+    }
+    if wr == 1 {
+      if reads == 1 {
+        reads = 0;
+        waiting = 0;
+        if task == 7 { finish(); }
+      }
+      if waiting < 16 {
+        fifo[from + waiting[3:0]] = cat(a, din);
+        waiting = waiting + 1;
+      }
+    }
+  }
+}

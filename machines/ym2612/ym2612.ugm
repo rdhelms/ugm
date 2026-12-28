@@ -43,6 +43,12 @@
 // Each operator's output is shifted right 1, not 5, before the sum, no sum is clipped, and `left` and `right` hold the
 // sum of the channels as two's complement. `env_step` is 1 when the next sample steps the envelopes.
 //
+// OPNA = 1 gives the FM part of Yamaha's YM2608 (machines/ym2608), as ymfm gives it: as OPNB's, but with all six channels, of
+// which 3 to 5 are heard while register 29's bit 7 is 1. Part I's registers below 20 and part II's below 10 belong to the
+// chip's other parts. Part II's 10 with bit 7 = 1 clears both timers' flags, and otherwise holds at 0 the flag of timer A
+// while its bit 0 is 1 and of timer B while its bit 1 is. `env_even` is 1 when the next step of the envelopes is one of
+// every other step, in which the YM2608 moves two of its rhythm sounds.
+//
 // OPN = 1 gives the FM part of Yamaha's YM2203 (machines/ym2203), as ymfm gives it: part I's three channels alone, with no
 // LFO, no DAC and no B4-B6 (every channel is heard, and `left` and `right` are the same), bit 2 of register 28 unused,
 // part I's registers below 10 belonging to the chip's square waves, and each operator's output summed whole. A sample is 72
@@ -50,14 +56,15 @@
 //
 // Not described: the chip's busy time, the status's busy bit, and the test registers (21, 2C bits other than 3).
 
-component ym2612(OPNB: u1 = 0, OPN: u1 = 0) {
+component ym2612(OPNB: u1 = 0, OPN: u1 = 0, OPNA: u1 = 0) {
+  const WHOLE: u1 = OPNB == 1 || OPN == 1 || OPNA == 1; // no DAC of 9 bits: the operators' outputs are summed whole
   // The bits of the output, and of one channel's; the chip's channels and operators; and how far each operator's output is
   // shifted right in its channel's.
-  const SUM: u8 = OPNB == 1 || OPN == 1 ? 18 : 12;
-  const ONE: u8 = OPNB == 1 || OPN == 1 ? 16 : 10;
+  const SUM: u8 = WHOLE == 1 ? 18 : 12;
+  const ONE: u8 = WHOLE == 1 ? 16 : 10;
   const CHANNELS: u3 = OPN == 1 ? 3 : 6;
   const OPERATORS: u5 = OPN == 1 ? 12 : 24;
-  const SHIFT: u4 = OPN == 1 ? 0 : OPNB == 1 ? 1 : 5;
+  const SHIFT: u4 = OPN == 1 ? 0 : WHOLE == 1 ? 1 : 5;
 
   in a: u2;
   in wr: u1;
@@ -69,6 +76,8 @@ component ym2612(OPNB: u1 = 0, OPN: u1 = 0) {
   out left: u(SUM);
   out right: u(SUM);
   out env_step: u1;
+  out env_even: u1;
+  out timers: u2;            // the timers' flags, whatever `a` is
 
   // Each operator's register offset (operator s = 12 * part + 3 * k + c, at offset 0x100 * part + 4 * k + c), and
   // each channel's.
@@ -167,6 +176,8 @@ component ym2612(OPNB: u1 = 0, OPN: u1 = 0) {
     left = sum_left;
     right = sum_right;
     env_step = env_count[1:0] == 2;
+    env_even = env_count[2];
+    timers = flags;
   }
 
   fn oreg(base: u9, s: u5) -> u8 {
@@ -371,7 +382,7 @@ component ym2612(OPNB: u1 = 0, OPN: u1 = 0) {
 
   // A value as 9 bits, beyond which it is held (-257 to 256, as ymfm clips it).
   fn clip(v: u16) -> u16 {
-    if OPNB == 1 || OPN == 1 {
+    if WHOLE == 1 {
       return v;
     }
     if slt(v, 16'hFEFF) {
@@ -385,7 +396,7 @@ component ym2612(OPNB: u1 = 0, OPN: u1 = 0) {
 
   // The DAC's value for a channel's 9-bit output: one step larger away from 0.
   fn dac(v: u(ONE)) -> u(SUM) {
-    if OPNB == 1 || OPN == 1 {
+    if WHOLE == 1 {
       return sext(v, SUM);
     }
     return v[ONE - 1] == 1 ? sext(v, SUM) - 3 : sext(v, SUM) + 4;
@@ -465,6 +476,16 @@ component ym2612(OPNB: u1 = 0, OPN: u1 = 0) {
       }
       return;
     }
+    if OPNA == 1 {
+      if address == 0x110 {
+        if x[7] == 1 { flags = 0; } else { regs[0x110] = x; }
+      } else if address == 0x29 {
+        regs[0x29] = x;
+      } else if address >= 0x20 && address[8:4] != 0x10 && address != 0x110 {
+        write_register(address, x);
+      }
+      return;
+    }
     if address == 0x2A {
       dac_data = cat(x[7] ^ 1, x[6:0], dac_data[0]);
     } else if address == 0x2B {
@@ -476,7 +497,7 @@ component ym2612(OPNB: u1 = 0, OPN: u1 = 0) {
     }
   }
 
-  proc timers() {
+  proc run_timers() {
     if ta_on == 1 {
       ta_left = ta_left - 1;
       if ta_left == 0 {
@@ -637,7 +658,7 @@ component ym2612(OPNB: u1 = 0, OPN: u1 = 0) {
       if c == 5 && dac_on == 1 {
         vl = creg(0xB4, 5)[7] == 1 ? sext(dac_data, ONE) : 0;
         vr = creg(0xB4, 5)[6] == 1 ? sext(dac_data, ONE) : 0;
-      } else if active[c] == 1 && (OPNB == 0 || (c != 0 && c != 3)) {
+      } else if active[c] == 1 && (OPNB == 0 || (c != 0 && c != 3)) && (OPNA == 0 || c < 3 || regs[0x29][7] == 1) {
         channel(c);
         vl = creg(0xB4, c)[7] == 1 ? channel_out : 0;
         vr = creg(0xB4, c)[6] == 1 ? channel_out : 0;
@@ -682,8 +703,9 @@ component ym2612(OPNB: u1 = 0, OPN: u1 = 0) {
     wr_last = wr;
     reset_last = reset;
     if step == 1 {
-      timers();
+      run_timers();
       sample();
     }
+    if OPNA == 1 { flags = flags & ~regs[0x110][1:0]; }
   }
 }

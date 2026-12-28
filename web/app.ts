@@ -17,7 +17,7 @@ import { addDisks, Disks, disksAt, type Disk, type DiskFile, type DiskPlace } fr
 import { Controls, defaultBindings, describeKey, DIRECTIONS, keptBindings, keyName, labelled, type Binding, type Pad, type Press } from './controls.ts';
 import type { FromRunner, RewindStatus, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 import { lensView, type Meanings, type Related } from './lensview.ts';
-import { download, inflated, ungzipped, unzip, unzipFile, zip, zipNames } from './zip.ts';
+import { download, inflated, isArchive, unarchived, ungzipped, unzip, zip, zipNames } from './zip.ts';
 import { EXTENSION, holdsSaves, pack, readSaves, unpack, writeSaves, type Content as SavedContent, type Packed } from './saves.ts';
 import { hashOf, holdsChanges, NAME_LENGTH, sameChanges, sentIn, type Changed, type GamePlayed, type Sent } from './changed.ts';
 import { hashOfPlay, holdsPlay, PLAY_FILE, playIn, playToBytes, type KeptGiven, type Play, type PlayGiven } from './plays.ts';
@@ -944,7 +944,7 @@ async function diskFiles(o: Opened, files: File[]): Promise<DiskFile[]> {
   const storages = (setups?.setups ?? []).flatMap((s) => Object.entries(s.storages).filter(([name, st]) => st.given !== null && drives.some((d) => d.name === name)).map(([, st]) => st));
   const out: DiskFile[] = [];
   for (const read of await readFiles(files.map((f) => ({ name: f.name, blob: f })))) {
-    const zipped = /\.zip$/i.test(read.name);
+    const zipped = isArchive(read.name);
     const entries = await Promise.all((zipped ? ownEntries((await unpacked(read)).files) : [read]).map(alone));
     const known = entries.sort(byName).map((f) => ({ f, st: storages.filter((s) => checkedBy(s.knownBy, f) !== null).sort((a, b) => checkedBy(b.knownBy, f)! - checkedBy(a.knownBy, f)!)[0] }))
       .filter((x) => !zipped || x.st !== undefined || storages.length === 0);
@@ -1214,7 +1214,7 @@ async function folderNeeds(o: Opened, all: Setups, setup: Setup, kept: SetupGame
   const folder = takes('Open its folder…', {}, (input) => readFiles(chosenFiles(input)));
   folder.querySelector('input')!.setAttribute('webkitdirectory', '');
   const buttons = [folder,
-    takes('Open its .zip…', { multiple: false, accept: '.zip,application/zip' }, async (input) => ownEntries((await unpacked(await readFile(input.files![0]))).files)),
+    takes('Open its .zip or .lzh…', { multiple: false, accept: ARCHIVES }, async (input) => ownEntries((await unpacked(await readFile(input.files![0]))).files)),
     ...gameStorages(setup).map((name) => takesFiles(`Open ${setup.storages[name].given}…`, 'button small', async (input) => {
       const f = await chosenOne(input);
       if (f) await openWay({ ...way, gives: { [name]: f } }, [], f.name, chosenValues());
@@ -1486,14 +1486,14 @@ async function renderSetup(): Promise<void> {
     await store.put(keyOf.setupGame(o, setup.name), { ...theirOwn(game), folder: folder || 'the folder', files });
     await renderSetup();
   };
-  // A .zip of the game's files serves as its folder: the files it holds, by their paths in it.
-  const zipInput = make('input', { type: 'file', hidden: true, accept: '.zip,application/zip', dataset: { setupZip: setup.name } });
+  // An archive of the game's files serves as its folder: the files it holds, by their paths in it.
+  const zipInput = make('input', { type: 'file', hidden: true, accept: ARCHIVES, dataset: { setupZip: setup.name } });
   zipInput.onchange = async () => {
     const file = zipInput.files?.[0];
     if (!file) return;
     let opened: { folder: string; files: FolderFile[] };
     try {
-      opened = await folderOf(file.name, (await unzipFile((await readFile(file)).bytes)).files);
+      opened = await folderOf(file.name, (await unarchived(file.name, (await readFile(file)).bytes)).files);
     } catch (e) {
       return fail(`${file.name} can't be opened: ${(e as Error).message}.`);
     }
@@ -1504,7 +1504,7 @@ async function renderSetup(): Promise<void> {
   const { kept: onDisk, left } = folderFiles(game.files);
   const folderRow = !usesFolder ? [] : [make('p', { className: 'setup-folder' },
     make('label', { className: 'button small' }, game.files.length > 0 ? 'Open another folder…' : 'Open your game\'s folder…', folderInput), ' ',
-    make('label', { className: 'button small' }, 'or a .zip of its files…', zipInput), ' ',
+    make('label', { className: 'button small' }, 'or a .zip or .lzh of its files…', zipInput), ' ',
     make('span', { id: 'setup-folder' }, game.files.length === 0 ? 'No folder yet.' :
       `${game.folder}: ${onDisk.length} ${onDisk.length === 1 ? 'file' : 'files'}${left.length > 0 ? `; left out, as DOS cannot name them: ${left.join(', ')}` : ''}.`))];
   const command = make('input', { id: 'setup-command', value: game.command, placeholder: 'none', autocomplete: 'off', spellcheck: false });
@@ -2669,9 +2669,10 @@ async function chosenOne(input: HTMLInputElement): Promise<OpenedFile | null> {
     return null;
   }
 }
-// What an archive (.zip) holds.
+const ARCHIVES = '.zip,.lzh,.lha,application/zip';
+// What an archive holds.
 async function unpacked(f: OpenedFile): Promise<{ files: OpenedFile[]; comment: string }> {
-  const { files, comment } = await reads(f.name, (said) => unzipFile(f.bytes, said));
+  const { files, comment } = await reads(f.name, (said) => unarchived(f.name, f.bytes, said));
   if (!files.some((x) => /\.cue$/i.test(x.name))) return { files, comment };
   return { files: await readFiles(files.map(({ name, bytes }) => ({ name, blob: isLarge(bytes) ? bytes.blob : new Blob([bytes as BlobPart]) }))), comment };
 }
@@ -2735,7 +2736,7 @@ const loaded = new Promise<void>((resolve) => (hasLoaded = resolve));
 // A file as a game's one file: what gzip compressed is taken out. One in a folder stays as the folder's programs expect it.
 const alone = async (f: OpenedFile): Promise<OpenedFile> => (/[/\\]/.test(f.name) ? f : reads(f.name, (said) => ungzipped(f, said)));
 
-// Opens files that the person chose or dropped on the page. An archive (.zip) stands for the files it holds, unless a
+// Opens files that the person chose or dropped on the page. An archive (.zip, .lzh) stands for the files it holds, unless a
 // machine's rules know the archive itself (setup.ts, `zip_holds`).
 async function openFiles(given: Named[]): Promise<void> {
   if (given.length === 0) return;
@@ -2795,7 +2796,7 @@ async function contentsOf(list: OpenedFile[], known: Machine[]): Promise<OpenedF
   }
   for (const f of list) {
     try {
-      if (!/\.zip$/i.test(f.name) || knownWhole(f)) {
+      if (!isArchive(f.name) || knownWhole(f)) {
         files.push(await alone(f));
         continue;
       }
