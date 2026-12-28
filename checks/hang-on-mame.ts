@@ -102,7 +102,14 @@ export const HANG_ON: BoardCheck = {
   sound: (_, right, __, of) => (of === 'FM' ? { first: 1, strobe: 'board.sound.fm_strobe', signals: ['board.sound.chip.fm'], mix: ([v]) => Math.trunc(f(f(v / 32768) * f(0.37)) * 32767) }
     : { first: 2, strobe: 'board.sound.pcm_strobe', signals: [right ? 'pcm_right' : 'pcm_left'], mix: ([v]) => (v === 32767 ? v : Math.trunc((v / 32768) * 32767)) }),
   runs: (all) => [pictureRun(all, 1, 20), pictureRun(all, 2, 20, true), soundRun(all, 'FM', false, 3, 20), soundRun(all, 'samples', false, 4, 20), soundRun(all, 'samples', true, 5, 20), busRun(all, 6, 20)],
-  seen: [],
+  seen: [
+    { pictures: '97154893a6db93c7b25d2c92ee313c17080876f5dcf9dc46f086d07b0526eb00', memory: '0d853cd8fb3c19506d4421167e333f28099aa9aeb2375dcbe234fb3f50f59a28' },
+    { pictures: '32476b786b96313f8c9490226b5452de86205f7a5847621f2d929b528a81af0a', memory: '0d853cd8fb3c19506d4421167e333f28099aa9aeb2375dcbe234fb3f50f59a28' },
+    { pictures: '677216a10e08bef468e77946e2005cb95286ad4292017e9131789dc436f0d483', memory: 'db3c02493e74dcb44dfecee4e069123cfe52a3fe500e27e1415476f50ead71cc', sound: '94cc9770acf32737d2aecbd7b2623d53f46fdcd23442f5211d0910633bf71b06' },
+    { pictures: '677216a10e08bef468e77946e2005cb95286ad4292017e9131789dc436f0d483', memory: 'db3c02493e74dcb44dfecee4e069123cfe52a3fe500e27e1415476f50ead71cc', sound: '0d3b856fa6a51febe0b4df658831fb8927679ec7d6ef2301410e2079f68a9714' },
+    { pictures: '677216a10e08bef468e77946e2005cb95286ad4292017e9131789dc436f0d483', memory: 'db3c02493e74dcb44dfecee4e069123cfe52a3fe500e27e1415476f50ead71cc', sound: 'c72e4873ac56d0452d49d3788a93c5d1c291eccb8af987cf311caa0ded07b134' },
+    { pictures: '50eeefcb1a572794333227b20c557889471a4c8f7a4a3faad677310eebd4c87b', memory: 'b0287ae784c19c96dab280b2e631bca5c517e0df4733f46e14dd5fab9d5d54f8' },
+  ],
 };
 
 export const hangOnMame = checkOf(HANG_ON);

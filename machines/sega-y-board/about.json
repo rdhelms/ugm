@@ -1,0 +1,87 @@
+{
+  "machine": "sega-y-board",
+  "name": "Sega Y Board",
+  "summary": "The arcade board of Galaxy Force II, Power Drift, G-LOC, Rail Chase and Strike Fighter: three 68000s with chips that reckon for them, a picture of thousands of sprites that turns as a whole, and stereo sound. It has no program of its own: it runs the ROMs that you supply.",
+  "games": [
+    "Galaxy Force II",
+    "Power Drift",
+    "G-LOC: Air Battle",
+    "G-LOC R360",
+    "Rail Chase",
+    "Strike Fighter"
+  ],
+  "parts": {
+    "y_board": {
+      "name": "Y Board",
+      "about": "The processors, the picture and the sound.",
+      "members": {
+        "maincpu": "Program ROM",
+        "subx": "Second processor's program ROM",
+        "suby": "Third processor's program ROM",
+        "sprites": "Sprite ROM",
+        "far_sprites": "ROM of the sprites of the turned picture",
+        "soundcpu": "Sound program ROM",
+        "pcm": "Sample ROM",
+        "facts": "What the board knows of the game's ROMs",
+        "wiring": "Which control is which switch",
+        "turns": "How the turned controls turn",
+        "shared_ram": "Memory that the processors share",
+        "ram": "First processor's memory",
+        "x_ram": "Second processor's memory",
+        "y_ram": "Third processor's memory",
+        "far_ram": "Sprites of the turned picture",
+        "turn_ram": "How the picture is turned",
+        "palette": "Colours",
+        "sprite_ram": "Sprites",
+        "screen": "Picture",
+        "no_zoom": "Empty: this board has no such ROM",
+        "no_road": "Empty: this board has no road",
+        "no_tiles": "Empty: this board has no tiles",
+        "no_tile_ram": "Empty: this board has no tiles",
+        "no_text": "Empty: this board has no characters",
+        "no_lines": "Empty: this board has no road",
+        "cpu": "First processor (68000)",
+        "cpu_x": "Second processor (68000)",
+        "cpu_y": "Third processor (68000)",
+        "beam": "Beam",
+        "picture": "Picture chips",
+        "sound": "Sound part",
+        "ports": "Input and output chip (315-5296)",
+        "adc": "Voltage measurer",
+        "panel": "Cabinet wiring",
+        "panel2": "Cabinet wiring, second part",
+        "panel3": "Cabinet wiring, third part",
+        "axes": "Turned controls",
+        "turned": "Turned controls, as bits",
+        "turned2": "Turned controls, second part",
+        "turned3": "Turned controls, third part"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's segaybd.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaybd.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segaybd_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaybd_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segaipt.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaipt.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

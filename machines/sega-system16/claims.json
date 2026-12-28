@@ -1,0 +1,98 @@
+{
+  "machine": "sega-system16",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-system16a",
+      "subject": "system16a",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the runs of checks/system16-mame.ts on this board, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for this board (segas16a.cpp) gives for them: every frame's picture as the monitor shows it, after the last frame the memory in which the processors keep what they read, and, in the runs of the sound, every sample from the third or an earlier one on, of the left or the right speaker. Two draw random tiles, characters and sprites, changed in every frame, one of them with the picture turned half round. Four play the YM2151 and the uPD7751 at random, each alone. One has the 68000 write and read the board's memories, chips and controls, and send the sound processor bytes. The check has 19 runs for the two boards together, 7 of them on this one. Not compared: what the watchdog does, the lamps and the coin counters, which are not described.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for this board (src/mame/sega/segas16a.cpp), built by test/mame.ts and run as the board's sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segas16a.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's segas16a.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segas16a.cpp"
+        }
+      },
+      "check": "system16-mame",
+      "expect": {
+        "unit": "run",
+        "total": 19,
+        "passing": 19
+      }
+    },
+    {
+      "id": "matches-mame-system16b",
+      "subject": "system16b",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the runs of checks/system16-mame.ts on this board, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for this board (segas16b.cpp) gives for them: every frame's picture as the monitor shows it, after the last frame the memory in which the processors keep what they read, and, in the runs of the sound, every sample from the third or an earlier one on, of the left or the right speaker. Four draw random tiles, characters, sprites of every size and shadows, changed in every frame, one of them with the picture turned half round. Four play the YM2151 and the uPD7759 at random, each alone. Four, one for each kind of the board, have the 68000 write and read the board's memories, chips and controls, and send the sound processor bytes. The check has 19 runs for the two boards together, 12 of them on this one. Not compared: the simulated circuit through which MAME can pass the sound of these boards, which is off here, and the watchdog, the lamps and the coin counters, which are not described.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for this board (src/mame/sega/segas16b.cpp), built by test/mame.ts and run as the board's sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segas16b.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's segas16b.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segas16b.cpp"
+        }
+      },
+      "check": "system16-mame",
+      "expect": {
+        "unit": "run",
+        "total": 19,
+        "passing": 19
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "system16a",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), system16a runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that system16a uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs system16a). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "sega-system16-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-system16b",
+      "subject": "system16b",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), system16b runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that system16b uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs system16b). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "sega-system16-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

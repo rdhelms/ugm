@@ -1,0 +1,76 @@
+{
+  "machine": "outrun-board",
+  "name": "Sega Out Run board",
+  "summary": "The arcade board of Out Run and Super Hang-On: two 68000s, a road of its own, sprites that grow and shrink, and stereo sound. It has no program of its own: it runs the ROMs that you supply.",
+  "games": [
+    "Out Run",
+    "Super Hang-On"
+  ],
+  "parts": {
+    "outrun_board": {
+      "name": "Out Run board",
+      "about": "The processors, the picture and the sound.",
+      "members": {
+        "maincpu": "Program ROM",
+        "subcpu": "Second processor's program ROM",
+        "tiles": "Tile ROM",
+        "sprites": "Sprite ROM",
+        "road": "Road ROM",
+        "soundcpu": "Sound program ROM",
+        "pcm": "Sample ROM",
+        "facts": "What the board knows of the game's ROMs",
+        "wiring": "Which control is which switch",
+        "turns": "How the turned controls turn",
+        "ram": "Work memory",
+        "sub_ram": "Second processor's memory",
+        "tile_ram": "Tile maps",
+        "text": "Characters and scrolls",
+        "palette": "Colours",
+        "sprite_ram": "Sprites",
+        "road_ram": "Road",
+        "screen": "Picture",
+        "no_zoom": "Empty: this board has no such ROM",
+        "no_start": "Empty: the mapper starts from nothing",
+        "cpu": "Game processor (68000)",
+        "sub": "Second processor (68000)",
+        "mapper": "Memory mapper (315-5195)",
+        "beam": "Beam",
+        "picture": "Picture chips",
+        "sound": "Sound part",
+        "ports": "Input and output chip (8255)",
+        "adc": "Voltage measurer",
+        "panel": "Cabinet wiring",
+        "panel_more": "Cabinet wiring, further inputs",
+        "axes": "Turned controls",
+        "turned": "Turned controls, as bits",
+        "turned_more": "Turned controls, further bits"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's segaorun.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaorun.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segaorun_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaorun_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's segaipt.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/segaipt.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

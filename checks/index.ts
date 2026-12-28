@@ -194,6 +194,11 @@ import { galaxianMame } from './galaxian-mame.ts';
 import { galaxianSoundMame } from './galaxian-sound-mame.ts';
 import { taitoF2Mame } from './taito-f2-mame.ts';
 import { taitoXMame } from './taito-x-mame.ts';
+import { outrunMame } from './outrun-mame.ts';
+import { system16Mame } from './system16-mame.ts';
+import { hangOnMame } from './hang-on-mame.ts';
+import { xBoardMame } from './x-board-mame.ts';
+import { yBoardMame } from './y-board-mame.ts';
 import { capcom1984Mame } from './capcom-1984-mame.ts';
 import { capcom8bitMame } from './capcom-8bit-mame.ts';
 import { iremM52Mame } from './irem-m52-mame.ts';
@@ -407,6 +412,11 @@ export const CHECKS: Check[] = [
   galaxianSoundMame,
   taitoF2Mame,
   taitoXMame,
+  outrunMame,
+  system16Mame,
+  hangOnMame,
+  xBoardMame,
+  yBoardMame,
   capcom1984Mame,
   capcom8bitMame,
   astrocadeArcadeMame,

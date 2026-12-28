@@ -117,7 +117,16 @@ export const OUTRUN: BoardCheck = {
   sound: (_, right, __, of) => (of === 'FM' ? { first: 2, strobe: 'sound.fm_strobe', signals: [right ? 'sound.fm.right' : 'sound.fm.left'], mix: ([v]) => Math.trunc(Math.fround(Math.fround(v / 32768) * Math.fround(0.43)) * 32767) }
     : { first: 2, strobe: 'sound.pcm_strobe', signals: [right ? 'pcm_right' : 'pcm_left'], mix: ([v]) => (v === 32767 ? v : Math.trunc((v / 32768) * 32767)) }),
   runs: (all) => [pictureRun(all, 'outrun', 1, 20), pictureRun(all, 'shangon', 2, 20), soundRun(all, 'outrun', 'FM', false, 3, 20), soundRun(all, 'shangon', 'FM', true, 4, 20), soundRun(all, 'outrun', 'samples', false, 5, 20), soundRun(all, 'shangon', 'samples', true, 6, 20), busRun(all, 'outrun', 7, 20), busRun(all, 'shangon', 8, 20)],
-  seen: [],
+  seen: [
+    { pictures: '8a1d793c61d429e730e1469a15e2b7d53d8273b11dd0a32f5026b0e25ce107a4', memory: 'c34810900c7aa4098b542ad0a74f8cda7058b1fcdb7e01f4bed47b876949d196' },
+    { pictures: '157158e928f04122694477f55ec59af85e71b3bca8970d1f03e7497873715698', memory: 'd38680716f9bf5d3efe6ece31dec5286ca4b7ae7bcd9d18932ca844f92b2e136' },
+    { pictures: '677216a10e08bef468e77946e2005cb95286ad4292017e9131789dc436f0d483', memory: 'f460ca01df94016a4833a09cbb5532747e67576b2f8430dfc34172e0abbb4c0f', sound: '54ba5892addc8cc4761bc784f45a0e2f129ddeb1632631bffafc714204389b27' },
+    { pictures: '677216a10e08bef468e77946e2005cb95286ad4292017e9131789dc436f0d483', memory: '72ceb4b13685a3f6ca55a1918db0026652b6ee832e496757dbbf12866eb4d01e', sound: '15384eb86a5bb6b4486e517ec43f72304479da2fd2c73890b12491293c2fcee0' },
+    { pictures: '677216a10e08bef468e77946e2005cb95286ad4292017e9131789dc436f0d483', memory: 'f460ca01df94016a4833a09cbb5532747e67576b2f8430dfc34172e0abbb4c0f', sound: '0700c9a4c11b9cfebba5e4cdbe6b9394f746cff876d1139d5bf9703ee6f00683' },
+    { pictures: '677216a10e08bef468e77946e2005cb95286ad4292017e9131789dc436f0d483', memory: '72ceb4b13685a3f6ca55a1918db0026652b6ee832e496757dbbf12866eb4d01e', sound: '59a634d37820d6990546d34950adeb777853fdd6f3325b18e7fb6875314e1f41' },
+    { pictures: '0636207dcd0ddf72e4cee7c482264fef1f839818707853d884838de989425d06', memory: '5f5c9bbc777ef93a2200492de730edb184bacc8fc62dd8bd184e048e227dfe85' },
+    { pictures: '99b491397cffe204747b2a8ec18f05cd0367b383bb4a495e7f623d58d4ae05b0', memory: '5972be301d298b93bf3209be8637ae932b3eb5b2e0b75fcbb25c35bceae8544e' },
+  ],
 };
 
 export const outrunMame = checkOf(OUTRUN);

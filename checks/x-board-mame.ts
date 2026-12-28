@@ -125,7 +125,16 @@ export const X_BOARD: BoardCheck = {
     pictureRun(all, 'aburner2', 1, 20), pictureRun(all, 'thndrbld1', 2, 20), soundRun(all, 'FM', false, 3, 20), soundRun(all, 'FM', true, 4, 20), soundRun(all, 'samples', false, 5, 20), soundRun(all, 'samples', true, 6, 20),
     busRun(all, 'aburner2', 7, 45), busRun(all, 'thndrbld1', 8, 20),
   ],
-  seen: [],
+  seen: [
+    { pictures: '79ea470d019ed198a53e8a7147e26ff31890597e2f77a42c78e5639c5f68f432', memory: 'bf910af6d80834807a5e219a1ab94e1dcf287fbcea523285275cd5121c96d1fb' },
+    { pictures: 'bdf0d10fb52f574efcf4334d122aa0be835638a1bbf1de56a368a75b24ea4a4d', memory: 'bf910af6d80834807a5e219a1ab94e1dcf287fbcea523285275cd5121c96d1fb' },
+    { pictures: '677216a10e08bef468e77946e2005cb95286ad4292017e9131789dc436f0d483', memory: 'c5590c7737c51a65ddb2f668fb9aa4aff2da18533dcc16d0db3b1d7334b2f3f3', sound: '53ddb12fce9e322f37009b25a7cf423d990451be0646b2300b1f9c1a4371615e' },
+    { pictures: '677216a10e08bef468e77946e2005cb95286ad4292017e9131789dc436f0d483', memory: 'c5590c7737c51a65ddb2f668fb9aa4aff2da18533dcc16d0db3b1d7334b2f3f3', sound: '15384eb86a5bb6b4486e517ec43f72304479da2fd2c73890b12491293c2fcee0' },
+    { pictures: '677216a10e08bef468e77946e2005cb95286ad4292017e9131789dc436f0d483', memory: 'c5590c7737c51a65ddb2f668fb9aa4aff2da18533dcc16d0db3b1d7334b2f3f3', sound: 'e2374956df78c3c6760c6e9b493155cfcbbefad09a52356f41a3a42c11948bc4' },
+    { pictures: '677216a10e08bef468e77946e2005cb95286ad4292017e9131789dc436f0d483', memory: 'c5590c7737c51a65ddb2f668fb9aa4aff2da18533dcc16d0db3b1d7334b2f3f3', sound: 'a4de748a50861d845531bbd019cd4aa4ac8d9ad04423e509f0df3d10e11225c4' },
+    { pictures: 'be5816812357b5bba589294b8a5524c40cfedcac3884f84d8f06cb6f6ebfd0ff', memory: 'a0694ff78336998c7913669a71add1aa8e2626f01a3e63ba08e2e3e23f6daf07' },
+    { pictures: '6d62e040b95845ae40e246a01a590f6caadcdd19fd13b950db5ce4ea70ae4d4f', memory: '3df7895a69526ee02ed58f94b8bffcf71ddc9279d9992abaa9cbffe1230ade3e' },
+  ],
 };
 
 export const xBoardMame = checkOf(X_BOARD);

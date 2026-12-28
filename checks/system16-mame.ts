@@ -287,7 +287,27 @@ export const SYSTEM16: BoardCheck = {
     fmRun(all, 'aliensyn', 7, 20), fmRun(all, 'fantzone', 8, 20), fmRun(all, 'shinobi', 9, 20), speechRun(all, 'shinobi', 10, 20), speechRun(all, 'quartet2a', 11, 20), voiceRun(all, 'shinobi5', 12, 40), voiceRun(all, 'aurail', 13, 40), voiceRun(all, 'toryumon', 14, 40),
     busRun(all, 'shinobi5', 15, 20), busRun(all, 'aliensyn', 16, 20), busRun(all, 'fantzn2x', 17, 20), busRun(all, 'ultracin', 18, 20), busRun(all, 'shinobi', 19, 20),
   ],
-  seen: [],
+  seen: [
+    { pictures: 'fdf79e13f4f622806fa42ef015a014ef44ee6a104634ad43f37796faf34fadc5', memory: '283466c38585ec5ef2c5a6b7dedaae94ee398eb2b678f429cd349d310b1c5639' },
+    { pictures: '21e05f475ba9ec7bd2bf8dd7a59155feadb93d848bc561ea6e46246875c567d8', memory: '283466c38585ec5ef2c5a6b7dedaae94ee398eb2b678f429cd349d310b1c5639' },
+    { pictures: '47d4f435c93840311ce8508733e8e681a2c38d13fc2b44cffd8e915d0acfde75', memory: 'c9f4b1b487b950df205bbb87e5e8628a09aac4da85b6e1864a8d3a4c38c8ecd9' },
+    { pictures: '7dd6ff316b35393c127bf53edeea4acd9ba58eaaf5afb42fcb6b0cd0e984cc7f', memory: 'ce31ab727ca7249084ff4a55eddf092411c72ad2aec7a30f9f87790449a6d192' },
+    { pictures: '96caea2f9bf4e58ede73e38108125f07c469b5cb3186cf7074883675cb04c5b3', memory: '454fb3a7a556e025c25f61bbd87527a868dcfb5999361c001d29fa5786c219a4' },
+    { pictures: '9c75061a874815906ffad211551fc36e983ec5cad7d681c1fa040936ef361dcc', memory: '55d95d9a62d2193cea50165dca395665517293ce984d89684563cb5c70ecbf2b' },
+    { pictures: '677216a10e08bef468e77946e2005cb95286ad4292017e9131789dc436f0d483', memory: 'c91203cbd062f244246717244c59b39c547eee98f6fcd5b613e3c2eb31dcfd70', sound: '63333c1b580b834c98b73b171a277f08696b6b2f85bf4adbaeaf19980c74b6c9' },
+    { pictures: '677216a10e08bef468e77946e2005cb95286ad4292017e9131789dc436f0d483', memory: '5ee928d12cc9e01f0582d08bcef7e030d36826485cb77e216c3a6e01bd2c3311', sound: '618943e3aef663ab129ea6d4b6c3e14c7a06e69c4fa934a668e82cea903f016d' },
+    { pictures: '677216a10e08bef468e77946e2005cb95286ad4292017e9131789dc436f0d483', memory: '5ee928d12cc9e01f0582d08bcef7e030d36826485cb77e216c3a6e01bd2c3311', sound: 'cd0b3db85f7295d13c32d3252dd866919d9989d69a8996eceabda1f85e620def' },
+    { pictures: '677216a10e08bef468e77946e2005cb95286ad4292017e9131789dc436f0d483', memory: '5ee928d12cc9e01f0582d08bcef7e030d36826485cb77e216c3a6e01bd2c3311', sound: '15c81e8fff5b9a3132a22b446d56a87d7cfbc6f0211e2043558abc2982b83dfd' },
+    { pictures: '677216a10e08bef468e77946e2005cb95286ad4292017e9131789dc436f0d483', memory: '5ee928d12cc9e01f0582d08bcef7e030d36826485cb77e216c3a6e01bd2c3311', sound: '4e14287d81d5b02fd9fbfa15cb284ed5d6ab6759d65a34167289938d389cebd8' },
+    { pictures: 'c99a1a0e9ed0f1649cfebdb24f179d37a279ffc2d7255c54ed386714abea49ee', memory: 'c91203cbd062f244246717244c59b39c547eee98f6fcd5b613e3c2eb31dcfd70', sound: 'bd13dff15e4ae5beacc5d670757fa5fad45db87a4195834e1d715b8962535df6' },
+    { pictures: 'c99a1a0e9ed0f1649cfebdb24f179d37a279ffc2d7255c54ed386714abea49ee', memory: 'c91203cbd062f244246717244c59b39c547eee98f6fcd5b613e3c2eb31dcfd70', sound: '60eb5269255ad6ee9f9c63438db80288be843f917f6c6b67c770da4a09d4d44d' },
+    { pictures: 'c99a1a0e9ed0f1649cfebdb24f179d37a279ffc2d7255c54ed386714abea49ee', memory: 'c91203cbd062f244246717244c59b39c547eee98f6fcd5b613e3c2eb31dcfd70', sound: '6d8af859b5ec4dcb995455e8d1b04585404be66b2826bff46ce48bea9a378282' },
+    { pictures: '16b0ee2788385638300314cc1802ef7c3c64b6075e98ab39f2514a40c45eb083', memory: '8c7faaf93783064d69f31cf074cea8b84b5ba418edc763833c7deb5a9a17ed8c' },
+    { pictures: 'ddd454cd0c73e6e18ea36ca870bef7f79072d483b8465164216e561b416b7409', memory: '7d9b1c84bb2d0d444675c46d88f13108431908d293254e066bdace7a24e5ed06' },
+    { pictures: '5db8ff2a3fe3a0f72efc9fd4a8e76f8b902f1881c0f8b9a1d1e6f458652d0464', memory: '46015bed8902f8a9e44b87d0013d2088db4d24ae6325a9491467ccc6409fe8c7' },
+    { pictures: 'b5839a4d97eefe9f4529f4b28e26a6e614e320248ba831a6ce268634b9ec3c10', memory: 'e03d2a064b8c8bc97c5fa757c30574775a47726251f29eaad2462988f0482e1a' },
+    { pictures: 'db8cd0bc64147f1c53cda246ae90030c3450cfd58f6155c1dfe5dca9805b0d64', memory: 'cbccd0dccf6a07e0a17877a7d3f8548c3d5759bb6918254ddf12fc3ed8f1b0b6' },
+  ],
 };
 
 export const system16Mame = checkOf(SYSTEM16);
