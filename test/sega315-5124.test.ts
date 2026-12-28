@@ -9,7 +9,7 @@
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256 } from '../src/index.ts';
 import { MAME_REVISION, MAME_SEEN, RUNS, type Command } from '../checks/sega315-5124-mame.ts';
@@ -38,8 +38,10 @@ async function oracle(): Promise<string | null> {
     assert.equal(sha256(bytes), hash, `MAME's ${path} at the revision this check was written for`);
     writeFileSync(join(dir, name), bytes);
   }
-  execFileSync('c++', ['-O2', '-std=c++17', `-I${join(root, 'test', 'sega315-5124-oracle')}`, `-I${dir}`, '-o', exe,
+  const part = `${exe}.${process.pid}`; // the tests of this file may run at the same time
+  execFileSync('c++', ['-O2', '-std=c++17', `-I${join(root, 'test', 'sega315-5124-oracle')}`, `-I${dir}`, '-o', part,
     join(root, 'test', 'sega315-5124-oracle.cpp'), join(dir, '315_5124.cpp'), join(dir, 'sound', 'sn76496.cpp')]);
+  renameSync(part, exe);
   return exe;
 }
 
