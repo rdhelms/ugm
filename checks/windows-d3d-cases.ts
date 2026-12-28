@@ -25,7 +25,7 @@ const [VIEW, PROJECTION, TEXTURE0, WORLD] = [2, 3, 16, 256];
 const MANAGED = 1;
 
 const SIDE = 48;
-class On {
+export class On {
   readonly p: Program;
   readonly direct3d: There;
   readonly device: There;

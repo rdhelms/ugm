@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { wav } from '../checks/scratch-projects.ts';
+import { On } from '../checks/windows-d3d-cases.ts';
 import { libraries, Program, words, type There } from '../checks/windows-program.ts';
 import { Session, type RunOutput } from '../src/index.ts';
 import { wasm } from '../src/wasm.ts';
@@ -132,6 +133,21 @@ test('Windows PC: what OpenGL draws comes to a window when the program shows it'
   assert.notEqual(colour(before, 10, 190), 'ff0000');
   const after = last(s.run(SECOND));
   assert.deepEqual([colour(after, 10, 190), colour(after, 10, 10), colour(after, 310, 190), colour(after, 159, 100), colour(after, 160, 100)], ['ff0000', '0000ff', '0000ff', 'ff0000', '0000ff']);
+});
+
+test('Windows PC: what Direct3D draws comes to a window, as large as that is, when the program shows it', async () => {
+  const p = new Program(known);
+  const on = new On(p);                                // a picture of 48 by 48 dots, for a window of 64 by 64
+  on.wipe(0x0000FF);
+  on.do('Clear', 1, words(0, 24, 24, 48), 1, 0xFF0000, 0, 0); // the lower left quarter
+  p.call('Sleep', 1500);
+  on.do('Present', 0, 0, 0, 0);
+  p.call('Sleep', 60_000);
+  const s = await running(p.build());
+  const before = last(s.run(SECOND));
+  assert.notEqual(colour(before, 2, 62), 'ff0000');
+  const after = last(s.run(SECOND));
+  assert.deepEqual([colour(after, 2, 62), colour(after, 2, 2), colour(after, 62, 62), colour(after, 30, 34), colour(after, 34, 34)], ['ff0000', '0000ff', '0000ff', 'ff0000', '0000ff']);
 });
 
 test('Windows PC: a program that cannot go on says why, and one that ended says so', async () => {

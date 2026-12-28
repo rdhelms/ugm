@@ -28,6 +28,7 @@ import { firstArm, mostly, oddsOf, worthAlways, worthBoth, worthSkipping, type O
 import { PASSING } from './trace.ts';
 import type { Saw } from './closure.ts';
 import { Analysis, fnWidth, forChildren, guards, hostReads, isLeaf, readBeforeWritten, type Literal } from './analysis.ts';
+import { copyBytes } from './zeros.ts';
 
 // ----- the operations on pairs that the host computes ----------------------------------------------------------
 
@@ -2439,7 +2440,9 @@ export class WasmMachine implements Executor {
 
   held(): Held {
     const h = this.holds();
-    return { ...h, memory: h.memory.slice() };
+    const memory = new Uint8Array(h.memory.length);
+    copyBytes(h.memory, memory);
+    return { ...h, memory };
   }
 
   // What `held` gives, whose memory is the machine's own.
@@ -2453,7 +2456,7 @@ export class WasmMachine implements Executor {
 
   hold(h: Held): void {
     if (h.memory.byteLength !== this.layout.bytes) throw new Error('what a machine of another module held');
-    new Uint8Array(this.ex.memory.buffer).set(h.memory);
+    copyBytes(h.memory, new Uint8Array(this.ex.memory.buffer, 0, h.memory.length));
     for (const [name, value] of h.globals) (this.ex[name] as WebAssembly.Global).value = value;
     this.stale.value = 1;
     this.changed.value = -1n;

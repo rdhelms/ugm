@@ -14,7 +14,7 @@ import { RESULTS } from './windows-results.ts';
 
 export const SOURCES = [
   'webassembly/float', 'lua/elementary', 'deflate/inflate', 'x86/x86', ...['windows-pc', 'memory', 'calls', 'files', 'loader', 'base', 'storage', 'texts', 'windows', 'messages', 'user', 'objects', 'blitter', 'shapes', 'fonts', 'draw', 'screen',
-    'dialogs', 'menus', 'directx', 'audio', 'others', 'hooks', 'images', 'crt', 'crt-texts', 'crt-numbers', 'crt-reals', 'crt-files', 'crt-time', 'api', 'gl-lists', 'gl', 'gl-shapes', 'raster', 'gl-textures', 'gl-windows', 'gl-curves', 'glu'].map((f) => `windows-pc/${f}`),
+    'dialogs', 'menus', 'directx', 'audio', 'others', 'hooks', 'images', 'crt', 'crt-texts', 'crt-numbers', 'crt-reals', 'crt-files', 'crt-time', 'api', 'gl-lists', 'gl', 'direct3d', 'direct3d-draw', 'gl-shapes', 'raster', 'gl-textures', 'gl-windows', 'gl-curves', 'glu'].map((f) => `windows-pc/${f}`),
 ].map((f) => `machines/${f}.ugm`);
 const [TICKS_MS, STEP_MS, LONGEST_MS] = [3200, 5, 2000];
 const ENDED = 4n;

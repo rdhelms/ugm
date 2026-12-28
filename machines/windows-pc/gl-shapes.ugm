@@ -1,5 +1,5 @@
 // OpenGL's shapes: the matrices that a corner's place goes through, light, fog, and what becomes of points, lines and polygons until
-// raster.ugm draws them. Direct3D's shapes go the same way from shape_step on.
+// raster.ugm draws them. Direct3D's shapes (direct3d-draw.ugm) go the same way from shape_step on.
 
 extend windows_pc {
   // ----- matrices ---------------------------------------------------------------------------------------------------
@@ -225,10 +225,14 @@ extend windows_pc {
   }
   fn in_fog(c: u32, i: u32, left: u32) -> u32 { return f32_add(f32_mul(c, left), f32_mul(f32_part(gs[G_FOG_COLOR + i]), f32_sub(ONE_32, left))); }
   // How much of a colour fog leaves at a distance.
+  reg fog_way: u32;            // as GL_FOG_MODE has it
+  reg fog_from: u32;
+  reg fog_to: u32;
+  reg fog_thick: u32;
   fn fog_left(d: u32) -> u32 {
-    let k_: u32 = f32_mul(gs[G_FOG_DENSITY], d);
-    match gs[G_FOG_MODE] {
-      0x2601 => { return f32_part(f32_div(f32_sub(gs[G_FOG_END], d), f32_sub(gs[G_FOG_END], gs[G_FOG_START]))); }
+    let k_: u32 = f32_mul(fog_thick, d);
+    match fog_way {
+      0x2601 => { return f32_part(f32_div(f32_sub(fog_to, d), f32_sub(fog_to, fog_from))); }
       0x800 => { return f32_part(f32_from_f64(f64_exp_of(f64_neg(f64_from_f32(k_))))); }
       _ => { return f32_part(f32_from_f64(f64_exp_of(f64_neg(f64_from_f32(f32_mul(k_, k_)))))); }
     }
@@ -564,7 +568,7 @@ extend windows_pc {
         pg_state = pg_code == 0 ? 2 : 1;
       }
       1 => { if pg_kind == 2 { cut_line(); } else { cut_polygon(); } if pg_n < zext(pg_kind, 32) { pg_kind = 0; } else if pg_code == 0 { pg_state = 2; } }
-      2 => { place_corners(); pg_state = 3; }
+      2 => { if placed == 0 { place_corners(); } pg_state = 3; }
       3 => { face_shape(); }
       _ => { draw_part(); }
     }

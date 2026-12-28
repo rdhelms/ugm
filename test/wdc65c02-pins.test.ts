@@ -34,7 +34,7 @@ class Bench {
   readonly m = new Machine(design);
 
   constructor(code: number[], regs: Record<string, number> = {}) {
-    const ram = this.m.mems[this.m.memSlot('m')];
+    const ram = this.m.mems[this.m.memSlot('m')] as bigint[];
     ram.fill(BigInt(NOP));
     code.forEach((b, k) => (ram[0x200 + k] = BigInt(b)));
     [0x00, 0x90, 0x00, 0xa0, 0x00, 0xb0].forEach((b, k) => (ram[0xfffa + k] = BigInt(b)));

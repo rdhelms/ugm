@@ -29,6 +29,7 @@ import { writtenIn } from './analysis.ts';
 import type { Design } from './ir.ts';
 import { WRITTEN_BLOCK, type Executor } from './executor.ts';
 import type { Session, VideoFrame } from './host.ts';
+import { allZero } from './zeros.ts';
 
 // The elements of a memory compared, kept and set as one.
 export const CHUNK = 256;
@@ -89,7 +90,7 @@ export class Rewind {
       for (let at = 0; at < x.size; at += BLOCK) {
         const n = Math.min(BLOCK, x.size - at);
         m.copyMemory(slot, this.scratch.subarray(0, n), at);
-        cells.set(this.scratch.subarray(0, n), at);
+        if (!allZero(this.scratch.subarray(0, n))) cells.set(this.scratch.subarray(0, n), at);
       }
       return cells;
     });

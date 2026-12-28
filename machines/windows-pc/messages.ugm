@@ -284,6 +284,7 @@ extend windows_pc {
     return msg >= arg(2) && msg <= arg(3);
   }
   // What a window has to draw, and the timers: they come when nothing else is there.
+  reg looked_at: u64;          // the tick at which a program last looked for a message and there was none
   proc seldom_message(peek: u1) {
     let takes: u1 = peek == 0 || arg(4)[0] == 1;
     for i: u32 in 1..WINDOWS {
@@ -330,8 +331,15 @@ extend windows_pc {
       }
     }
     if peek == 1 {
-      // A program that only looks, again and again, lets others run.
+      // A program that only looks, again and again, lets others run. When there are none the computer rests, for three times as long as
+      // the program worked since it last looked, and no longer than a fifth of a millisecond.
       turn_due = threads_n > 1;
+      var others: u1 = 0;
+      for i: u32 in 0..THREADS { if i != thread && th_state[i] == TH_READY && th_held[i] == 0 { others = 1; } }
+      let since_n: u64 = ticks_n - looked_at;
+      let n: u32 = others == 1 ? 0 : (since_n < 1000 ? min(since_n[31:0] * 3, TICKS_MS / 5) : TICKS_MS / 5);
+      rest_n = n[15:0];
+      looked_at = ticks_n + zext(n, 64);
       give(0);
     } else {
       th_n[thread] = 0;

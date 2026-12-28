@@ -1,7 +1,7 @@
-// Runs the programs of checks/windows-cases.ts and checks/windows-gl-cases.ts on Microsoft's Windows, on a computer that has it:
-// `node test/windows-original.ts` requires of every case the result that checks/windows-results.ts or checks/windows-gl-results.ts
-// has, and `node test/windows-original.ts FOLDER` writes what each program tells to a file of FOLDER instead, and those results to
-// FOLDER/windows-results.ts and FOLDER/windows-gl-results.ts.
+// Runs the programs of checks/windows-cases.ts, checks/windows-gl-cases.ts and checks/windows-d3d-cases.ts on Microsoft's Windows, on a
+// computer that has it: `node test/windows-original.ts` requires of every case the result that checks/windows-results.ts,
+// checks/windows-gl-results.ts or checks/windows-d3d-results.ts has, and `node test/windows-original.ts FOLDER` writes what each
+// program tells to a file of FOLDER instead, and those results to files of FOLDER with these names.
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -9,8 +9,11 @@ import { release, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { program, SHEETS } from '../checks/windows-cases.ts';
+import { DIRECT3D } from '../checks/windows-d3d-cases.ts';
+import { TOLD as DIRECT3D_TOLD } from '../checks/windows-d3d-results.ts';
 import { OPENGL } from '../checks/windows-gl-cases.ts';
-import { lessened, lines, toldOnWindows } from '../checks/windows-opengl.ts';
+import { TOLD as OPENGL_TOLD } from '../checks/windows-gl-results.ts';
+import { lessened, lines, toldOnWindows } from '../checks/windows-pictures.ts';
 import { libraries, OUT, type Program, type Sheet } from '../checks/windows-program.ts';
 import { resultsOf } from '../checks/windows-recorded.ts';
 import { RESULTS } from '../checks/windows-results.ts';
@@ -48,16 +51,17 @@ for (const sheet of SHEETS) {
   });
   results[sheet.name] = resultsOf(is.p, is.told);
 }
-const pictures: Record<string, string[]> = {};
-for (const sheet of OPENGL) {
+const PICTURES = [['gl', OPENGL, OPENGL_TOLD], ['d3d', DIRECT3D, DIRECT3D_TOLD]] as const;
+const pictures: Record<string, Record<string, string[]>> = { gl: {}, d3d: {} };
+for (const [api, sheets, kept] of PICTURES) for (const sheet of sheets) {
   const is = await told(sheet, async (p, told) => {
-    const [got, kept] = [lessened(p, told), lessened(p, await toldOnWindows(p, sheet.name))];
-    return p.cases.filter((c) => c.to > got.length || !Buffer.from(got.subarray(c.from, c.to)).equals(kept.subarray(c.from, c.to))).map((c) => c.name);
+    const [got, before] = [lessened(p, told), lessened(p, await toldOnWindows(p, kept[sheet.name]))];
+    return p.cases.filter((c) => c.to > got.length || !Buffer.from(got.subarray(c.from, c.to)).equals(before.subarray(c.from, c.to))).map((c) => c.name);
   });
-  pictures[sheet.name] = lines(deflateRawSync(lessened(is.p, is.told), { level: 9 }));
+  pictures[api][sheet.name] = lines(deflateRawSync(lessened(is.p, is.told), { level: 9 }));
 }
 if (folder) {
   const rows = (of: Record<string, (string | null)[]>): string => Object.entries(of).map(([name, of]) => `  '${name}': [\n${of.map((r) => `    ${r === null ? 'null' : `'${r}'`},\n`).join('')}  ],\n`).join('');
   writeFileSync(join(folder, 'windows-results.ts'), `// What each case of each program of windows-cases.ts told on Microsoft's Windows (windows-recorded.ts).\nexport const RESULTS: Record<string, (string | null)[]> = {\n${rows(results)}};\n`);
-  writeFileSync(join(folder, 'windows-gl-results.ts'), `// What each program of windows-gl-cases.ts told on Microsoft's Windows (windows-opengl.ts).\nexport const TOLD: Record<string, string[]> = {\n${rows(pictures)}};\n`);
+  for (const [api] of PICTURES) writeFileSync(join(folder, `windows-${api}-results.ts`), `// What each program of windows-${api}-cases.ts told on Microsoft's Windows (windows-pictures.ts).\nexport const TOLD: Record<string, string[]> = {\n${rows(pictures[api])}};\n`);
 }

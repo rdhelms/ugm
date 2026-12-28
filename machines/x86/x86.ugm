@@ -21,6 +21,7 @@
 //   CLOCKS      with TICK 1: 0, a tick runs one instruction; n from 1, a tick runs the instructions that n clocks hold.
 //   RAM_BITS, ROM_BITS  with TICK 1, the memories that the container gives: `ram` of 2^RAM_BITS bytes and `rom` of
 //               2^ROM_BITS bytes.
+//   PAGE_BITS   with TICK 1, the bits of a page's number in `pages`: at least RAM_BITS - 12 and ROM_BITS - 12.
 //
 // Sources: the Intel 8086 Family User's Manual (October 1979) for the instruction set of generation 0, its flags and
 // its bus cycle; the Intel 80386 Programmer's Reference Manual (1986) for what generation 3 adds and changes, and the
@@ -160,7 +161,7 @@ fn zeros_before64(x: u64) -> u7 same_as i64.clz {
   return n;
 }
 
-component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: u2 = 0, TICK: u1 = 0, CLOCKS: u8 = 0, RAM_BITS: u5 = 1, ROM_BITS: u5 = 1) {
+component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: u2 = 0, TICK: u1 = 0, CLOCKS: u8 = 0, RAM_BITS: u5 = 1, ROM_BITS: u5 = 1, PAGE_BITS: u8 = 14) {
   in din: u(8 << BUS); // what memory, a port or the interrupting device drives on the data bus, taken as a cycle ends
   in ready: u1;        // READY: a cycle's last T-state ends only in a clock in which this is 1
   in bs16: u1;         // BS16: the device answering the cycle takes 2 bytes of the bus at a time (sampled with READY)
@@ -550,7 +551,8 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   // TICK 1 ("One tick is one instruction"): the memories that the container gives, and the map of its physical pages.
   mem ram: u8[1 << RAM_BITS];
   mem rom: u8[1 << ROM_BITS];
-  mem pages: u16[TICK * ((1 << (ADDR - 12)) - 1) + 1];
+  mem pages: u(PAGE_BITS + 2)[TICK * ((1 << (ADDR - 12)) - 1) + 1];
+  const PLACE: u8 = PAGE_BITS + 12;   // the bits of a place in one of these memories
   reg q_old: u1;           // the queue is emptied as the instruction ends
   reg credit: u25;         // with CLOCKS, the clocks (two's complement) that the processor may yet run in this tick
 
@@ -1744,8 +1746,8 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       return;
     }
     if TICK == 1 && (k == MEMR || k == MEMW) {
-      let at: u28 = direct_at(s, off, zext(n, 5), k == MEMW);
-      if at[27:26] != 0 {
+      let at: u(PLACE + 2) = direct_at(s, off, zext(n, 5), k == MEMW);
+      if at[PLACE + 1:PLACE] != 0 {
         rbuf = 0;
         if k == MEMR {
           rbuf = direct_wide(at, zext(n, 5))[W - 1:0];
@@ -4180,8 +4182,8 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
         fpend = cat(res[86], fl);
       }
     }
-    let at: u28 = fdirect(1);
-    if at[27:26] != 0 {
+    let at: u(PLACE + 2) = fdirect(1);
+    if at[PLACE + 1:PLACE] != 0 {
       direct_put(at, fbytes(), fbuf);
       fstore_end();
       finish();
@@ -4196,7 +4198,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     return zext(fnw[2:0], 5) << 1;
   }
 
-  fn fdirect(w: u1) -> u28 {
+  fn fdirect(w: u1) -> u(PLACE + 2) {
     let last: u(W) = ea + zext(fbytes(), W) - 2;
     if TICK == 0 || fenvop() == 1 || linear(eseg, ea)[0] == 1 || last < ea || adr(last) != last || seg_bad(eseg, ea, 2, w) == 1 || seg_bad(eseg, last, 2, w) == 1 {
       return 0;
@@ -4465,8 +4467,8 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       } else if fstoring() == 1 {
         fstore_begin();
       } else {
-        let at: u28 = fdirect(0);
-        if at[27:26] != 0 {
+        let at: u(PLACE + 2) = fdirect(0);
+        if at[PLACE + 1:PLACE] != 0 {
           fbuf = direct_wide(at, fbytes());
           fload_end();
           finish();
@@ -7515,9 +7517,9 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   // cost) come to less than n a tick. An instruction that takes more than is left runs, and the ticks after it make up
   // for it. A tick in which the processor waits for the container's answer to an access counts for no clocks.
   //
-  // Memory: physical page p (4 KiB) is what entry p of `pages` says: bits 15-14 its kind, 0 the container's (an
-  // access to it is made through the pins, below), 1 RAM: page bits 13-0 of `ram` (written as well as read), 2 ROM:
-  // page bits 13-0 of `rom` (a write to it changes nothing); the container fills `pages`.
+  // Memory: physical page p (4 KiB) is what entry p of `pages` says: its two highest bits its kind, 0 the
+  // container's (an access to it is made through the pins, below), 1 RAM: the page of `ram` that the other bits say (written
+  // as well as read), 2 ROM: such a page of `rom` (a write to it changes nothing); the container fills `pages`.
   //
   // An access that the container answers (a port, an interrupt acknowledge, memory of kind 0, a code fetch from it)
   // is a cycle on the pins, of the bytes of one piece (see bus), or, when the container says that it takes fewer bytes
@@ -7529,43 +7531,43 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   const STEPS: u7 = 64;
 
   fn page_kind(pa: u32) -> u2 {
-    return pages[pa[ADDR - 1:12]][15:14];
+    return pages[pa[ADDR - 1:12]][PAGE_BITS + 1:PAGE_BITS];
   }
 
   // The byte that is k bytes after `at` (page and offset) in the memory of a page of kind 1 or 2.
-  fn direct8(kind: u2, at: u26, k: u26) -> u8 {
+  fn direct8(kind: u2, at: u(PLACE), k: u(PLACE)) -> u8 {
     return kind == 1 ? ram[at[RAM_BITS - 1:0] + k[RAM_BITS - 1:0]] : rom[at[ROM_BITS - 1:0] + k[ROM_BITS - 1:0]];
   }
 
   // The n bytes (1 to 4, within a doubleword) from physical address pa, low byte first.
   fn direct_read(pa: u32, n: u3) -> u32 {
-    let e: u16 = pages[pa[ADDR - 1:12]];
-    let at: u26 = cat(e[13:0], pa[11:0]);
+    let e: u(PAGE_BITS + 2) = pages[pa[ADDR - 1:12]];
+    let at: u(PLACE) = cat(e[PAGE_BITS - 1:0], pa[11:0]);
     var v: u32 = 0;
     for k: u3 in 0..4 {
       if k < n {
-        v = v | (zext(direct8(e[15:14], at, zext(k, 26)), 32) << (zext(k, 6) * 8));
+        v = v | (zext(direct8(e[PAGE_BITS + 1:PAGE_BITS], at, zext(k, PLACE)), 32) << (zext(k, 6) * 8));
       }
     }
     return v;
   }
 
   proc direct_write(pa: u32, n: u3, v: u32) {
-    let e: u16 = pages[pa[ADDR - 1:12]];
-    let at: u26 = cat(e[13:0], pa[11:0]);
-    if e[15:14] == 1 {
+    let e: u(PAGE_BITS + 2) = pages[pa[ADDR - 1:12]];
+    let at: u(PLACE) = cat(e[PAGE_BITS - 1:0], pa[11:0]);
+    if e[PAGE_BITS + 1:PAGE_BITS] == 1 {
       for k: u3 in 0..4 {
         if k < n {
-          ram[at[RAM_BITS - 1:0] + zext(k, 26)[RAM_BITS - 1:0]] = (v >> (zext(k, 6) * 8))[7:0];
+          ram[at[RAM_BITS - 1:0] + zext(k, PLACE)[RAM_BITS - 1:0]] = (v >> (zext(k, 6) * 8))[7:0];
         }
       }
     }
   }
 
   // Where the n bytes at offset `off` of segment s are, when an access to them (w: a write) can be made at once: when they
-  // lie in one page whose entry of the TLB permits it. Bits 27-26 are the page's kind, 0 when the access cannot be made
-  // at once, and bits 25-0 the place in the memory of that kind.
-  fn direct_at(s: u3, off: u(W), n: u5, w: u1) -> u28 {
+  // lie in one page whose entry of the TLB permits it. The two highest bits are the page's kind, 0 when the access cannot
+  // be made at once, and the others the place in the memory of that kind.
+  fn direct_at(s: u3, off: u(W), n: u5, w: u1) -> u(PLACE + 2) {
     let la: u32 = linear(s, off);
     if zext(la[11:0], 13) + zext(n, 13) > 4096 || (paging() == 1 && tlb_ok(la, w, cpl == 3 && s != NOSEG) == 0) {
       return 0;
@@ -7575,8 +7577,8 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   }
 
   // The 4 bytes at such a place, low byte first, and the n (0 to 10).
-  fn direct4(at: u28) -> u32 {
-    if at[27:26] == 1 {
+  fn direct4(at: u(PLACE + 2)) -> u32 {
+    if at[PLACE + 1:PLACE] == 1 {
       let a: u32 = zext(at[RAM_BITS - 1:0], 32);
       return cat(ram[a + 3], ram[a + 2], ram[a + 1], ram[a]);
     }
@@ -7584,9 +7586,9 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     return cat(rom[a + 3], rom[a + 2], rom[a + 1], rom[a]);
   }
 
-  fn direct_wide(at: u28, n: u5) -> u80 {
+  fn direct_wide(at: u(PLACE + 2), n: u5) -> u80 {
     if n == 0 { return 0; }
-    if n == 1 { return zext(direct8(at[27:26], at[25:0], 0), 80); }
+    if n == 1 { return zext(direct8(at[PLACE + 1:PLACE], at[PLACE - 1:0], 0), 80); }
     let v: u32 = direct4(at);
     if n == 4 { return zext(v, 80); }
     if n < 4 { return n == 2 ? zext(v[15:0], 80) : zext(v[23:0], 80); }
@@ -7596,8 +7598,8 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   }
 
   // Writes n bytes there: 1, 2, 4, 8 or 10.
-  proc direct_put(at: u28, n: u5, v: u80) {
-    if at[27:26] == 1 {
+  proc direct_put(at: u(PLACE + 2), n: u5, v: u80) {
+    if at[PLACE + 1:PLACE] == 1 {
       let a: u32 = zext(at[RAM_BITS - 1:0], 32);
       if n == 1 {
         ram[a] = v[7:0];
@@ -7663,8 +7665,8 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
         }
         if pf_fault == 0 {
           let pa: u32 = masked(paging() == 1 ? tlb_phys(la) : la);
-          let e: u16 = pages[pa[ADDR - 1:12]];
-          if e[15:14] == 0 {
+          let e: u(PAGE_BITS + 2) = pages[pa[ADDR - 1:12]];
+          if e[PAGE_BITS + 1:PAGE_BITS] == 0 {
             set_cycle(pa, lane_of(pa), 4 - zext(pa[1:0], 3));
             bk = CODE;
             pins_ask();
@@ -7672,10 +7674,10 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
             q_old = 1;
             let left: u13 = 4096 - zext(pa[11:0], 13);
             let n: u4 = left < 8 ? left[3:0] : 8;
-            let at: u26 = cat(e[13:0], pa[11:0]);
+            let at: u(PLACE) = cat(e[PAGE_BITS - 1:0], pa[11:0]);
             for k: u4 in 0..8 {
               if k < n {
-                q[qh + qn[QUEUE_BITS - 1:0]] = direct8(e[15:14], at, zext(k, 26));
+                q[qh + qn[QUEUE_BITS - 1:0]] = direct8(e[PAGE_BITS + 1:PAGE_BITS], at, zext(k, PLACE));
                 qn = qn + 1;
               }
             }
@@ -7691,7 +7693,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
 
   // Where the instruction at CS:ip is (direct_at), when `decode_whole` can decode it: at an instruction boundary with nothing
   // pending, when the most bytes that it can take lie within CS's limit and one page.
-  fn decode_at() -> u28 {
+  fn decode_at() -> u(PLACE + 2) {
     if es != OPCODE || seg_ov != 0 || rep != 0 || len != 0 || ext != 0 || qn != 0 || pf_fault == 1 || nmi_pending == 1 || trap == 1 ||
       (intr == 1 && flags[9] == 1 && inhibit == 0) || zext(ip, 33) + zext(AT_ONCE, 33) > zext(slim[CS], 33) {
       return 0;
@@ -7700,17 +7702,17 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   }
 
   // An instruction of at most four prefixes (0Fh among them) decoded in one step, as the steps of `decode` leave it.
-  proc decode_whole(at: u28) {
+  proc decode_whole(at: u(PLACE + 2)) {
     begin_instruction();
     tf_start = flags[8];
     afresh();
     var n: u5 = 0;
-    var b: u8 = direct8(at[27:26], at[25:0], 0);
+    var b: u8 = direct8(at[PLACE + 1:PLACE], at[PLACE - 1:0], 0);
     for j: u3 in 0..4 {
       if is_prefix3(b) == 1 {
         prefix3(b);
         n = n + 1;
-        b = direct8(at[27:26], at[25:0], zext(n, 26));
+        b = direct8(at[PLACE + 1:PLACE], at[PLACE - 1:0], zext(n, PLACE));
       }
     }
     if is_prefix3(b) == 0 {
@@ -7718,24 +7720,24 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       op = b;
       modrm = 0;
       if has_modrm(b) == 1 {
-        modrm = direct8(at[27:26], at[25:0], zext(n, 26));
+        modrm = direct8(at[PLACE + 1:PLACE], at[PLACE - 1:0], zext(n, PLACE));
         n = n + 1;
         let m: u2 = ext == 1 && op >= 0x20 && op <= 0x26 ? 3 : modrm[7:6];
         var base: u3 = modrm[2:0];
         if a32 == 1 && m != 3 && base == 4 {
-          sib = direct8(at[27:26], at[25:0], zext(n, 26));
+          sib = direct8(at[PLACE + 1:PLACE], at[PLACE - 1:0], zext(n, PLACE));
           n = n + 1;
           base = sib[2:0];
         }
         let size: u5 = m == 1 ? 1 : (m == 2 || (m == 0 && base == (a32 == 1 ? 5 : 6)) ? (a32 == 1 ? 4 : 2) : 0);
-        let v: u(W) = direct_wide(cat(at[27:26], at[25:0] + zext(n, 26)), size)[W - 1:0];
+        let v: u(W) = direct_wide(cat(at[PLACE + 1:PLACE], at[PLACE - 1:0] + zext(n, PLACE)), size)[W - 1:0];
         disp = size == 1 ? sext(v[7:0], W) : v;
         n = n + size;
         compute_ea();
       }
       need = imm_size(op, fld());
       got = need;
-      imm = direct_wide(cat(at[27:26], at[25:0] + zext(n, 26)), zext(need, 5))[W + 15:0];
+      imm = direct_wide(cat(at[PLACE + 1:PLACE], at[PLACE - 1:0] + zext(n, PLACE)), zext(need, 5))[W + 15:0];
       n = n + zext(need, 5);
       es = EXEC;
       st = 0;
@@ -7880,8 +7882,8 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       if es == WAITBUS {
         answer();
       } else if es != EXEC {
-        let at: u28 = decode_at();
-        if at[27:26] != 0 {
+        let at: u(PLACE + 2) = decode_at();
+        if at[PLACE + 1:PLACE] != 0 {
           decode_whole(at);
         } else {
           refill();

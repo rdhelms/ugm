@@ -1,4 +1,4 @@
-// The smaller libraries: shell32, shlwapi, version, imm32, comctl32, comdlg32, advapi32 with its registry, ole32, ws2_32 and oleaut32.
+// The smaller libraries: shell32, shlwapi, version, imm32, comctl32, comdlg32, advapi32 with its registry, ole32, ws2_32, oleaut32, winspool and mpr.
 
 extend windows_pc {
   proc other_call() {
@@ -146,7 +146,10 @@ extend windows_pc {
       ImmGetCompositionString | ImmGetContext | ImmGetDefaultIMEWnd | ImmGetOpenStatus | ImmIsIME | ImmAssociateContext => { give(0); }
       ImmGetVirtualKey => { give(0xE5); }
       ImmReleaseContext | ImmSetOpenStatus | ImmDisableIME | ImmSetCompositionWindow | ImmNotifyIME | ImmGetConversionStatus | ImmSetConversionStatus => { give(1); }
-      GetOpenFileName | GetSaveFileName | ChooseColor | ChooseFont | CommDlgExtendedError => { give(0); }
+      GetOpenFileName | GetSaveFileName | ChooseColor | ChooseFont => { cd_error = 0; give(0); }
+      PrintDlg | PageSetupDlg => { cd_error = 0x1008; give(0); }                     // there is no printer
+      CommDlgExtendedError => { give(cd_error); }
+      SHGetDesktopFolder => { p32(p, 0); give(0x80004005); }
       _ => { no_call(); }
     }
   }
@@ -263,6 +266,18 @@ extend windows_pc {
   // ----- ole32 and ws2_32 -------------------------------------------------------------------------------------------
 
   fn other_order(v: u32) -> u32 { return cat(v[7:0], v[15:8], v[23:16], v[31:24]); }
+  // No printer is there, and no disk of another computer.
+  reg cd_error: u32;
+  proc printer_call() {
+    match call {
+      EnumPrinters => { p32(arg(5), 0); p32(arg(6), 0); give(1); }
+      OpenPrinter => { p32(arg(1), 0); fail(0, 1801); }
+      ClosePrinter => { fail(0, 6); }
+      DocumentProperties => { give(NEVER); }
+      GetDefaultPrinter => { fail(0, 2); }
+      _ => { give(2250); }
+    }
+  }
   proc net_call() {
     let p: u32 = arg(0);
     match call {

@@ -1,4 +1,4 @@
-// What each program of windows-gl-cases.ts told on Microsoft's Windows (windows-opengl.ts).
+// What each program of windows-gl-cases.ts told on Microsoft's Windows (windows-pictures.ts).
 export const TOLD: Record<string, string[]> = {
   'OpenGL: what a program is told': [
     '7VXLTsJAFL1DWxxhM0sSYzILF64I8AFKfISQgCsT3TUVRm2CLSlFWbhg4eeZ+EsGEMKMZR5QUpt4k5vhMueeOXOm7XT9XhSOwseYXobRMIy82A8DyF+0rtq0',

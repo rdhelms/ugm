@@ -40,8 +40,12 @@ extend windows_pc {
       automation_call();
     } else if call < FIRST_OPENGL32 {
       glu_call();
-    } else {
+    } else if call < FIRST_D3D8 {
       gl_call();
+    } else if call < FIRST_WINSPOOL {
+      direct3d_call();
+    } else {
+      printer_call();
     }
   }
   proc no_call() {
@@ -545,15 +549,15 @@ extend windows_pc {
         let a: u32 = arg(0) & 0xFFFFF000;
         let i: u32 = area_of(a);
         let p: u32 = arg(1);
-        let e: u16 = pages[a >> 12];
-        let used: u1 = e[14] == 1 || e == PAGE_READY || (a >= HEAP_BASE && a < heap_top);
+        let e: u20 = pages[a >> 12];
+        let used: u1 = e[18] == 1 || e == PAGE_READY || (a >= HEAP_BASE && a < heap_top);
         var n: u32 = 1;
         if i < AREAS { n = area_n[i] - ((a - area_at[i]) >> 12); }
         var alike: u32 = 0;
         for j: u32 in 0..4096 {
           if j == alike && j < n {
-            let f: u16 = pages[(a >> 12) + j];
-            if (f[14] == 1 || f == PAGE_READY) == (e[14] == 1 || e == PAGE_READY) { alike = j + 1; }
+            let f: u20 = pages[(a >> 12) + j];
+            if (f[18] == 1 || f == PAGE_READY) == (e[18] == 1 || e == PAGE_READY) { alike = j + 1; }
           }
         }
         p32(p, a);
@@ -580,7 +584,7 @@ extend windows_pc {
   mem area_is: u12[AREAS];
   proc reserve_memory() {
     let a: u32 = arg(0);
-    let kind: u16 = arg(2)[12] == 1 ? PAGE_READY : PAGE_KEPT;
+    let kind: u20 = arg(2)[12] == 1 ? PAGE_READY : PAGE_KEPT;
     let n: u32 = ((a[11:0] == 0 ? 0 : zext(a[11:0], 32)) + arg(1) + 0xFFF) >> 12;
     let i: u32 = a == 0 ? AREAS : area_of(a);
     if arg(1) == 0 { fail(0, ERR_PARAMETER); return; }

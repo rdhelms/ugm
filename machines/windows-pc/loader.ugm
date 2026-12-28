@@ -27,13 +27,19 @@ extend windows_pc {
     return a == 0 ? 0 : base + a;
   }
 
-  // The library of Windows with the name in text s, with or without .dll, or 64.
+  // The library of Windows with the name in text s, with or without .dll or .drv, or 64.
   fn library_named(s: u32) -> u32 {
     let b: u32 = s << 10;
     var n: u32 = tn[s];
     var from: u32 = 0;
     for i: u32 in 0..TEXT { if i < n { if t[b + i] == 92 || t[b + i] == 47 { from = i + 1; } } }
-    if n >= 4 { if t[b + n - 4] == 46 && upper(t[b + n - 3]) == 68 && upper(t[b + n - 2]) == 76 && upper(t[b + n - 1]) == 76 { n = n - 4; } }
+    if n >= 4 {
+      if t[b + n - 4] == 46 && upper(t[b + n - 3]) == 68 {
+        let e: u16 = upper(t[b + n - 2]);
+        let f: u16 = upper(t[b + n - 1]);
+        if (e == 76 && f == 76) || (e == 82 && f == 86) { n = n - 4; }
+      }
+    }
     for i: u32 in 0..64 {
       if i >= libs_n { return 64; }
       let q: u32 = zext(lib_name[i], 32);

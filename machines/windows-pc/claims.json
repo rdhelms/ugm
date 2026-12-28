@@ -27,7 +27,7 @@
     {
       "id": "opengl-draws-as-windows",
       "subject": "windows_pc",
-      "statement": "On the WebAssembly tier (src/wasm.ts), windows_pc does for 311 of 338 cases what Microsoft's own renderer of OpenGL does on Windows Server 2022 (version 10.0.20348), a computer without a graphics card. The cases are calls that 9 programs of UGM's own make of OpenGL 1.1 and its library GLU, most of them with numbers chosen at random: points, lines, triangles and polygons, depth, stencil, blending, fog, textures and their smaller levels, light, rectangles of dots, matrices, lists, arrays and what a context holds. A case passes when no more than 1 in 100 of the dots drawn differ by more than 2 of 255 in their red, green or blue, real numbers agree to 5 digits, and everything else that the program is told is the same (checks/windows-opengl.ts). Of the 27 cases that differ, 5 draw smooth points or lines, whose edges fade in another way. 7 draw other lines or outlines, and 8 textures, in which a few dots differ. 4 show how light shines on a glossy surface, a few dots of which are of another brightness. In 2 a number that is read from the stencil differs. In 1 Windows names an extension that UGM lacks, for textures with palettes. Not compared: what is left out of OpenGL (machines/windows-pc/gl.ugm and glu.ugm say what), what a graphics card's own renderer draws, and the speed of anything.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), windows_pc does for 311 of 338 cases what Microsoft's own renderer of OpenGL does on Windows Server 2022 (version 10.0.20348), a computer without a graphics card. The cases are calls that 9 programs of UGM's own make of OpenGL 1.1 and its library GLU, most of them with numbers chosen at random: points, lines, triangles and polygons, depth, stencil, blending, fog, textures and their smaller levels, light, rectangles of dots, matrices, lists, arrays and what a context holds. A case passes when no more than 1 in 100 of the dots drawn differ by more than 2 of 255 in their red, green or blue, real numbers agree to 5 digits, and everything else that the program is told is the same (checks/windows-pictures.ts). Of the 27 cases that differ, 5 draw smooth points or lines, whose edges fade in another way. 7 draw other lines or outlines, and 8 textures, in which a few dots differ. 4 show how light shines on a glossy surface, a few dots of which are of another brightness. In 2 a number that is read from the stencil differs. In 1 Windows names an extension that UGM lacks, for textures with palettes. Not compared: what is left out of OpenGL (machines/windows-pc/gl.ugm and glu.ugm say what), what a graphics card's own renderer draws, and the speed of anything.",
       "evidence": "trace",
       "source": {
         "name": "What Microsoft's Windows Server 2022 gives for UGM's programs (checks/windows-gl-cases.ts), recorded by test/windows-original.ts on GitHub's windows-2022 computer",
@@ -44,6 +44,28 @@
         "unit": "case",
         "total": 338,
         "passing": 311
+      }
+    },
+    {
+      "id": "direct3d-draws-as-windows",
+      "subject": "windows_pc",
+      "statement": "On the WebAssembly tier (src/wasm.ts), windows_pc does for 222 of 233 cases what Microsoft's own renderer of Direct3D 8 does on Windows Server 2022 (version 10.0.20348), a computer without a graphics card. The cases are calls that 7 programs of UGM's own make, most of them with numbers chosen at random: points, lines, triangles and their other forms, depth, stencil, blending, tests of alpha, fog, the operations of texture stages, 13 forms of texels, smaller levels of a texture, light, matrices, blocks of states, surfaces that are read, written and copied, and what a program is told. A case passes when no more than 1 in 100 of the dots drawn differ by more than 2 of 255 in their red, green or blue, and everything else that the program is told is the same (checks/windows-pictures.ts). Of the 11 cases that differ, 5 use a block of states that was recorded (BeginStateBlock): Windows' answer to ApplyStateBlock is that it was done, yet this renderer goes on with the states of before, while UGM puts back what was recorded, as Microsoft's documentation says. In 6 some dots differ: in 2 a texture seen at an angle, and in 1 each an outline, a test of alpha, a texture whose texels are mixed and one with smaller levels. Not compared: what is left out of Direct3D (machines/windows-pc/direct3d.ugm and direct3d-draw.ugm say what), what a graphics card's own renderer draws, and the speed of anything.",
+      "evidence": "trace",
+      "source": {
+        "name": "What Microsoft's Windows Server 2022 gives for UGM's programs (checks/windows-d3d-cases.ts), recorded by test/windows-original.ts on GitHub's windows-2022 computer",
+        "url": "test/windows-original.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "Windows: Microsoft's own terms; it runs on GitHub's computer and no file of it is stored here. UGM's programs and what they told: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "test/windows-original.ts"
+        }
+      },
+      "check": "windows-direct3d",
+      "expect": {
+        "unit": "case",
+        "total": 233,
+        "passing": 222
       }
     },
     {
