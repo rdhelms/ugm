@@ -230,3 +230,128 @@ component cxd1095 {
     }
   }
 }
+
+// A Sega 315-5296: eight ports of 8 bits, A to H, at the addresses 0 to 7. The byte at F says which are outputs, by its bits from bit 0 on, and is read at D too; one at E is read at C too, and does nothing here
+// (it names the pins CNT0 to CNT2). 8 to B are read as the four letters of the maker's name. A port that is not an output gives 0s, and is read as its pins.
+//
+// Derived from MAME's 315_5296.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+component sega_315_5296 {
+  in a: u4;
+  in wr: u1;        // for one tick
+  in din: u8;
+  in pins: u64;     // the ports', A's in the lowest bits
+  out dout: u8;
+  out given: u64;
+
+  const NAME: u8[4] = [83, 69, 71, 65];
+
+  mem last: u8[8];
+  reg outputs: u8;
+  reg more: u8;
+
+  fn port(k: u3) -> u8 {
+    return (outputs >> k)[0] == 1 ? last[k] : 8'd0;
+  }
+
+  comb {
+    let k: u3 = a[2:0];
+    dout = a[3] == 0 ? ((outputs >> k)[0] == 1 ? last[k] : (pins >> cat(k, 3'd0))[7:0]) : a[2] == 0 ? NAME[a[1:0]] : a[0] == 0 ? more : outputs;
+    given = cat(port(7), port(6), port(5), port(4), port(3), port(2), port(1), port(0));
+  }
+
+  tick {
+    if wr == 1 {
+      if a < 8 {
+        last[a[2:0]] = din;
+      } else if a == 14 {
+        more = din;
+      } else if a == 15 {
+        outputs = din;
+      }
+    }
+  }
+}
+
+// An OKI MSM6253, which turns one of four voltages into a byte and gives that bit by bit: a write chooses which by its address, and each read gives the highest bit that is left, and 0s after eight.
+//
+// Derived from MAME's msm6253.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+component msm6253 {
+  in a: u2;
+  in wr: u1;          // for one tick
+  in rd: u1;          // as long as the read lasts: with its end the next bit comes
+  in values: u32;     // the voltages' bytes, the first in the lowest bits
+  out dout: u1;
+
+  reg bits: u8;
+  reg reading: u1;
+
+  comb {
+    dout = bits[7];
+  }
+
+  tick {
+    if wr == 1 {
+      bits = (values >> cat(a, 3'd0))[7:0];
+    } else if reading == 1 && rd == 0 {
+      bits = cat(bits[6:0], 1'b0);
+    }
+    reading = rd;
+  }
+}
+
+// One of the 68000s (machines/m68000) of a board that has several, each with a multiplier and a divider of its own (arithmetic.ugm) at 080000 to 081FFF and 084000 to 085FFF, which nothing else reaches. An access takes effect
+// in the second tick in which AS is asserted. Its interrupts are autovectored.
+component sega_reckoning_68000 {
+  in reset: u1;
+  in ipl: u3;
+  in din: u16;        // what the board has at `a`
+  out a: u21;
+  out mapped: u1;     // the 68000 is at `a`,
+  out writes: u1;     //   and in this tick writes `data` there, its high byte with `hi`, its low byte with `lo`,
+  out reads: u1;      //   or reads
+  out rw: u1;
+  out hi: u1;
+  out lo: u1;
+  out data: u16;
+
+  inst cpu: m68000;
+  inst multiplier: sega_multiplier;
+  inst divider: sega_divider;
+
+  reg as_ticks: u2;   // ticks in which AS has been asserted, up to 2
+
+  comb {
+    let chip: u8 = cpu.addr[19:12];
+    let iack: u1 = cpu.as == 1 && cpu.fc == 7;
+    a = cat(cpu.addr[19:0], 1'b0);
+    mapped = cpu.as == 1 && iack == 0;
+    writes = mapped == 1 && as_ticks == 1 && cpu.rw == 0;
+    reads = mapped == 1 && as_ticks == 1 && cpu.rw == 1;
+    rw = cpu.rw;
+    hi = cpu.uds;
+    lo = cpu.lds;
+    data = cpu.data;
+    cpu.din = chip == 0x40 ? multiplier.dout : chip == 0x42 ? divider.dout : din;
+    cpu.vpa = iack;
+    cpu.br = 0;
+    cpu.berr = 0;
+    cpu.in_reset = reset;
+    cpu.ipl = ipl;
+    multiplier.a = cpu.addr[1:0];
+    multiplier.other_a = 0;
+    multiplier.wr = writes == 1 && chip == 0x40;
+    multiplier.hi = cpu.uds;
+    multiplier.lo = cpu.lds;
+    multiplier.din = cpu.data;
+    divider.a = cpu.addr[3:0];
+    divider.other_a = 0;
+    divider.wr = writes == 1 && chip == 0x42;
+    divider.hi = cpu.uds;
+    divider.lo = cpu.lds;
+    divider.din = cpu.data;
+  }
+
+  tick {
+    as_ticks = cpu.as == 0 ? 2'd0 : as_ticks == 2 ? 2'd2 : as_ticks + 1;
+  }
+}

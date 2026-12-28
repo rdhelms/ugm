@@ -20,6 +20,7 @@
 //   2  priority 15, colour 11..5, number 12..0; priority 15, colour 10..8, number 7..0. Pages E80, across E98, down E90, a second set of these
 //      four bytes on, taken once a frame (`latch`); bit 15 of the scrolling across: from F80 (or FC0) for each 8 lines, of which bit 15
 //      chooses the second set; bit 15 of the scrolling down: from F16 (or F56) for each 16 pixels across
+//   3  no tiles: behind the sprites is the Y Board's other picture, of 512 x 512 pixels, of sprites of its own (`far_sprite`), which is turned and stretched as `turn_ram` says
 // In 0 bit 13, in 1 and 2 bit 12 of the number chooses one of the banks of 4096 tiles that the board gives.
 //
 // SPRITES: 0 Hang-On, 1 Space Harrier, 2 System 16A, 3 System 16B, 4 Out Run, 5 X Board: eight words each, which `old_sprite` and
@@ -31,7 +32,7 @@
 // A pixel of the finished lines (`lines`) is the number of a colour, with bits 14..13 what a shadow made of it: 0 nothing, 1 darker, 2 lighter,
 // 3 darker or lighter by bit 15 of the colour; bit 15 is black. With TURN = 1 `screen` has the picture turned a quarter turn (MAME's ROT270), 224 pixels across.
 component sega_picture(TILES: u2, PAGES: u4, SPRITES: u3, ROAD: u2, TILE_BASE: u16 = 0, SPRITE_BASE: u16 = 0x400, ROAD1: u16 = 0, ROAD2: u16 = 0, ROAD3: u16 = 0, ROAD_X: u16 = 0,
-  TEXT_BEHIND: u4 = 8, TILE_BYTES: u32 = 196608, SPRITE_BYTES: u32 = 2097152, ROAD_BYTES: u32 = 65536, TILE_WORDS: u32 = 32768, COLOURS: u32 = 2048, LIST: u32 = 128, TURN: u1 = 0) {
+  TEXT_BEHIND: u4 = 8, TILE_BYTES: u32 = 196608, SPRITE_BYTES: u32 = 2097152, ROAD_BYTES: u32 = 65536, TILE_WORDS: u32 = 32768, COLOURS: u32 = 2048, LIST: u32 = 128, TURN: u1 = 0, FAR_BYTES: u32 = 1) {
   in along0: u1;            // for one tick at the start of each line,
   in line: u9;              //   whose number this is
   in shows: u1;             // 0: the picture is black
@@ -49,10 +50,15 @@ component sega_picture(TILES: u2, PAGES: u4, SPRITES: u3, ROAD: u2, TILE_BASE: u
   in text_lo: u1;
   in side: u1;              // which half of `sprite_ram` the chip draws, where there are two
   in road_side: u1;         // and of `road_ram`
+  in turn_side: u1;         // and of `turn_ram`
   in road_control: u3;
   out done: u1;             // for one tick: a picture is complete
 
   const SPRITE_WORDS: u32 = LIST * (SPRITES >= 4 ? 16 : 8);
+  const FAR_WORDS: u32 = TILES == 3 ? 32768 : 1;
+  const TURN_WORDS: u32 = TILES == 3 ? 2048 : 1;
+  const BEHIND: u32 = TILES == 3 ? 262144 : 1;
+  const VISITED: u32 = TILES == 3 ? 4096 : 1;
   const IN_WORD: u4 = SPRITES == 1 ? 8 : 4;                           // the pixels of a word of theirs
 
   mem tiles: u8[TILE_BYTES];
@@ -66,6 +72,12 @@ component sega_picture(TILES: u2, PAGES: u4, SPRITES: u3, ROAD: u2, TILE_BASE: u
   mem road_ram: u16[4096];
   mem palette: u16[COLOURS];
   mem screen: u24[71680];
+  // TILES 3. `far_sprites` is 4 bits a pixel in words of 8 bytes, facts[3] banks of 512 KiB. `turn_ram`, 1024 words in each half: for each two lines of the other picture, the first and the last place
+  // that sprites are drawn in, or with bit 15 of the first nothing from here up, with bit 14 from here down; from 3F0 on, in 16384ths of a pixel, 32 bits each: the place of what is shown at the left and
+  // at the top, and how far a step down goes down and one across goes across, and how far a step down goes across and one across goes down
+  mem far_sprites: u8[FAR_BYTES];
+  mem far_ram: u16[FAR_WORDS];
+  mem turn_ram: u16[TURN_WORDS];
 
   // What a colour's 5 bits give, by the resistors that join them to the monitor: alone, and with a shadow's or a light's beside them.
   const PLAIN: u8[32] = [0, 8, 16, 25, 33, 41, 49, 58, 66, 74, 82, 91, 99, 107, 115, 123, 132, 140, 148, 156, 164, 173, 181, 189, 197, 206, 214, 222, 230, 239, 247, 255];
@@ -81,7 +93,9 @@ component sega_picture(TILES: u2, PAGES: u4, SPRITES: u3, ROAD: u2, TILE_BASE: u
   mem lines: u16[71680];
   mem plane: u16[71680];       // the front pixel of the sprites; FFFF: none
   mem line_colour: u16[320];   // the line being drawn
-  mem line_mark: u4[320];      // and what is in front there: a sprite of priority p hides it if 1 << p is more
+  mem line_mark: u5[320];      // and what is in front there: a sprite of priority p hides it if 1 << p is more; TILES 3: if 2 * p is less
+  mem behind: u16[BEHIND];   // TILES 3: the other picture; FFFF: nothing
+  mem visited: u1[VISITED];
   mem latched: u16[12];        // TILES 1 and 2: the pages, the scrolling across and down
   mem road_colour: u16[32];
 
@@ -288,6 +302,143 @@ component sega_picture(TILES: u2, PAGES: u4, SPRITES: u3, ROAD: u2, TILE_BASE: u
     }
   }
 
+  // The Y Board's other picture. Its first line and column have the number 600.
+
+  fn turning(at: u10) -> u16 {
+    return turn_ram[zext(cat(turn_side, at), 32) & (TURN_WORDS - 1)];
+  }
+
+  fn turning_by(at: u10) -> u32 {
+    return cat(turning(at), turning(at | 1));
+  }
+
+  fn far_word(at: u15) -> u16 {
+    return far_ram[zext(at, 32) & (FAR_WORDS - 1)];
+  }
+
+  proc far_dots(row: u9, x: u16, right: u1, count: u10, low: u16, high: u16, colour: u16) {
+    for i: u10 in 0..512 {
+      if i >= count {
+        return;
+      }
+      let to: u16 = right == 1 ? x + zext(i, 16) : x - zext(i, 16);
+      if to >= low && to <= high {
+        behind[zext(cat(row, to[8:0]), 32) & (BEHIND - 1)] = colour;
+      }
+    }
+  }
+
+  // A line of one, from x on to the right or the left, but only between `low` and `high`. It ends after a word whose last pixel is 15.
+  proc far_line(row: u9, base: u32, first: u16, backwards: u1, from: u16, right: u1, by: u11, low: u16, high: u16, dyes: u15, colour: u16) {
+    var at: u16 = first;
+    var x: u16 = from;
+    var sum: u12 = 0;
+    for i: u13 in 0..4096 {
+      var c: u4 = 0;
+      for k: u5 in 0..16 {
+        if right == 1 ? x > high : x < low {
+          return;
+        }
+        let place: u4 = backwards == 1 ? 15 - k[3:0] : k[3:0];
+        let two: u8 = far_sprites[(base + zext(cat(at, place[3:1]), 32)) & (FAR_BYTES - 1)];
+        c = place[0] == 0 ? two[7:4] : two[3:0];
+        if sum >= 512 {
+          sum = sum - 512;
+        } else {
+          let count: u12 = (511 - sum) / zext(by, 12) + 1;
+          let dye: u16 = far_word(dyes | zext(c, 15));
+          if dye < 0x1FE {
+            far_dots(row, x, right, count[9:0], low, high, colour | dye);
+          }
+          x = right == 1 ? x + zext(count, 16) : x - zext(count, 16);
+          sum = (zext(sum, 24) + zext(count, 24) * zext(by, 24) - 512)[11:0];
+        }
+      }
+      if c == 15 {
+        return;
+      }
+      at = backwards == 1 ? at - 1 : at + 1;
+    }
+  }
+
+  // One of its sprites.
+  //   0: 15 the end of the list, 14 or 12 hidden, 10..0 where its 16 colours are, in 16s of words of `far_ram`; one from 1FE on is nothing
+  //   1: x (11..0), its bank's bit 4 (12)    2: y (11..0), its bank's bits 3..0 (15..12)    3: where it starts    4: how many lines
+  //   5: 14 down (else up), 13 forwards, 12 to the right (else to the left), 10..0 how much smaller than 512 times as large
+  //   6: colour 14..12, priority 11..8, how far apart its lines are 7..0    7: the next one's number (11..0)
+  proc far_sprite(entry: u15) {
+    let w0: u16 = far_word(entry);
+    let w1: u16 = far_word(entry | 1);
+    let w2: u16 = far_word(entry | 2);
+    let w4: u16 = far_word(entry | 4);
+    let w5: u16 = far_word(entry | 5);
+    let w6: u16 = far_word(entry | 6);
+    let number: u8 = cat(3'd0, w1[12], w2[15:12]);
+    let bank: u8 = facts[3] == 0 ? number : number % (facts[3] == 0 ? 8'd1 : facts[3]);
+    let by: u11 = w5[10:0] == 0 ? 11'd1 : w5[10:0];
+    let down: u1 = w5[14];
+    var y: u16 = zext(w2[11:0], 16);
+    var at: u16 = far_word(entry | 3);
+    var sum: u12 = 0;
+    for i: u13 in 0..4096 {
+      if zext(i, 16) >= w4 || (down == 1 ? y > 0x7FF : y < 0x600) {
+        return;
+      }
+      if y >= 0x600 && y <= 0x7FF {
+        let low: u16 = turning(cat(1'b0, y[8:1], 1'b0));
+        let high: u16 = turning(cat(1'b0, y[8:1], 1'b1));
+        if (low[15] == 1 && down == 0) || (low[14] == 1 && down == 1) {
+          return;
+        }
+        if low[15:14] == 0 {
+          far_line(y[8:0], cat(5'd0, bank, 19'd0), at, ~w5[13], zext(w1[11:0], 16), w5[12], by, low < 0x600 ? 16'h600 : low, high > 0x7FF ? 16'h7FF : high, cat(w0[10:0], 4'd0), cat(w6[14:8], 9'd0));
+        }
+      }
+      sum = sum + zext(by, 12);
+      at = at + sext(w6[7:0], 16) * zext(sum[11:9], 16);
+      sum = zext(sum[8:0], 12);
+      y = down == 1 ? y + 1 : y - 1;
+    }
+  }
+
+  // They are drawn in the order in which each names the next, from the first on, until one says so or comes again.
+  proc far_picture() {
+    for i: u19 in 0..262144 {
+      behind[zext(i, 32) & (BEHIND - 1)] = 0xFFFF;
+    }
+    for i: u13 in 0..4096 {
+      visited[zext(i, 32) & (VISITED - 1)] = 0;
+    }
+    var number: u12 = 0;
+    for i: u13 in 0..4096 {
+      let entry: u15 = cat(number, 3'd0);
+      let w0: u16 = far_word(entry);
+      if w0[15] == 1 || visited[zext(number, 32) & (VISITED - 1)] == 1 {
+        return;
+      }
+      visited[zext(number, 32) & (VISITED - 1)] = 1;
+      if w0[14] == 0 && w0[12] == 0 {
+        far_sprite(entry);
+      }
+      number = far_word(entry | 7)[11:0];
+    }
+  }
+
+  // A line of it, turned.
+  proc turned_line(y: u8) {
+    let along_x: u32 = turning_by(0x3F6);
+    let along_y: u32 = turning_by(0x3FA);
+    var x_at: u32 = turning_by(0x3F0) + along_x * 27 + turning_by(0x3F8) * zext(y, 32);
+    var y_at: u32 = turning_by(0x3F2) + along_y * 27 + turning_by(0x3F4) * zext(y, 32);
+    for x: u9 in 0..320 {
+      let v: u16 = behind[zext(cat(y_at[22:14], x_at[22:14]), 32) & (BEHIND - 1)];
+      line_colour[x] = v == 0xFFFF ? zext(y_at[22:14], 16) : cat(4'd1, v[14:13], v[15], v[8:0]);
+      line_mark[x] = v == 0xFFFF ? 5'h1F : cat(v[12:9], 1'b1);
+      x_at = x_at + along_x;
+      y_at = y_at + along_y;
+    }
+  }
+
   // The layers of tiles.
 
   fn bank_of(number: u13) -> u15 {
@@ -317,7 +468,7 @@ component sega_picture(TILES: u2, PAGES: u4, SPRITES: u3, ROAD: u2, TILE_BASE: u
 
   proc put(x: u9, colour: u16, mark: u4) {
     line_colour[x] = colour;
-    line_mark[x] = line_mark[x] | mark;
+    line_mark[x] = line_mark[x] | zext(mark, 5);
   }
 
   // Draws line y of a layer: `far` is 1 for the one behind, which on a board without a road has no holes.
@@ -528,24 +679,30 @@ component sega_picture(TILES: u2, PAGES: u4, SPRITES: u3, ROAD: u2, TILE_BASE: u
         new_road(y);
       }
     }
-    layer(1'b1, y);
-    layer(1'b0, y);
+    if TILES == 3 {
+      turned_line(y);
+    } else {
+      layer(1'b1, y);
+      layer(1'b0, y);
+    }
     if old_front == 1 {
       old_road(y);
     }
     if ROAD == 3 && road_in_front == 1 {
       new_road(y);
     }
-    characters(y);
+    if TILES != 3 {
+      characters(y);
+    }
     for x: u9 in 0..320 {
       let s: u16 = plane[row + zext(x, 17)];
       var c: u16 = line_colour[x];
       if s != 0xFFFF {
         let priority: u2 = SPRITES == 1 ? cat(s[10], 1'b1) : SPRITES >= 4 ? s[13:12] : s[11:10];
-        if (5'd1 << priority) > zext(line_mark[x], 5) {
-          let shadow: u1 = SPRITES == 1 ? (s & 0x80F) == 0xA : SPRITES >= 4 ? (s & 0x400F) == 0x400A : (s & 0x3F0) == 0x3F0;
+        if TILES == 3 ? cat(s[15:12], 1'b0) < line_mark[x] : (6'd1 << priority) > zext(line_mark[x], 6) {
+          let shadow: u1 = TILES == 3 ? s[3:0] == 14 : SPRITES == 1 ? (s & 0x80F) == 0xA : SPRITES >= 4 ? (s & 0x400F) == 0x400A : (s & 0x3F0) == 0x3F0;
           c = shadow == 1 ? c | (SPRITES == 0 ? (lighter == 1 ? 16'h4000 : 16'h2000) : 16'h6000)
-            : SPRITE_BASE | (SPRITES == 5 ? s & 0xFFF : SPRITES == 4 ? s & 0x7FF : s & 0x3FF);
+            : SPRITE_BASE | (SPRITES == 5 ? s & 0xFFF : SPRITES == 4 || TILES == 3 ? s & 0x7FF : s & 0x3FF);
         }
       }
       lines[row + zext(x, 17)] = c;
@@ -563,6 +720,9 @@ component sega_picture(TILES: u2, PAGES: u4, SPRITES: u3, ROAD: u2, TILE_BASE: u
               plane[zext(y[7:0], 17) * 320 + zext(x, 17)] = 0xFFFF;
             }
           }
+        }
+        if TILES == 3 {
+          far_picture();
         }
         all_sprites(zext(next, 16), zext(end, 16));
       }
@@ -615,7 +775,7 @@ component sega_picture(TILES: u2, PAGES: u4, SPRITES: u3, ROAD: u2, TILE_BASE: u
             }
           }
         }
-      } else if TILES != 0 && line == 261 {
+      } else if (TILES == 1 || TILES == 2) && line == 261 {
         for i: u3 in 0..4 {
           latched[zext(i, 4)] = text[11'h740 + zext(i, 11)];
           latched[zext(i, 4) + 4] = text[11'h74C + zext(i, 11)];

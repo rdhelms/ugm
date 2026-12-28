@@ -14,3 +14,6 @@ export const xBoardData = segaFacts('mainpcb:gfx1', 0x40000, [], 'mainpcb:sprite
 
 export const system16Data = (g: Game, regions: Map<string, number>) => (g.cls === 'segas16a_state' ? segaFacts('gfx1', 0x10000, [0, (regions.get('upd7751data') ?? 0) / 0x8000])
   : segaFacts('gfx1', 0x20000, [g.init.includes('5358') ? 1 : 0, (regions.get('soundcpu')! - 0x10000) / 0x4000]))(g, regions);
+
+// No tiles; and how many banks of the other sprites.
+export const yBoardData = (_: Game, regions: Map<string, number>) => ({ facts: Uint8Array.from([0, regions.get('bsprites')! / 0x20000, 0, regions.get('ysprites')! / 0x80000]) });
