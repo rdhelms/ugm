@@ -73,7 +73,7 @@ component arm946e_s(V5: u1 = 1, CLOCKS: u8 = 1, RAM_WORDS: u32 = 4096, LATER_FRO
 
   // Sizes of a transfer.
   const BYTE: u2 = 0;
-  const HALF: u2 = 1;
+  const HALFWORD: u2 = 1;
   const WORD: u2 = 2;
 
   // Processor modes.
@@ -323,7 +323,7 @@ component arm946e_s(V5: u1 = 1, CLOCKS: u8 = 1, RAM_WORDS: u32 = 4096, LATER_FRO
 
   // A value to write as it is on the data bus.
   fn spread(s: u2, x: u32) -> u32 {
-    return s == WORD ? x : s == HALF ? cat(x[15:0], x[15:0]) : cat(x[7:0], x[7:0], x[7:0], x[7:0]);
+    return s == WORD ? x : s == HALFWORD ? cat(x[15:0], x[15:0]) : cat(x[7:0], x[7:0], x[7:0], x[7:0]);
   }
 
   proc write(a: u32, s: u2, x: u32) {
@@ -337,7 +337,7 @@ component arm946e_s(V5: u1 = 1, CLOCKS: u8 = 1, RAM_WORDS: u32 = 4096, LATER_FRO
       let to: u32 = in_ram(e, a);
       if s == WORD {
         ram[to] = x;
-      } else if s == HALF {
+      } else if s == HALFWORD {
         let old: u32 = ram[to];
         ram[to] = a[1] == 1 ? cat(x[31:16], old[15:0]) : cat(old[31:16], x[15:0]);
       } else if e[11] == 0 {
@@ -371,7 +371,7 @@ component arm946e_s(V5: u1 = 1, CLOCKS: u8 = 1, RAM_WORDS: u32 = 4096, LATER_FRO
   fn loaded(x: u32, a: u32, s: u2, signed: u1) -> u32 {
     match s {
       WORD => { return ror(x, a[1:0]); }
-      HALF => {
+      HALFWORD => {
         let h: u16 = a[1] == 1 ? x[31:16] : x[15:0];
         if V5 == 0 && a[0] == 1 {
           return signed == 1 ? sext(h[15:8], 32) : cat(h[7:0], 16'd0, h[15:8]);
@@ -907,7 +907,7 @@ component arm946e_s(V5: u1 = 1, CLOCKS: u8 = 1, RAM_WORDS: u32 = 4096, LATER_FRO
         if ir[20] == 0 && ir[6] == 1 {
           if V5 == 1 { transfer_two(by); }
         } else {
-          transfer(by, ir[5] == 1 ? HALF : BYTE, ir[6]);
+          transfer(by, ir[5] == 1 ? HALFWORD : BYTE, ir[6]);
         }
       }
       SDT => {

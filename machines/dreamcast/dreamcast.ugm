@@ -1,0 +1,562 @@
+// The Sega Dreamcast: an SH-4, the PowerVR2 for the picture, the AICA and its ARM7 for the sound, a disc drive, and up to four
+// controllers. TV shows the picture as the cable for a television does, in halves of 240 lines; without it, as the box for a
+// computer's screen does. REGION is where the console was sold: 0 Japan, 1 North America, 2 Europe. PROGRAM puts a file of the
+// person's in the place of a disc (checks/dreamcast-start-rom.ts loads it).
+//
+// One tick is a microsecond.
+//
+// Memory, as the main processor sees it, twice over in the first 64 MiB:
+//   00000000  start-up ROM, 2 MiB               005F8000  PowerVR2
+//   00200000  settings (flash memory), 128 KiB  00700000  AICA; 00710000 its clock
+//   005F6800  the system's registers            00800000  the sound's memory, 2 MiB
+//   005F6C00  controllers (maple.ugm)           04000000  the picture's memory, 8 MiB; 05000000 the same, one bank after the other
+//   005F7000  disc drive (drive.ugm)            0C000000  main memory, 16 MiB
+//   005F7800  copying to the sound and the picture   10000000  the PowerVR2 takes polygons, colours and textures
+//   14000000  the person's file, with PROGRAM: up to 16 MiB, and at 15FFFFFC its length in bytes, to the next 4 (no console has that)
+//
+// Sources: Deecy (MIT) and KallistiOS (BSD-3-Clause) for the addresses and what the registers do, MAME's powervr2 (BSD-3-Clause).
+// Derived from Deecy (MIT, Yoann Maret-Verdant) and KallistiOS (BSD-3-Clause, KallistiOS Contributors).
+// Evidence: the claims in claims.json.
+//
+// Not described: the modem and the network adapter, whose places read as 0; the faults that the system chip reports, but for the
+// graphics chip's lack of room; that a copy waits for a line of the sound chip; and the time that an access takes beyond the tick in
+// which it is answered.
+
+component dreamcast(TV: u1 = 0, REGION: u8 = 1, PLAYERS: u3 = 2, PROGRAM: u1 = 0) {
+  in keys_1: u15;           // 1: held. maple.ugm says which
+  in keys_2: u15;
+  in keys_3: u15;
+  in keys_4: u15;
+  in x_1: u8;
+  in y_1: u8;
+  in x2_1: u8;
+  in y2_1: u8;
+  in x_2: u8;
+  in y_2: u8;
+  in x2_2: u8;
+  in y2_2: u8;
+  in x_3: u8;
+  in y_3: u8;
+  in x2_3: u8;
+  in y2_3: u8;
+  in x_4: u8;
+  in y_4: u8;
+  in x2_4: u8;
+  in y2_4: u8;
+  in now: u40;
+
+  inst board: dreamcast_board(TV = TV, REGION = REGION, PLAYERS = PLAYERS, PROGRAM = PROGRAM);
+
+  host clock main(ticks = 1000000, seconds = 1);
+  host time clock(input = now);
+  host video screen(memory = board.gpu.picture, width = 640, height = 576, frame = board.gpu.frame, shown_width = board.gpu.columns,
+    shown_height = board.gpu.rows, pixel_shape = [board.gpu.across, board.gpu.down]);
+  host audio speaker(samples = 44100, seconds = 1, strobe = board.step, channels = [board.sound.left, board.sound.right]);
+  host media bios(memory = board.rom);
+  host media disc(memory = board.drive.bytes, length = board.drive.disc.length, at = board.drive.disc_from, fetch = board.drive.disc_fetch, optional = 1, removable = 1);
+  host media program(memory = board.program, length = board.program_length, optional = 1);
+  host save card(memory = board.maple.card);
+  host save settings(memory = board.flash);
+  host save clock_set(memory = board.clock_set);
+  host pad player_1(input = keys_1, up = 3, down = 4, left = 5, right = 6, buttons = [1, 0, 8, 7, 9, 10, 2, 11, 12, 13, 14],
+    labels = ["A", "B", "X", "Y", "L", "R", "Start", "Stick up", "Stick down", "Stick left", "Stick right"], sticks = [x_1, y_1, x2_1, y2_1]);
+  host pad player_2(input = keys_2, up = 3, down = 4, left = 5, right = 6, buttons = [1, 0, 8, 7, 9, 10, 2, 11, 12, 13, 14],
+    labels = ["A", "B", "X", "Y", "L", "R", "Start", "Stick up", "Stick down", "Stick left", "Stick right"], sticks = [x_2, y_2, x2_2, y2_2]);
+  host pad player_3(input = keys_3, up = 3, down = 4, left = 5, right = 6, buttons = [1, 0, 8, 7, 9, 10, 2, 11, 12, 13, 14],
+    labels = ["A", "B", "X", "Y", "L", "R", "Start", "Stick up", "Stick down", "Stick left", "Stick right"], sticks = [x_3, y_3, x2_3, y2_3]);
+  host pad player_4(input = keys_4, up = 3, down = 4, left = 5, right = 6, buttons = [1, 0, 8, 7, 9, 10, 2, 11, 12, 13, 14],
+    labels = ["A", "B", "X", "Y", "L", "R", "Start", "Stick up", "Stick down", "Stick left", "Stick right"], sticks = [x_4, y_4, x2_4, y2_4]);
+
+  comb {
+    board.now = now;
+    board.keys_1 = keys_1;
+    board.keys_2 = keys_2;
+    board.keys_3 = keys_3;
+    board.keys_4 = keys_4;
+    board.sticks_1 = cat(y2_1, x2_1, y_1, x_1);
+    board.sticks_2 = cat(y2_2, x2_2, y_2, x_2);
+    board.sticks_3 = cat(y2_3, x2_3, y_3, x_3);
+    board.sticks_4 = cat(y2_4, x2_4, y_4, x_4);
+  }
+}
+
+component dreamcast_board(TV: u1, REGION: u8, PLAYERS: u3, PROGRAM: u1) {
+  in keys_1: u15;
+  in keys_2: u15;
+  in keys_3: u15;
+  in keys_4: u15;
+  in sticks_1: u32;
+  in sticks_2: u32;
+  in sticks_3: u32;
+  in sticks_4: u32;
+  in now: u40;              // seconds since 1970, by the person's clock
+  out step: u1;             // a sample of the sound is whole
+
+  mem rom: u8[2097152];
+  mem flash: u8[131072];
+  mem clock_set: u32[1];    // what the console's clock has more than the person's
+  mem program: u32[PROGRAM * 4194303 + 1];
+  reg program_length: u32;
+
+  // The main memory, from VIDEO on the picture's, from ROM_AT on the start-up ROM, and the SH-4's own.
+  mem ram: u8[33554432];
+  const VIDEO: u32 = 0x1000000;
+  const ROM_AT: u32 = 0x1800000;
+  mem pages: u8[512];
+  mem burst_at: u29[128];
+  reg burst_in: u7;
+  reg burst_out: u7;
+  mem waves: u32[524288];   // the sound's memory
+  mem page: u24[32768];     // the sound processor's
+  reg begun: u2;
+
+  inst cpu: sh4(ram = ram, pages = pages, burst_at = burst_at, burst_in = burst_in, burst_out = burst_out);
+  inst gpu: powervr2(ram = ram, burst_at = burst_at, burst_in = burst_in, burst_out = burst_out);
+  inst sound: aica(ram = waves);
+  inst arm: arm946e_s(V5 = 0, CLOCKS = 23, RAM_WORDS = 524288, ram = waves, page = page);
+  inst drive: dreamcast_drive(ram = ram);
+  inst maple: dreamcast_maple(PLAYERS = PLAYERS, ram = ram);
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The clocks
+
+  reg sound_part: u14;      // the sound chip makes 441 samples in 10,000 ticks,
+  reg arm_part: u18;        // and its processor has 225,792 clocks, fewer than the 23 of each tick
+  reg stepped: u1;
+  wire arm_waits: u1;
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The system's registers, by bits 12 and 10..2 of their addresses
+
+  mem set: u32[1024];
+  const C2DSTAT: u10 = 0x000;
+  const C2DLEN: u10 = 0x001;
+  const C2DST: u10 = 0x002;
+  const SDSTAW: u10 = 0x004;
+  const SDBAAW: u10 = 0x005;
+  const SDWLT: u10 = 0x006;
+  const SDLAS: u10 = 0x007;
+  const SDST: u10 = 0x008;
+  const SDDIV: u10 = 0x018;
+  const LMMODE0: u10 = 0x021;
+  const LMMODE1: u10 = 0x022;
+  const SFRES: u10 = 0x024;
+  const ISTNRM: u10 = 0x040;
+  const ISTEXT: u10 = 0x041;
+  const ISTERR: u10 = 0x042;
+  const IML2: u10 = 0x044;
+  const IML4: u10 = 0x048;
+  const IML6: u10 = 0x04C;
+  const PDTNRM: u10 = 0x050;
+  const G2DTNRM: u10 = 0x054;
+  const G2: u10 = 0x200;    // of each of its four lines, 8 registers: the place there, the memory, the length, the direction, the start's choice, on, start
+  const PD: u10 = 0x300;    // the picture's: the same
+
+  reg nrm: u22;             // interrupts that have come
+  reg err: u32;
+  reg restarts: u1;
+  wire ext: u4;
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The main processor's accesses
+
+  wire a: u29;
+  wire near: u1;            // in the first 32 MiB, the registers and the sound
+  wire goes: u1;
+  wire brief: u1;           // the main processor writes 1 to C2DST for a copy of at most 512 bytes
+  reg brief_n: u2;          // the ticks that this write has waited
+  wire value: u32;          // what it writes, moved to its lines
+  wire word: u32;
+  wire at_set: u1;
+  wire at_gpu: u1;
+  wire at_aica: u1;
+  wire at_waves: u1;
+  wire at_flash: u1;
+
+  // The sound processor's
+  wire arm_aica: u1;
+  wire arm_goes: u1;
+
+  fn is_near(x: u29) -> u1 { return x[28:26] == 0 && !x[24]; }
+  fn lanes_of(size: u2, low: u2) -> u4 { return size >= 2 ? 4'd15 : size == 1 ? (low[1] ? 4'd12 : 4'd3) : 4'd1 << low; }
+  fn mixed(old: u32, l: u4, d: u32) -> u32 {
+    return cat(l[3] ? d[31:24] : old[31:24], l[2] ? d[23:16] : old[23:16], l[1] ? d[15:8] : old[15:8], l[0] ? d[7:0] : old[7:0]);
+  }
+  fn seconds() -> u32 { return now[31:0] + 631152000 + clock_set[0]; }
+
+  fn read_set(i: u10) -> u32 {
+    match i {
+      ISTNRM => { return cat(err != 0, ext != 0, 8'd0, nrm); }
+      ISTEXT => { return zext(ext, 32); }
+      ISTERR => { return err; }
+      0x023 => { return 0; }            // nothing waits in the lines to the sound and the polygons
+      0x027 => { return 0x0B; }
+      0x220 => { return 0x12; }
+      _ => { return set[i]; }
+    }
+  }
+
+  fn read_near() -> u32 {
+    let k = a[23:0];
+    if k[23] { return waves[zext(a[20:2], 32)]; }
+    if k[23:17] == 0x10 { return cat(flash[k[16:0] | 3], flash[cat(k[16:2], 2'd2)], flash[cat(k[16:2], 2'd1)], flash[cat(k[16:2], 2'd0)]); }
+    if k[23:16] == 0x5F {
+      return k[15:13] == 4 ? gpu.read : k[15:13] != 3 || !k[12] && !k[11] ? 32'd0 : k[12:11] == 2 ? drive.read : k[12:8] == 0x0C ? maple.read : read_set(cat(k[12], k[10:2]));
+    }
+    if k[23:16] == 0x70 { return zext(sound.read, 32); }
+    if k[23:16] == 0x71 { return k[3:2] == 0 ? zext(seconds()[31:16], 32) : k[3:2] == 1 ? zext(seconds()[15:0], 32) : 32'd0; }
+    return 0;
+  }
+
+  comb {
+    a = cpu.addr;
+    near = is_near(a);
+    goes = cpu.request && begun == 3;
+    value = cpu.dout[31:0] << cat(a[1:0], 3'd0);
+    at_set = near && a[23:13] == 0x2FB && a[11] && a[12:8] != 0x0C;
+    at_gpu = near && a[23:13] == 0x2FC;
+    at_aica = near && a[23:16] == 0x70;
+    at_waves = near && a[23];
+    at_flash = near && a[23:17] == 0x10;
+
+    word = near ? read_near() : PROGRAM && a[28:25] == 0b1010 ? (a[24:2] == 0x7FFFFF ? program_length << 2 : program[a[23:2]]) : 32'd0;
+    cpu.din = cat(PROGRAM && a[28:24] == 0b10100 ? program[a[23:2] | 1] : 32'd0, word >> cat(a[1:0], 3'd0));
+    // A console copies 512 bytes in less than a tick, so the processor does not go on before their end and its interrupt.
+    brief = at_set && a[10:2] == C2DST[8:0] && !a[12] && cpu.rw && value[0] && set[C2DLEN] <= 512;
+    cpu.ready = begun == 3 && !(at_gpu && copies_out) && !(brief && brief_n != 3);
+    cpu.reset = begun != 3 || restarts;
+    cpu.nmi = 0;
+    cpu.port_a = TV ? 0x0300 : 0;
+    let e6 = (read_set(ISTNRM) & set[IML6]) != 0 || (zext(ext, 32) & set[IML6 + 1]) != 0 || (err & set[IML6 + 2]) != 0;
+    let e4 = (read_set(ISTNRM) & set[IML4]) != 0 || (zext(ext, 32) & set[IML4 + 1]) != 0 || (err & set[IML4 + 2]) != 0;
+    let e2 = (read_set(ISTNRM) & set[IML2]) != 0 || (zext(ext, 32) & set[IML2 + 1]) != 0 || (err & set[IML2 + 2]) != 0;
+    cpu.irl = e6 ? 6 : e4 ? 4 : e2 ? 2 : 0;
+    // What it moved in the tick before is not in the registers yet.
+    cpu.units = set[C2DST][0] ? zext(set[C2DLEN][23:5], 24) - zext(cpu.moved, 24) : 24'd0;
+    cpu.units_to = set[C2DSTAT][28:0] + (set[C2DSTAT][24] ? zext(cat(cpu.moved, 5'd0), 29) : 29'd0);
+    ext = cat(2'd0, sound.main_interrupt, drive.irq);
+
+    gpu.go = copies_out || goes && at_gpu;
+    gpu.write = copies_out || cpu.rw;
+    gpu.at = copies_out ? copy_to[12:0] : a[12:0];
+    gpu.value = copies_out ? copy_word : cpu.dout[31:0];
+    gpu.feed = goes && cpu.rw && a[28:26] == 4 && a[24:23] == 0;
+
+    drive.go = goes && near && a[23:12] == 0x5F7 && !a[11];
+    drive.write = cpu.rw;
+    drive.at = a[11:0];
+    drive.value = value;
+    drive.small = cpu.size == 0;
+    drive.step = stepped;
+    maple.go = goes && near && a[23:8] == 0x5F6C;
+    maple.write = cpu.rw;
+    maple.at = a[7:0];
+    maple.value = value;
+    maple.keys_1 = keys_1;
+    maple.keys_2 = keys_2;
+    maple.keys_3 = keys_3;
+    maple.keys_4 = keys_4;
+    maple.sticks_1 = sticks_1;
+    maple.sticks_2 = sticks_2;
+    maple.sticks_3 = sticks_3;
+    maple.sticks_4 = sticks_4;
+    maple.blank_ends = gpu.raise[4];
+
+    // The main processor goes first at the sound chip's registers.
+    arm_aica = arm.request && arm.addr[23];
+    arm_goes = arm_aica && !(goes && at_aica);
+    sound.go = goes && at_aica || arm_goes;
+    sound.write = goes && at_aica ? cpu.rw : arm.rw;
+    sound.by_sound = !(goes && at_aica);
+    sound.at = goes && at_aica ? a[14:0] : arm.addr[14:0];
+    sound.lanes = (goes && at_aica ? lanes_of(cpu.size, a[1:0]) : lanes_of(arm.size, arm.addr[1:0]))[1:0];
+    sound.value = goes && at_aica ? value[15:0] : arm.dout[15:0];
+    sound.step = stepped;
+    sound.outside_left = drive.left;
+    sound.outside_right = drive.right;
+    step = stepped;
+
+    arm_waits = arm_part >= 230000;
+    arm.reset = sound.held;
+    arm.irq = 0;
+    arm.fiq = sound.fast;
+    arm.wake = 1;
+    arm.sleep = 0;
+    arm.hold = arm_waits;
+    arm.din = arm_aica ? zext(sound.read, 32) : 32'd0;
+    arm.wait = arm_aica && !arm_goes;
+    arm.io_time = 8;
+    arm.taken = 0;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // What the main processor writes
+
+  reg flash_state: u3;      // how far a command to the flash memory has come: 1 and 2 its two marks, 3 a byte follows, 4 to 6 an erasing
+  proc flash_write(k: u17, v: u8) {
+    let one = k[14:0] == 0x5555 && v == 0xAA;
+    let two = k[14:0] == 0x2AAA && v == 0x55;
+    match flash_state {
+      0 => { flash_state = one ? 1 : 0; }
+      1 => { flash_state = two ? 2 : 0; }
+      2 => { flash_state = v == 0xA0 ? 3 : v == 0x80 ? 4 : 0; }
+      3 => {
+        flash[k] = flash[k] & v;
+        flash_state = 0;
+      }
+      4 => { flash_state = one ? 5 : 0; }
+      5 => { flash_state = two ? 6 : 0; }
+      _ => {
+        flash_state = 0;
+        // The parts that are erased as one: two of 64 KiB, as the settings lie in them, the second of 32, 8, 8 and 16.
+        let size: u18 = k[16] == 0 ? 65536 : k[15] == 0 ? 32768 : k[14] == 0 ? 8192 : 16384;
+        if v == 0x30 {
+          for i: u18 in 0 .. 65536 { if i < size { flash[cat(1'd0, k) & ~(size - 1) | i] = 0xFF; } }
+        }
+      }
+    }
+  }
+
+  proc put_set(i: u10, v: u32) {
+    match i {
+      ISTNRM => { nrm = nrm & ~v[21:0]; }
+      ISTEXT => {}
+      ISTERR => { err = err & ~v; }
+      C2DSTAT => { set[i] = 0x10000000 | v & 0x03FFFFE0; }
+      C2DLEN => { set[i] = v & 0xFFFFE0; }
+      C2DST | SDST => { set[i] = zext(v[0], 32); }
+      LMMODE0 | LMMODE1 => {
+        set[i] = zext(v[0], 32);
+        textures_go(i == LMMODE1, v[0]);
+      }
+      SFRES => { if v == 0x7611 { restarts = 1; } }
+      0x302 => { set[i] = v & 0xFFFFE0; }
+      _ => {
+        if i[9] && i[2:0] == 6 && (i[8:5] == 0 || i[8:0] == 0x106) { if v[0] { start_copy(i & 0x3F8); } }
+        else { set[i] = v; }
+      }
+    }
+  }
+  // Textures come to the picture's memory at 11000000 and 13000000, each of them by the one way or by the other.
+  proc textures_go(second: u1, straight: u1) {
+    for i: u5 in 0 .. 16 { pages[cat(2'd2, 1'd0, second, 1'd1, i[3:0])] = cat(straight, 1'd1, 3'd2, i[2:0]); }
+  }
+  proc start_copy(line: u10) { if set[line + 5][0] { set[line + 6] = 1; } }
+
+  proc put_waves(at: u19, l: u4, d: u32) { waves[zext(at, 32)] = mixed(waves[zext(at, 32)], l, d); }
+
+  proc main_writes() {
+    if at_set { put_set(cat(a[12], a[10:2]), value); }
+    if at_waves {
+      put_waves(a[20:2], lanes_of(cpu.size, a[1:0]), value);
+      if cpu.size == 3 { put_waves(a[20:2] | 1, 15, cpu.dout[63:32]); }
+    }
+    if at_flash { flash_write(a[16:0], cpu.dout[7:0]); }
+    if near && a[23:16] == 0x71 {
+      if a[3:2] == 0 { clock_set[0] = clock_set[0] + cat(value[15:0], seconds()[15:0]) - seconds(); }
+      if a[3:2] == 1 { clock_set[0] = clock_set[0] + cat(seconds()[31:16], value[15:0]) - seconds(); }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Copying
+
+  // Where a byte of the main memory or of the picture's is in `ram`.
+  fn spot(x: u29) -> u32 {
+    return x[28:26] == 3 ? zext(x[23:0], 32) : x[24] ? VIDEO + zext(cat(x[21:2], x[22], x[1:0]), 32) : VIDEO + zext(x[22:0], 32);
+  }
+  fn get(x: u29) -> u32 { return cat(ram[spot(x) + 3], ram[spot(x) + 2], ram[spot(x) + 1], ram[spot(x)]); }
+  proc put(x: u29, v: u32) {
+    let i = spot(x);
+    ram[i] = v[7:0];
+    ram[i + 1] = v[15:8];
+    ram[i + 2] = v[23:16];
+    ram[i + 3] = v[31:24];
+  }
+
+  // The interrupts of this tick may begin a copy.
+  proc begin_by(line: u10, chosen: u32, by_ext: u32, came: u22) {
+    if set[line + 4][1:0] == 2 && set[line + 6] == 0 && ((chosen[21:0] & came) != 0 || (by_ext[3:0] & ext) != 0) { start_copy(line); }
+  }
+
+  // Each of the four lines moves 32 bytes in a tick; the console moves nearly 50 million bytes a second by all of them.
+  reg ended: u22;
+  proc sound_copy(line: u10, bit: u5) {
+    let there = set[line][28:0] & 0x1FFFFFE0;
+    let here = set[line + 1][28:0] & 0x1FFFFFE0;
+    if set[line + 2][24:5] != 0 {
+      for i: u4 in 0 .. 8 {
+        let x = there | zext(cat(i, 2'd0), 29);
+        let y = here | zext(cat(i, 2'd0), 29);
+        if is_near(x) && x[23] {
+          if set[line + 3][0] { put(y, waves[zext(x[20:2], 32)]); } else { waves[zext(x[20:2], 32)] = get(y); }
+        }
+      }
+      set[line] = set[line] + 32;
+      set[line + 1] = set[line + 1] + 32;
+      set[line + 2] = set[line + 2] - 32;
+    }
+    if set[line + 2][24:5] == 0 { end_copy(line, bit); }
+  }
+  proc end_copy(line: u10, bit: u5) {
+    set[line + 6] = 0;
+    if set[line + 2][31] { set[line + 5] = 0; }
+    ended = ended | 22'd1 << bit;
+  }
+
+  // To the picture's memory 64 bytes in a tick, to the PowerVR2's registers one word.
+  reg copy_word: u32;
+  reg copy_to: u29;
+  reg copies_out: u1;
+  proc picture_copy() {
+    let there = set[PD][28:0];
+    let here = set[PD + 1][28:0];
+    if set[PD + 2][23:5] == 0 && set[PD + 2][4:0] == 0 { end_picture_copy(); }
+    else if is_near(there) {
+      copies_out = !set[PD + 3][0];
+      copy_to = there;
+      copy_word = get(here);
+      advance(4);
+    } else {
+      for i: u5 in 0 .. 16 {
+        let by = zext(cat(i, 2'd0), 29);
+        if zext(cat(i, 2'd0), 24) < set[PD + 2][23:0] { if set[PD + 3][0] { put(here + by, get(there + by)); } else { put(there + by, get(here + by)); } }
+      }
+      advance(64);
+    }
+  }
+  proc advance(n: u32) {
+    set[PD] = set[PD] + n;
+    set[PD + 1] = set[PD + 1] + n;
+    set[PD + 2] = set[PD + 2] <= n ? 32'd0 : set[PD + 2] - n;
+  }
+  proc end_picture_copy() {
+    set[PD + 6] = 0;
+    ended = ended | 1 << 11;
+  }
+
+  // Polygons that a table sorts: each entry leads to a row of them, whose first says how long it is and where the next one is.
+  reg row: u32 = 1;         // the row being sent; 1 at the end of an entry, 2 at the end of the table
+  reg row_left: u9;         // units of 32 bytes still to send of its polygon,
+  reg row_at: u29;          // from here
+  proc sorted_copy() {
+    for k: u5 in 0 .. 16 {
+      if set[SDST][0] && burst_in - burst_out < 100 {
+        if row_left != 0 {
+          for i: u4 in 0 .. 8 {
+            let v = get(row_at + zext(cat(i, 2'd0), 29));
+            let to = 32'h1FFF000 + zext(cat(burst_in, i[2:0], 2'd0), 32);
+            ram[to] = v[7:0];
+            ram[to + 1] = v[15:8];
+            ram[to + 2] = v[23:16];
+            ram[to + 3] = v[31:24];
+          }
+          burst_at[burst_in] = 0x10000000;
+          burst_in = burst_in + 1;
+          row_at = row_at + 32;
+          row_left = row_left - 1;
+        } else if row == 2 {
+          row = 1;
+          set[SDST] = 0;
+          ended = ended | 1 << 20;
+        } else if row == 1 {
+          let from = set[SDSTAW][28:0];
+          let v = get(cat(from[28:2], 2'd0));
+          row = set[SDWLT][0] ? v : zext(from[1] ? v[31:16] : v[15:0], 32);
+          set[SDSTAW] = set[SDSTAW] + (set[SDWLT][0] ? 4 : 2);
+          set[SDDIV] = set[SDDIV] + 1;
+        } else {
+          let at = ((set[SDLAS][0] ? row << 5 : row) + set[SDBAAW])[28:0];
+          row_at = at;
+          let n = get(at + 0x18)[7:0];
+          row_left = n == 0 ? 9'd256 : zext(n, 9);
+          row = get(at + 0x1C);
+        }
+      }
+    }
+  }
+
+  // Bursts of the main processor to the sound's memory.
+  proc sound_bursts() {
+    for k: u3 in 0 .. 4 {
+      let to = burst_at[burst_out];
+      if burst_in != burst_out && to[28:26] == 0 {
+        if is_near(to) && to[23] {
+          for i: u4 in 0 .. 8 {
+            let from = 32'h1FFF000 + zext(cat(burst_out, i[2:0], 2'd0), 32);
+            waves[zext(cat(to[20:5], i[2:0]), 32)] = cat(ram[from + 3], ram[from + 2], ram[from + 1], ram[from]);
+          }
+        }
+        burst_out = burst_out + 1;
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+
+  fn factory(i: u3) -> u8 { return 0x30 + (i == 2 ? REGION : i == 3 ? 8'd0 + zext(REGION != 0, 8) : i == 4 ? zext(REGION == 2, 8) : 8'd0); }
+  proc begin() {
+    if begun == 0 {
+      for i: u10 in 0 .. 512 {
+        let m = i[5:0];
+        // By the 64 MiB that it is in, and in the first of them by its half.
+        pages[i[8:0]] = i[8:6] == 0 ? (i[4:0] < 2 ? 8'h98 + zext(i[0], 8) : 8'd0)
+          : i[8:6] == 1 ? (i[4] ? cat(2'd3, 3'd2, i[2:0]) : cat(2'd1, 3'd2, i[2:0]))
+          : i[8:6] == 3 ? cat(2'd1, 2'd0, i[3:0]) : 8'd0;
+      }
+      for i: u10 in 0 .. 512 { page[zext(i, 15)] = 0x777600 | zext(i[6:0], 24); }
+      flash_state = 0;
+      textures_go(0, 0);
+      textures_go(1, 0);
+    } else {
+      for i: u22 in 0 .. 2097152 { ram[ROM_AT + zext(i, 32)] = rom[i[20:0]]; }
+      // What the console's maker writes to the settings: where it was sold, its language and its television's kind.
+      for i: u17 in 0 .. 5 {
+        flash[0x1A000 + i] = factory(i[2:0]);
+        flash[0x1A0A0 + i] = factory(i[2:0]);
+      }
+    }
+    begun = begun == 0 ? 1 : 3;
+  }
+
+  tick {
+    if begun != 3 { begin(); }
+    sound_part = sound_part + 441 >= 10000 ? sound_part + 441 - 10000 : sound_part + 441;
+    stepped = sound_part + 441 >= 10000;
+    arm_part = arm_waits ? arm_part - 230000 + 4208 : arm_part + 4208;
+
+    ended = 0;
+    restarts = 0;
+    copies_out = 0;
+    if goes && brief {
+      if brief_n == 0 { set[C2DST] = 1; }
+      brief_n = brief_n + 1;
+    } else if goes && cpu.rw && cpu.ready { main_writes(); }
+
+    if set[C2DST][0] {
+      if cpu.moved != 0 {
+        if set[C2DSTAT][24] { set[C2DSTAT] = set[C2DSTAT] + zext(cat(cpu.moved, 5'd0), 32); }
+        set[C2DLEN] = set[C2DLEN] - zext(cat(cpu.moved, 5'd0), 32);
+      }
+      if set[C2DLEN] == 0 {
+        set[C2DST] = 0;
+        ended = ended | 1 << 19;
+      }
+    }
+    if set[SDST][0] { sorted_copy(); }
+    if set[G2 + 6][0] { sound_copy(G2, 15); }
+    if set[G2 + 14][0] { sound_copy(G2 + 8, 16); }
+    if set[G2 + 22][0] { sound_copy(G2 + 16, 17); }
+    if set[G2 + 30][0] { sound_copy(G2 + 24, 18); }
+    if set[PD + 6][0] { picture_copy(); }
+    if burst_in != burst_out { sound_bursts(); }
+
+    err = err | zext(gpu.raise_error, 32);
+    let came = ended | gpu.raise | zext(maple.finished, 22) << 12 | zext(drive.copied, 22) << 14;
+    if came != 0 {
+      nrm = nrm | came;
+      begin_by(PD, set[PDTNRM], set[PDTNRM + 1], came);
+      for i: u3 in 0 .. 4 { begin_by(G2 + zext(cat(i, 3'd0), 10), set[G2DTNRM], set[G2DTNRM + 1], came); }
+    }
+  }
+}

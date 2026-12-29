@@ -1,17 +1,19 @@
 // Discs that UGM makes, given as a cue sheet and the files that it names: what an emulator that UGM is compared with opens,
 // and what makes the image that UGM's drives read; and what UGM's discs for Play hold.
 
-import { discTable, readSheet } from '../web/cue.ts';
+import { discTable, readSheet, readTracks } from '../web/cue.ts';
 
 const SECTOR = 2352;
 const RATE = 44100;
 const bcd = (n: number): number => Math.floor(n / 10) * 16 + (n % 10);
 
+// `sheet`: the text of a cue sheet, or the name of the file that lists the tracks (.gdi).
 export type Disc = { sheet: string; files: Map<string, Uint8Array> };
 
 // The disc's image, as Play gives it to the machine.
 export function discImage({ sheet, files }: Disc): Uint8Array {
-  const read = readSheet(sheet, (name) => { const f = files.get(name); return f ? { length: f.length, head: f } : null; });
+  const file = (name: string): { length: number; head: Uint8Array } | null => { const f = files.get(name); return f ? { length: f.length, head: f } : null; };
+  const read = files.has(sheet) ? readTracks(new TextDecoder().decode(files.get(sheet)), file) : readSheet(sheet, file);
   const parts = [discTable(read), ...read.pieces.map((p) => ('zeros' in p ? new Uint8Array(p.zeros) : files.get(p.file)!.subarray(p.at, p.at + p.count)))];
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   let at = 0;

@@ -2,7 +2,7 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { discTable, firstData, joinDiscs, readSheet, TABLE_BYTES } from '../web/cue.ts';
+import { discTable, firstData, joinDiscs, readSheet, readTracks, TABLE_BYTES } from '../web/cue.ts';
 
 const sectors = (count: number, bytes: number, fill: number): Uint8Array => new Uint8Array(count * bytes).fill(fill);
 const file = (name: string, ...parts: (Uint8Array | string)[]) => ({ name, blob: new Blob(parts as BlobPart[]) });
@@ -83,4 +83,27 @@ test('a sheet that names none of the files stays a file, unless it is alone; wha
   await assert.rejects(joinDiscs([file('a.cue', 'FILE "a.wav" WAVE\n TRACK 01 AUDIO\n  INDEX 01 00:00:00\n'), file('a.wav', wav(48000, sectors(1, 2352, 0)))]), /44,100 samples a second/);
   await assert.rejects(joinDiscs([file('a.cue', 'FILE "a.mp3" MP3\n TRACK 01 AUDIO\n  INDEX 01 00:00:00\n'), file('a.mp3', 'x')]), /of the kind MP3/);
   await assert.rejects(joinDiscs([file('a.cue', 'FILE "a.bin" BINARY\n TRACK 01 AUDIO\n  INDEX 01 00:00:00\n TRACK 02 AUDIO\n  INDEX 01 01:00:00\n'), file('a.bin', sectors(3, 2352, 0))]), /shorter than the cue sheet says/);
+});
+
+test("a Dreamcast's disc: the dense part begins at sector 45,000, its first track of data comes first, and the hole before it is told", async () => {
+  const tracks = [
+    { number: 1, sound: false, sectorBytes: 2352 as const, gap: 0, start: 0, at: TABLE_BYTES + 30 * 2352, hole: 100 },
+    { number: 2, sound: true, sectorBytes: 2352 as const, gap: 400, start: 400, at: TABLE_BYTES + 330 * 2352, hole: 44500 },
+    { number: 3, sound: false, sectorBytes: 2352 as const, gap: 45000, start: 45000, at: TABLE_BYTES }];
+  const files = [file('a/1.bin', sectors(300, 2352, 1)), file('a/2 of 3.raw', sectors(100, 2352, 2)), file('a/3.bin', sectors(30, 2352, 3))];
+  const list = file('a/disc.gdi', '3\r\n1 0 4 2352 1.bin 0\r\n2 400 0 2352 "2 of 3.raw" 0\r\n3 45000 4 2352 3.bin 0\r\n');
+  const [disc, ...none] = await joinDiscs([...files, list]);
+  assert.equal(none.length, 0);
+  const image = await bytesOf(disc.blob);
+  assert.deepEqual(image.subarray(0, TABLE_BYTES), discTable({ tracks, end: 45030 }));
+  assert.deepEqual([0, 29, 30, 329, 330, 429].map((k) => image[TABLE_BYTES + k * 2352]), [3, 3, 1, 1, 2, 2]);
+  assert.equal(firstData(image)(16), TABLE_BYTES + 16 * 2352 + 16);
+  // A cue sheet says it with a remark, and has the tracks before it without a hole.
+  const sheet = 'REM SINGLE-DENSITY AREA\nFILE "1" BINARY\n TRACK 01 MODE1/2352\n  INDEX 01 00:00:00\nREM HIGH-DENSITY AREA\nFILE "3" BINARY\n TRACK 02 MODE1/2352\n  INDEX 01 00:00:00\n';
+  const read = readSheet(sheet, (n) => ({ length: (n === '1' ? 300 : 30) * 2352, head: new Uint8Array(0) }));
+  assert.deepEqual(read.tracks.map((t) => [t.start, t.at, t.hole ?? 0]), [[0, TABLE_BYTES + 30 * 2352, 44700], [45000, TABLE_BYTES, 0]]);
+  const at = () => ({ length: 2352, head: new Uint8Array(0) });
+  assert.throws(() => readTracks('2\n1 0 4 2352 a 0\n', at), /as many as it says/);
+  assert.throws(() => readTracks('1\n1 0 4 2336 a 0\n', at), /2336/);
+  assert.throws(() => readTracks('1\n1 0 4 2352 a 0\n', () => null), /"a"/);
 });

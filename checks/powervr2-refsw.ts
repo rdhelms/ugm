@@ -192,17 +192,18 @@ const SCENES: Unit[] = [
     }
   }],
   ...[false, true].map((full): Unit => [`a picture of brightness and colours in blocks, 4:2:${full ? 2 : 0}`, 17 + Number(full), (b) => {
-    // For each block of 16 by 16 dots: blue, red (8 by 8 of each, or 8 across and 16 down), and four squares of brightness.
+    // For each block of 16 by 16 dots: blue, red (8 by 8 of each) and four squares of brightness; or, for the upper 8 rows and then for
+    // the lower, blue, red (8 by 8 of each) and two squares of brightness.
     const bytes = Uint8Array.from({ length: 8 * (full ? 512 : 384) }, () => b.n(256));
     b.scene.blocks = { full, bytes };
-    const each = full ? 128 : 64;
     for (let y = 0; y < 32; y++) {
       for (let x = 0; x < 64; x++) {
         const block = ((y >> 4) * 4 + (x >> 4)) * (full ? 512 : 384);
         const [i, j] = [x & 15, y & 15];
         const at = TEXTURES + (y * 64 + x) * 2;
-        b.scene.video[at] = bytes[block + (x & 1) * each + (full ? j : j >> 1) * 8 + (i >> 1)];
-        b.scene.video[at + 1] = bytes[block + 2 * each + ((j >> 3) * 2 + (i >> 3)) * 64 + (j & 7) * 8 + (i & 7)];
+        const half = full ? (j >> 3) * 256 : 0;
+        b.scene.video[at] = bytes[block + half + (x & 1) * 64 + (full ? j & 7 : j >> 1) * 8 + (i >> 1)];
+        b.scene.video[at + 1] = bytes[block + half + 128 + ((full ? 0 : (j >> 3) * 2) + (i >> 3)) * 64 + (j & 7) * 8 + (i & 7)];
       }
     }
     for (let i = 0; i < 6; i++) b.add(0, 'strip', (6 << 29) | TEXTURED, ONE_ZERO | NO_FOG | (3 << 3) | 2, format(3, PLANAR) | (TEXTURES >> 3), [b.any(), b.any(), b.any(), b.any()]);
@@ -406,7 +407,7 @@ export function given(scene: Scene, unit: number): Orders {
   const alloc = heads.reduce((v: number, h, list) => v | (h === null ? 0 : size << (list * 4)), 0);
   return {
     video,
-    registers: [[0x124, TABLES], [0x128, parameters], [0x13c, ((TILES - 1) << 16) | (TILES - 1)], [0x140, alloc], [0x164, table], [0x144, 0x80000000]],
+    registers: [[0x124, TABLES], [0x128, parameters], [0x12c, 0x7ffffc], [0x130, 0x7ffffc], [0x13c, ((TILES - 1) << 16) | (TILES - 1)], [0x140, alloc], [0x164, table], [0x144, 0x80000000]],
     words: words.map((w) => w >>> 0),
   };
 }
@@ -482,11 +483,11 @@ export const powervr2Refsw: Check = {
 };
 export const SAW: readonly string[] = [
   'c16ab8031fa3f121', '0f8a2aa16d8bceca', '6a60aed2c9c954cc', '8b18836b53b3f25a', '290f35807ef6b97b', '059e8c6c8f5b9a0c', '3240387fef110854',
-  'd55bc112be001fa6', '3faabd902e3942da', '7148b540c373fc90', 'a57533109a5ca3de', '8602dc8f7f6b2279', '77660c02f380df33', 'fff6f0ce4d6721b8',
-  'feba2660aee989de', '9c13e86ec40a6af1', '6dfc10cdde304a2b', '9b6270e3cd3d1563', '582af9e9b86cb71c', '7cfe63d9d0fe4131', 'ed9a25e03c861120',
-  '135ba885b1ffa929', '23c06d40003797ff', '8f00d82ae9310bd0', 'f37ed2bfc582d397', 'b1670724c9a99a68', 'd86b8dc3317606a3', 'cce35065f11473d4',
-  '4e1cb2fc068c7f6f', '88b70f7a4f0da4e2', '30eb3f10b8973c97', '44afc366b564ba63', '8b0e55cec78d9247', '12a0ba87ff719a40', '2ccec67bd1368e06',
-  'f6a832469e9e160d', 'bb263e6cae52db6a', 'ccc152629d563b0e', '9afc55d3acadc57d', 'd27b2cb0d0a60176', '9b04dd045e05f38c', '579d6537d9e4470d',
-  '79c406d02c24bfbd', '983703dd63233b76', '41441d28230159d8', '75d2872cb85b8613', 'c3b37b44a2c4ccf8', 'ced1f64b6bf23c16', '3aac9c65815bc328',
-  'b1ffc7f1994f6819', '5ec427d588c5ef35', '66664b847d5b83d2', 'dbf8ba7602e5fd4b', 'd98264b91fce6245', 'f99610331c7f60ba', 'dde566263a33100a',
+  '6c8cd08d457fe854', '3faabd902e3942da', 'f0d440a9eea6978f', '31b464603516d6cd', '657d9dd5569c3852', '8e25d549e1d446c0', 'aa5db95e031b1cca',
+  '74ade72a26b7b3a7', 'a44c31f1f94e3224', '43687bcd6fa565f4', '7dc03c762caa814a', '5cf5830dd02b9c8b', 'a66396dbca332362', 'e5084bb9f1253905',
+  'f0a4e349b7833392', '136cc5c7469c4cf6', '40aa75cd7e41d14c', '7c6e15a0e392d7f9', '933b5b54c18c7097', '9201538c35e391e3', '76d90a4f2f4486b0',
+  '71f6e24f8d8d8c3d', 'd432945ee61ff1fe', '90039aa45f01f4fc', '22e58a2181502c43', '079cda4cf65efc4c', '0b1d86cc761319f6', '27974e55b631bea7',
+  'c91f26231f08cbfe', '883eced6f21fa12b', 'd9c6fa495c86000e', 'bf25770a58ab1663', 'e191fc936e45c1f4', 'b36184f57d4b6992', '1859203cd47bc0a5',
+  'db471c5bc024584d', '983703dd63233b76', 'a67f0ecafdd5adbb', '9cf609eb5cac7f2f', '0de3fdf0975cc446', 'ced1f64b6bf23c16', '3aac9c65815bc328',
+  'b1ffc7f1994f6819', '5ec427d588c5ef35', '66664b847d5b83d2', 'dbf8ba7602e5fd4b', 'c2b7b61f7a359f41', 'dbc3292517ac68ba', 'da37dd8a706e9e98',
 ];

@@ -1,0 +1,244 @@
+// The Dreamcast's lines to its controllers (Maple) and the part of the system chip that copies between them and the memory: `at` is
+// bits 7..0 of an address from 005F6C00 on. A program lays a list of questions in the memory; each answer goes where its
+// question says.
+//
+// PLAYERS controllers are plugged in, and in the first one a memory card of 200 blocks (its memory is `card`, which the card's own
+// computer, machines/vmu, is not told of).
+//
+// Time, a tick a microsecond: 16 for each 32 bits either way, of 2 million bits a second.
+//
+// Not described: the card's screen, clock and sounds, which are told what they are sent and do nothing; and light guns.
+
+component dreamcast_maple(PLAYERS: u3 = 2, MEM_BITS: u8 = 25) {
+  in go: u1;
+  in write: u1;
+  in at: u8;
+  in value: u32;
+  in blank_ends: u1;        // the television's picture begins
+  in keys_1: u15;           // 1: held. Bits 0..10: B, A, Start, up, down, left, right, Y, X, L, R; 11..14 the stick up, down, left, right
+  in keys_2: u15;
+  in keys_3: u15;
+  in keys_4: u15;
+  in sticks_1: u32;         // the first stick to the right, down, the second to the right, down, the first lowest; with a sign
+  in sticks_2: u32;
+  in sticks_3: u32;
+  in sticks_4: u32;
+  out read: u32;
+  out finished: u1;
+
+  mem ram: u8[1 << MEM_BITS];
+  mem card: u8[131072];
+
+  reg begun: u1;
+  reg table: u29;
+  reg by_blank: u1;
+  reg may: u1;
+  reg runs: u1;
+  reg place: u29;
+  reg last: u1;             // the question being asked ends the list
+  reg wait: u24;
+  reg ends: u1;
+  mem other: u32[64];
+
+  comb {
+    read = at[7:2] == 1 ? zext(table, 32) : at[7:2] == 4 ? zext(by_blank, 32) : at[7:2] == 5 ? zext(may, 32) : at[7:2] == 6 ? zext(runs, 32) : other[at[7:2]];
+    finished = ends;
+  }
+
+  fn get(a: u29) -> u32 {
+    let i = zext(cat(a[23:2], 2'd0), 32);
+    return cat(ram[i + 3], ram[i + 2], ram[i + 1], ram[i]);
+  }
+  proc set(a: u29, v: u32) {
+    let i = zext(cat(a[23:2], 2'd0), 32);
+    ram[i] = v[7:0];
+    ram[i + 1] = v[15:8];
+    ram[i + 2] = v[23:16];
+    ram[i + 3] = v[31:24];
+  }
+  // Letters are sent highest first in each word.
+  proc text(a: u29, v: u32) { set(a, cat(v[7:0], v[15:8], v[23:16], v[31:24])); }
+
+  fn keys(p: u2) -> u15 { return p == 0 ? keys_1 : p == 1 ? keys_2 : p == 2 ? keys_3 : keys_4; }
+  fn sticks(p: u2) -> u32 { return p == 0 ? sticks_1 : p == 1 ? sticks_2 : p == 2 ? sticks_3 : sticks_4; }
+
+  const CONTROLLER: u32 = 0x01000000;
+  const STORAGE: u32 = 0x02000000;
+  const SCREEN: u32 = 0x04000000;
+  const CLOCK: u32 = 0x08000000;
+
+  reg answer: u8;           // its kind,
+  reg words: u8;            // its words after the first
+  // Who it is.
+  proc identity(to: u29, of_card: u1) {
+    set(to + 4, of_card ? STORAGE | SCREEN | CLOCK : CONTROLLER);
+    set(to + 8, of_card ? 0x403F7E7E : 0xFE060F00);
+    set(to + 12, of_card ? 32'h00100500 : 32'd0);
+    set(to + 16, of_card ? 32'h00410F00 : 32'd0);
+    // A byte for the regions, one for the way it is plugged in, 30 letters for its name and 60 for its maker's.
+    text(to + 20, of_card ? 0xFF005669 : 0xFF004472);
+    text(to + 24, of_card ? 0x7375616C : 0x65616D63);
+    text(to + 28, of_card ? 0x204D656D : 0x61737420);
+    text(to + 32, of_card ? 0x6F727920 : 0x436F6E74);
+    text(to + 36, of_card ? 0x20202020 : 0x726F6C6C);
+    text(to + 40, of_card ? 0x20202020 : 0x65722020);
+    for i: u5 in 0 .. 17 { text(to + 44 + zext(cat(i, 2'd0), 29), 0x20202020); }
+    set(to + 112, of_card ? 0x0082007C : 0x01F401AE);
+    answer = 5;
+    words = 28;
+  }
+
+  fn with_stick(v: u8, less: u1, more: u1) -> u8 { return less ? 8'd0 : more ? 8'd255 : v ^ 0x80; }
+  proc condition(to: u29, p: u2) {
+    let k = keys(p);
+    let s = sticks(p);
+    set(to + 4, CONTROLLER);
+    set(to + 8, cat(k[9] ? 8'd255 : 8'd0, k[10] ? 8'd255 : 8'd0, 5'd31, ~k[8:7], 1'd1, ~k[6:0], 1'd1));
+    set(to + 12, cat(s[31:24] ^ 0x80, s[23:16] ^ 0x80, with_stick(s[15:8], k[11], k[12]), with_stick(s[7:0], k[13], k[14])));
+    answer = 8;
+    words = 3;
+  }
+
+  // The card's memory, by blocks of 512 bytes.
+  proc card_says(to: u29, kind: u8, q: u29, length: u8) {
+    let function = length != 0 ? get(q + 4) : 32'd0;
+    let where = length > 1 ? get(q + 8) : 32'd0;
+    let block = where[31:24];
+    let phase = where[15:8];
+    match kind {
+      0x01 | 0x02 => { identity(to, 1); }
+      0x03 | 0x04 | 0x0D | 0x0E => { answer = 7; }
+      0x0A => {
+        if function == STORAGE {
+          set(to + 4, STORAGE);
+          // As the card's last block says it.
+          for i: u6 in 0 .. 24 { ram[zext(to[23:0], 32) + 8 + zext(i, 32)] = card[0x1FE40 + zext(i, 17)]; }
+          answer = 8;
+          words = 7;
+        } else if function == SCREEN {
+          set(to + 4, SCREEN);
+          set(to + 8, 0x02101F2F);
+          answer = 8;
+          words = 2;
+        } else { answer = 0xFE; }
+      }
+      0x0B => {
+        if function == STORAGE {
+          set(to + 4, STORAGE);
+          set(to + 8, where);
+          for i: u10 in 0 .. 512 { ram[zext(to[23:0], 32) + 12 + zext(i, 32)] = card[cat(block, i[8:0])]; }
+          answer = 8;
+          words = 130;
+        } else { answer = 0xFE; }
+      }
+      0x0C => {
+        if function == STORAGE {
+          let from = q + 12;
+          for i: u8 in 0 .. 128 { card[cat(block, phase[1:0], i[6:0])] = ram[zext(from[23:0], 32) + zext(i, 32)]; }
+        }
+        answer = 7;
+      }
+      _ => { answer = 0xFD; }
+    }
+  }
+
+  // The card as it is when it is new: an empty directory.
+  proc new_card() {
+    for i: u5 in 0 .. 16 { card[0x1FE00 + zext(i, 17)] = 0x55; }
+    card[0x1FE10] = 1;
+    for i: u3 in 0 .. 4 { card[0x1FE11 + zext(i, 17)] = 0xFF; }
+    card[0x1FE30] = 0x20;
+    card[0x1FE31] = 0x26;
+    card[0x1FE32] = 0x01;
+    card[0x1FE33] = 0x01;
+    card[0x1FE40] = 0xFF;
+    card[0x1FE44] = 0xFF;
+    card[0x1FE46] = 0xFE;
+    card[0x1FE48] = 0x01;
+    card[0x1FE4A] = 0xFD;
+    card[0x1FE4C] = 0x0D;
+    card[0x1FE50] = 0xC8;
+    card[0x1FE52] = 0x1F;
+    card[0x1FE56] = 0x80;
+    // What follows each block: nothing where it is free, and the end.
+    for i: u9 in 0 .. 256 {
+      let next: u16 = i < 241 ? 16'hFFFC : i == 241 || i >= 254 ? 16'hFFFA : zext(i - 1, 16);
+      card[0x1FC00 + zext(i, 17) * 2] = next[7:0];
+      card[0x1FC01 + zext(i, 17) * 2] = next[15:8];
+    }
+  }
+
+  proc ask() {
+    let head = get(place);
+    let length = head[7:0];
+    let port = head[17:16];
+    last = head[31];
+    if head[10:8] != 0 {
+      place = place + 4;
+      wait = 16;
+    } else {
+      let to = get(place + 4)[28:0];
+      let q = place + 8;
+      let question = get(q);
+      let unit = question[13:8];
+      answer = 0xFF;
+      words = 0;
+      if zext(port, 3) < PLAYERS {
+        if unit[4:0] == 0 {
+          match question[7:0] {
+            0x01 | 0x02 => { identity(to, 0); }
+            0x03 | 0x04 => { answer = 7; }
+            0x09 => { condition(to, port); }
+            _ => { answer = 0xFD; }
+          }
+        } else if unit[4:0] == 1 && port == 0 { card_says(to, question[7:0], q, question[31:24]); }
+      }
+      if answer == 0xFF { set(to, 0xFFFFFFFF); }
+      else {
+        let me = unit[4:0] == 0 ? cat(port, 1'd1, 4'd0, port == 0) : cat(port, unit);
+        set(to, cat(words, me, question[23:16], answer));
+      }
+      place = place + 12 + zext(cat(length, 2'd0), 29);
+      wait = (zext(length, 24) + zext(words, 24) + 3) << 4;
+    }
+  }
+
+  tick {
+    ends = 0;
+    if !begun {
+      begun = 1;
+      if card[0x1FE00] != 0x55 { new_card(); }
+    }
+    if go && write {
+      match at[7:2] {
+        1 => { table = value[28:0] & 0x1FFFFFE0; }
+        4 => { by_blank = value[0]; }
+        5 => {
+          may = value[0];
+          if !value[0] { runs = 0; }
+        }
+        6 => {
+          if value[0] && may && !runs {
+            runs = 1;
+            place = table;
+            last = 0;
+            wait = 0;
+          }
+        }
+        _ => { other[at[7:2]] = value; }
+      }
+    } else if blank_ends && by_blank && may && !runs {
+      runs = 1;
+      place = table;
+      last = 0;
+      wait = 0;
+    }
+    if runs {
+      if wait != 0 { wait = wait - 1; }
+      else if last {
+        runs = 0;
+        ends = 1;
+      } else { ask(); }
+    }
+  }
+}

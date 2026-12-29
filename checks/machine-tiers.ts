@@ -62,6 +62,7 @@ export const MACHINES = [
   'dkong-board',
   'dmg',
   'dos-pc',
+  'dreamcast',
   'downtown',
   'dpc',
   'dvg',

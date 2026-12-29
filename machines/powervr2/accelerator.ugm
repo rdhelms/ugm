@@ -1,7 +1,8 @@
 // The tile accelerator of the PowerVR2: it takes the program's polygons, 32 bytes at a time, and writes for the core what
 // it draws from: the polygons' own words and their corners from TA_ISP_BASE on, and for each tile a list of the
 // polygons that may touch it, in blocks from TA_OL_BASE on that are chained when one is full. A strip is cut in pieces
-// of at most as many triangles as the program says. Its other part turns pictures of brightness and two colours into
+// of at most as many triangles as the program says. What would go beyond the ends that the program sets (TA_ISP_LIMIT, TA_OL_LIMIT) is left
+// out, and `raise_error` says so. Its other part turns pictures of brightness and two colours into
 // textures.
 
 extend powervr2 {
@@ -29,6 +30,7 @@ extend powervr2 {
   reg strip_at: u23;        // where it is
   mem corner_x: u32[8];
   mem corner_y: u32[8];
+  reg cut: u1;              // the polygons' words have no more room: what comes is left out
   reg clip_use: u2;         // 2: only the tiles inside, 3: only those outside of
   reg clip_l: u6;
   reg clip_t: u4;
@@ -49,6 +51,7 @@ extend powervr2 {
   mem yuv: u8[512];
 
   proc accelerator_reset() {
+    cut = 0;
     list = 7;
     strip_n = 0;
     taken_half = 0;
@@ -141,8 +144,13 @@ extend powervr2 {
 
   proc append(v: u32) {
     let to = set[TA_ITP_CURRENT];
-    keep(to[22:0], v);
-    set[TA_ITP_CURRENT] = to + 4;
+    if to[22:2] < set[TA_ISP_LIMIT][22:2] {
+      keep(to[22:0], v);
+      set[TA_ITP_CURRENT] = to + 4;
+    } else {
+      cut = 1;
+      failed = failed | 4;
+    }
   }
   fn packed(first: u4) -> u32 {
     return cat(pv_part(pack[first]), pv_part(pack[first + 1]), pv_part(pack[first + 2]), pv_part(pack[first + 3]));
@@ -308,21 +316,25 @@ extend powervr2 {
   }
   proc put_in_list(i: u11, v: u32) {
     let most = block_of(list);
-    if most != 0 {
+    if most != 0 && !cut {
       if zext(list_n[i], 7) + 1 == zext(most, 7) {
         // The last word of the block says where the next one is.
         let new = set[TA_NEXT_OPB];
         let downward = set[TA_ALLOC_CTRL][20];
         let bytes = zext(most, 32) << 2;
         let block = downward ? new - bytes : new;
-        set[TA_NEXT_OPB] = downward ? block : new + bytes;
-        keep(list_at[i], 0xE0000000 | (block & 0x7FFFFC));
-        list_at[i] = block[22:0];
-        list_n[i] = 0;
+        if downward ? block[22:2] >= set[TA_OL_LIMIT][22:2] : (new + bytes)[22:2] <= set[TA_OL_LIMIT][22:2] {
+          set[TA_NEXT_OPB] = downward ? block : new + bytes;
+          keep(list_at[i], 0xE0000000 | (block & 0x7FFFFC));
+          list_at[i] = block[22:0];
+          list_n[i] = 0;
+        } else { failed = failed | 8; }
       }
-      keep(list_at[i], v);
-      list_at[i] = list_at[i] + 4;
-      list_n[i] = list_n[i] + 1;
+      if zext(list_n[i], 7) + 1 != zext(most, 7) {
+        keep(list_at[i], v);
+        list_at[i] = list_at[i] + 4;
+        list_n[i] = list_n[i] + 1;
+      }
     }
   }
 
@@ -414,7 +426,8 @@ extend powervr2 {
 
   // ------------------------------------------------------------------------------------------------------------------
   // Pictures of brightness and two colours, in blocks of 16 by 16 dots: 64 bytes of U, 64 of V, and 4 times 64 of
-  // brightness (YUV420), or 128, 128 and 4 times 64 (YUV422)
+  // brightness (YUV420); or, twice, for the upper 8 rows and for the lower, 64 of U, 64 of V and 2 times 64 of brightness
+  // (YUV422). KallistiOS's example of YUV422 sends them in this order.
 
   proc put_yuv(to: u9, v: u32) {
     yuv[to] = v[7:0];
@@ -431,12 +444,11 @@ extend powervr2 {
       let pitch: u32 = ctrl[16] ? 32'd32 : zext(wide, 32) << 5; // bytes from a row to the next
       let block: u32 = ctrl[16] ? (zext(yuv_y, 32) * zext(wide, 32) + zext(yuv_x, 32)) << 9 : zext(yuv_y, 32) * (pitch << 4) + (zext(yuv_x, 32) << 5);
       let to = VIDEO + ((zext(set[TA_YUV_TEX_BASE][22:3], 32) << 3) + block & 0x7FFFFF);
-      let bright: u9 = full ? 256 : 128;
       for y: u5 in 0 .. 16 {
         for x: u4 in 0 .. 8 { // two dots
-          let c: u9 = full ? zext(cat(y[3:0], x[2:0]), 9) : zext(cat(y[3:1], x[2:0]), 9);
-          let l: u9 = bright + zext(cat(y[3], x[2], y[2:0], x[1:0], 1'd0), 9);
-          put4(to + zext(y, 32) * pitch + zext(cat(x, 2'd0), 32), cat(yuv[l + 1], yuv[bright / 2 + c], yuv[l], yuv[c]));
+          let u: u9 = full ? cat(y[3], 2'd0, y[2:0], x[2:0]) : zext(cat(y[3:1], x[2:0]), 9);
+          let l: u9 = full ? cat(y[3], 1'd1, x[2], y[2:0], x[1:0], 1'd0) : cat(1'd0, y[3], x[2], y[2:0], x[1:0], 1'd0) + 128;
+          put4(to + zext(y, 32) * pitch + zext(cat(x, 2'd0), 32), cat(yuv[l + 1], yuv[u + 64], yuv[l], yuv[u]));
         }
       }
       set[TA_YUV_TEX_CNT] = set[TA_YUV_TEX_CNT] + 1;

@@ -2662,7 +2662,7 @@ const chosenFiles = (input: HTMLInputElement): Named[] => [...(input.files ?? []
 async function chosenOne(input: HTMLInputElement): Promise<OpenedFile | null> {
   try {
     const files = await readFiles(chosenFiles(input));
-    if (files.length > 1) throw new Error('choose one file, or a disc\'s cue sheet with the files that it names');
+    if (files.length > 1) throw new Error('choose one file, or a disc\'s cue sheet (.cue) or list of tracks (.gdi) with the files that it names');
     return files[0] ? await reads(files[0].name, (said) => ungzipped(files[0], said)) : null;
   } catch (e) {
     showError(notOpened(e as Error));
@@ -2673,7 +2673,7 @@ const ARCHIVES = '.zip,.lzh,.lha,application/zip';
 // What an archive holds.
 async function unpacked(f: OpenedFile): Promise<{ files: OpenedFile[]; comment: string }> {
   const { files, comment } = await reads(f.name, (said) => unarchived(f.name, f.bytes, said));
-  if (!files.some((x) => /\.cue$/i.test(x.name))) return { files, comment };
+  if (!files.some((x) => /\.(cue|gdi)$/i.test(x.name))) return { files, comment };
   return { files: await readFiles(files.map(({ name, bytes }) => ({ name, blob: isLarge(bytes) ? bytes.blob : new Blob([bytes as BlobPart]) }))), comment };
 }
 const folderOf = async (name: string, files: OpenedFile[]): Promise<{ folder: string; files: FolderFile[] }> => zipFolder(name, await Promise.all(files.map(async (f) => ({ name: f.name, bytes: await whole(f.bytes) }))));

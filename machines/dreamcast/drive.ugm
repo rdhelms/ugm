@@ -1,0 +1,547 @@
+// The Dreamcast's disc drive and the part of the system chip that copies what it reads into the memory. The drive is an ATA device
+// that takes packets of 12 bytes: `at` is bits 11..0 of an address from 005F7000 on (0x080 to 0x09C and 0x018 the drive's
+// registers, 0x404 to 0x4FF those of the copying).
+//
+// Two sides of a disc's surface have a density of their own: a GD-ROM's tracks from the third on begin at sector 45,000 (which
+// programs count as 45,150), and that part of the disc is always taken as ending at sector 549,150. A disc without a track there is
+// a CD-ROM.
+//
+// Time, a tick a microsecond: a sector takes 1,138 (1.8 million bytes a second), a move to another place 20,000 and one more for each
+// 4 sectors on the way, and the copying 16 bytes a tick. Hitachi's and Yamaha's drives differ, and no source of UGM's says more.
+//
+// The commands 70h to 73h, which belong to the check of a disc's originality, are refused like every one that the drive does not know.
+//
+// Not described: the tray, the search for a sound's place while it is heard (CD_SCAN), the disc's text, and writing to the drive's modes,
+// which are taken and change nothing.
+
+component dreamcast_drive(MEM_BITS: u8 = 25) {
+  in go: u1;
+  in write: u1;
+  in at: u12;
+  in value: u32;
+  in small: u1;             // the access is of 8 bits
+  in step: u1;              // a sample of the sound begins
+  out read: u32;
+  out irq: u1;              // the drive asks for an interrupt
+  out copied: u1;           // the copying ended in this tick
+  out left: u16;            // the disc's sound
+  out right: u16;
+  out disc_fetch: u1;
+  out disc_from: u32;
+
+  mem ram: u8[1 << MEM_BITS];
+  mem bytes: u8[2352];
+  mem gap: u32[100];        // of the disc's tracks (machines/compact-disc)
+  mem starts: u32[100];
+  mem hole: u16[100];
+  mem sounds: u1[100];
+  inst disc: compact_disc(bytes = bytes, gap = gap, hole = hole, start = starts, sounds = sounds);
+
+  // The state that programs ask for.
+  const BUSY: u4 = 0;
+  const PAUSED: u4 = 1;
+  const STANDBY: u4 = 2;
+  const PLAYING: u4 = 3;
+  const EMPTY: u4 = 7;
+  reg state: u4 = 2;
+  reg failed: u1;           // the status's bits
+  reg offers: u1;           // DRQ
+  reg busy: u1;
+  reg found: u1;            // DSC
+  reg asks: u1;
+  reg reason: u2;           // bit 0: a command, not data; bit 1: to the computer
+  reg sense: u4;
+  reg detail: u8;
+  reg aborted: u1;
+  reg features: u8;
+  reg silent: u1;           // no interrupts
+
+  mem packet: u8[12];
+  reg packet_n: u4;
+  reg taking: u1;           // it takes a packet,
+  reg modes: u6;            // or this many bytes of settings, which it forgets
+
+  // What it gives: `held` bytes, of which `given` are gone.
+  mem buffer: u8[2352];
+  reg held: u12;
+  reg given: u12;
+  reg reads: u1;            // it reads sectors:
+  reg sectors: u24;         // those that have not come to the buffer,
+  reg next: u32;            // the first of them,
+  reg whole: u1;            // all 2,352 bytes of each,
+  reg direct: u1;           // for the copying
+  reg wait: u32;            // microseconds until the next is there
+  reg fetched: u1;          // it is in `bytes`
+  reg head: u32;            // the place that it read last
+
+  // The disc's sound
+  reg from: u32;
+  reg until: u32;
+  reg sound_at: u32;
+  reg rounds: u4;
+  reg heard: u8 = 0x15;     // 11 it plays, 12 it waits, 13 it has ended, 15 nothing
+  reg sample: u10;
+  reg loaded: u1;           // `bytes` holds the sector of `sound_at`
+  reg out_left: u16;
+  reg out_right: u16;
+
+  // The copying
+  reg start: u29;
+  reg count: u25;
+  reg to_memory: u1;
+  reg may: u1;
+  reg copies: u1;
+  reg place: u29;
+  reg done: u25;
+  reg ends: u1;
+  mem other: u32[32];
+
+  reg known: u1;            // the drive has seen the disc since the start
+
+  const GAP: u32 = 150;
+  const DENSE: u32 = 45000;
+  const DENSE_END: u32 = 549150;
+
+  wire needs: u1;           // the disc's sector is wanted in this tick
+  comb {
+    let playing = state == PLAYING;
+    needs = playing ? !loaded && disc.inserted : reads && !fetched && wait == 0 && sectors != 0;
+    disc.fetch = needs || disc.other;
+    disc.sector = playing ? sound_at : next;
+    disc.asked = 3;
+    disc_fetch = disc.fetch;
+    disc_from = disc.other ? 32'd0 : disc.from;
+    irq = asks && !silent;
+    copied = ends;
+    left = out_left;
+    right = out_right;
+    read = go ? register() : 32'd0;
+  }
+
+  fn dense() -> u1 { return disc.asked_there && !slt(disc.asked_start, DENSE); }
+  fn disc_end() -> u32 { return dense() ? DENSE_END : disc.end; }
+  fn form() -> u4 { return !disc.inserted ? 4'd0 : dense() ? 4'd8 : 4'd2; }
+  fn status() -> u8 { return cat(busy, !busy, 1'd0, found, offers, 2'd0, failed); }
+  fn rest() -> u12 { return held - given; }
+
+  fn register() -> u32 {
+    match at[11:2] {
+      0x006 | 0x027 => { return zext(status(), 32); }
+      0x020 => { return zext(small ? cat(8'd0, buffer[given]) : cat(buffer[given + 1], buffer[given]), 32); }
+      0x021 => { return zext(cat(sense, 1'd0, aborted, 2'd0), 32); }
+      0x022 => { return zext(reason, 32); }
+      0x023 => { return zext(cat(form(), disc.inserted ? state : EMPTY), 32); }
+      0x024 => { return zext(rest()[7:0], 32); }
+      0x025 => { return zext(rest()[11:8], 32); }
+      0x026 => { return 0xA0; }
+      0x101 => { return zext(start, 32); }
+      0x102 => { return zext(count, 32); }
+      0x103 => { return zext(to_memory, 32); }
+      0x105 => { return zext(may, 32); }
+      0x106 => { return zext(copies, 32); }
+      0x13D => { return zext(place, 32); }
+      0x13E => { return zext(done, 32); }
+      _ => { return at[11:7] == 9 ? other[at[6:2]] : 32'd0; }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The drive's answers
+
+  proc finish() {
+    busy = 0;
+    offers = 0;
+    reason = 3;
+    asks = 1;
+  }
+  proc refuse(key: u4, why: u8) {
+    sense = key;
+    detail = why;
+    failed = 1;
+    finish();
+  }
+  // `n` bytes of the buffer, for the program to read.
+  proc offer(n: u12) {
+    held = n;
+    given = 0;
+    if n == 0 { finish(); }
+    else {
+      busy = 0;
+      offers = 1;
+      reason = 2;
+      asks = 1;
+    }
+  }
+  proc give3(i: u12, v: u32) {
+    buffer[i] = v[23:16];
+    buffer[i + 1] = v[15:8];
+    buffer[i + 2] = v[7:0];
+  }
+  fn least(a: u12, b: u12) -> u12 { return a < b ? a : b; }
+  fn three(i: u4) -> u32 { return zext(cat(packet[i], packet[i + 1], packet[i + 2]), 32); }
+  // A place that a packet names, as a count of sectors or as a time.
+  fn place_of(i: u4, timed: u1) -> u32 {
+    return (timed ? (zext(packet[i], 32) * 60 + zext(packet[i + 1], 32)) * 75 + zext(packet[i + 2], 32) : three(i)) - GAP;
+  }
+
+  proc stop_reading() {
+    reads = 0;
+    sectors = 0;
+    held = 0;
+    given = 0;
+  }
+  proc go_to(p: u32) {
+    let far = slt(p, head) ? head - p : p - head;
+    wait = far == 0 ? 32'd1138 : 32'd20000 + (far >> 2);
+  }
+
+  proc list_tracks() {
+    let upper = packet[1][0];
+    for i: u12 in 0 .. 408 { buffer[i] = 0xFF; }
+    var a: u7 = 0;
+    var z: u7 = 0;
+    for t: u7 in 1 .. 100 {
+      if t >= disc.first && t <= disc.last && (!dense() || upper == !slt(starts[t], DENSE)) {
+        if a == 0 { a = t; }
+        z = t;
+        let i = (zext(t, 12) - 1) << 2;
+        buffer[i] = sounds[t] ? 0x01 : 0x41;
+        give3(i + 1, starts[t] + GAP);
+      }
+    }
+    if a != 0 {
+      buffer[396] = sounds[a] ? 0x01 : 0x41;
+      buffer[397] = zext(a, 8);
+      buffer[398] = 0;
+      buffer[399] = 0;
+      buffer[400] = sounds[z] ? 0x01 : 0x41;
+      buffer[401] = zext(z, 8);
+      buffer[402] = 0;
+      buffer[403] = 0;
+      buffer[404] = sounds[z] ? 0x01 : 0x41;
+      give3(405, (z == disc.last ? disc_end() : gap[z + 1]) - zext(hole[z], 32) + GAP);
+    }
+    let most = cat(packet[3], packet[4]);
+    offer(most < 408 ? most[11:0] : 12'd408);
+  }
+
+  fn where_now() -> u32 { return (state == PLAYING || heard == 0x12 ? sound_at : head) + GAP; }
+  proc subcode() {
+    for i: u12 in 0 .. 100 { buffer[i] = 0; }
+    buffer[1] = heard;
+    let most = cat(packet[3], packet[4]);
+    if packet[1][3:0] == 0 {
+      buffer[3] = 100;
+      offer(most < 100 ? most[11:0] : 12'd100);
+    } else {
+      let now = where_now();
+      var t: u7 = disc.first;
+      for i: u7 in 1 .. 100 { if i >= disc.first && i <= disc.last && !slt(now - GAP, starts[i]) { t = i; } }
+      buffer[3] = 14;
+      buffer[4] = sounds[t] ? 0x01 : 0x41;
+      buffer[5] = zext(t, 8);
+      buffer[6] = 1;
+      give3(7, now - GAP - starts[t]);
+      give3(11, now);
+      offer(most < 14 ? most[11:0] : 12'd14);
+    }
+  }
+
+  proc run_packet() {
+    let c = packet[0];
+    busy = 1;
+    offers = 0;
+    failed = 0;
+    if c != 0x13 { sense = 0; }
+    if disc.other || !disc.inserted && (c == 0x14 || c == 0x15 || c == 0x20 || c == 0x21 || c == 0x30 || c == 0x31 || c == 0x40) { refuse(2, 0x3A); }
+    else if !known && c != 0x10 && c != 0x11 && c != 0x13 {
+      known = 1;
+      refuse(6, 0x28);
+    } else {
+      match c {
+        0x00 => { if disc.inserted { finish(); } else { refuse(2, 0x3A); } }
+        0x10 => {
+          let now = where_now();
+          for i: u12 in 0 .. 10 { buffer[i] = 0; }
+          buffer[0] = zext(disc.inserted ? state : EMPTY, 8);
+          buffer[1] = cat(form(), rounds);
+          buffer[2] = 0x41;
+          buffer[3] = 1;
+          for t: u7 in 1 .. 100 {
+            if t >= disc.first && t <= disc.last && !slt(now - GAP, starts[t]) {
+              buffer[2] = sounds[t] ? 0x01 : 0x41;
+              buffer[3] = zext(t, 8);
+            }
+          }
+          buffer[4] = 1;
+          give3(5, now);
+          offer(least(zext(packet[4], 12), 10));
+        }
+        0x11 => {
+          for i: u12 in 0 .. 32 { buffer[i] = i < 10 ? 8'd0 : 8'h20; }
+          buffer[5] = 0xB4;
+          buffer[6] = 0x19;
+          buffer[9] = 0x08;
+          let from_byte = zext(packet[2][4:0], 12);
+          for i: u12 in 0 .. 32 { if i + from_byte < 32 { buffer[i] = buffer[i + from_byte]; } }
+          offer(least(zext(packet[4], 12), 32));
+        }
+        0x12 => {
+          modes = packet[4][5:0];
+          if packet[4][5:0] == 0 { finish(); }
+          else {
+            busy = 0;
+            offers = 1;
+            reason = 0;
+            asks = 1;
+          }
+        }
+        0x13 => {
+          for i: u12 in 0 .. 10 { buffer[i] = 0; }
+          buffer[0] = 0xF0;
+          buffer[2] = zext(sense, 8);
+          buffer[8] = detail;
+          sense = 0;
+          detail = 0;
+          offer(least(zext(packet[4], 12), 10));
+        }
+        0x14 => { list_tracks(); }
+        0x15 => {
+          let s = packet[2];
+          let two = dense();
+          buffer[0] = zext(state, 8);
+          buffer[1] = 0;
+          buffer[2] = s == 0 ? (two ? 8'd2 : 8'd1) : s == 2 && two ? 8'd3 : zext(disc.first, 8);
+          give3(3, (s == 0 ? disc_end() : s == 2 && two ? DENSE : starts[disc.first]) + GAP);
+          offer(least(zext(packet[4], 12), 6));
+        }
+        0x20 => {
+          stop_reading();
+          let kind = packet[1][2:0];
+          if kind == 1 || kind == 2 {
+            from = place_of(2, kind == 2);
+            until = place_of(8, kind == 2);
+            sound_at = place_of(2, kind == 2);
+            sample = 0;
+            found = 1;
+          }
+          rounds = packet[6][3:0];
+          loaded = 0;
+          state = PLAYING;
+          heard = 0x11;
+          finish();
+        }
+        0x21 => {
+          stop_reading();
+          let kind = packet[1][2:0];
+          heard = kind == 3 ? 8'h15 : 8'h12;
+          state = kind == 3 ? STANDBY : PAUSED;
+          if kind == 1 || kind == 2 {
+            sound_at = place_of(2, kind == 2);
+            from = place_of(2, kind == 2);
+            sample = 0;
+          }
+          loaded = 0;
+          found = 1;
+          finish();
+        }
+        0x22 => { finish(); }
+        0x30 | 0x31 => {
+          stop_reading();
+          loaded = 0;
+          state = PAUSED;
+          heard = 0x15;
+          next = place_of(2, packet[1][0]);
+          sectors = c == 0x31 ? zext(cat(packet[6], packet[7]), 24) : cat(packet[8], packet[9], packet[10]);
+          whole = !packet[1][5] || packet[1][4];
+          direct = features[0];
+          reads = 1;
+          fetched = 0;
+          go_to(place_of(2, packet[1][0]));
+        }
+        0x40 => { subcode(); }
+        _ => { refuse(5, 0x20); }
+      }
+    }
+  }
+
+  proc command(c: u8) {
+    failed = 0;
+    aborted = 0;
+    asks = 0;
+    match c {
+      0x08 => {
+        stop_reading();
+        state = disc.inserted ? PAUSED : STANDBY;
+        heard = 0x15;
+        taking = 0;
+        copies = 0;
+        sense = 0;
+        busy = 0;
+        offers = 0;
+        reason = 1;
+      }
+      0xA0 => {
+        packet_n = 0;
+        taking = 1;
+        modes = 0;
+        busy = 0;
+        offers = 1;
+        reason = 1;
+      }
+      0xA1 => {
+        for i: u12 in 0 .. 80 { buffer[i] = i < 16 ? 8'd0 : 8'h20; }
+        offer(80);
+      }
+      0x90 | 0xEF => { finish(); }
+      _ => {
+        stop_reading();
+        aborted = 1;
+        failed = 1;
+        finish();
+      }
+    }
+  }
+
+  proc put(v: u32) {
+    match at[11:2] {
+      0x006 => { silent = v[1]; }
+      0x020 => {
+        if modes != 0 {
+          if modes <= 2 {
+            modes = 0;
+            finish();
+          } else { modes = modes - 2; }
+        } else if taking {
+          packet[packet_n] = v[7:0];
+          if !small { packet[packet_n + 1] = v[15:8]; }
+          packet_n = packet_n + (small ? 1 : 2);
+          if packet_n >= 12 {
+            taking = 0;
+            run_packet();
+          }
+        }
+      }
+      0x021 => { features = v[7:0]; }
+      0x027 => { command(v[7:0]); }
+      0x101 => { start = v[28:0] & 0x1FFFFFE0; }
+      0x102 => { count = v[24:0] & 0x1FFFFE0; }
+      0x103 => { to_memory = v[0]; }
+      0x105 => {
+        may = v[0];
+        if !v[0] { copies = 0; }
+      }
+      0x106 => {
+        if v[0] && may && to_memory {
+          copies = 1;
+          place = start;
+          done = 0;
+        }
+      }
+      _ => { if at[11:7] == 9 { other[at[6:2]] = v; } }
+    }
+  }
+
+  // The sector in `bytes` goes to the buffer.
+  proc sector_comes() {
+    let skip = whole ? 12'd0 : zext(disc.held_data, 12);
+    for i: u12 in 0 .. 2352 { buffer[i] = bytes[i < 2352 - skip ? i + skip : 12'd2351]; }
+    held = whole ? 2352 : 2048;
+    given = 0;
+    fetched = 0;
+    if !direct { offer(whole ? 2352 : 2048); }
+    else { offers = 1; }
+    head = next;
+    next = next + 1;
+    sectors = sectors - 1;
+    wait = 1138;
+  }
+
+  // Everything has been read.
+  proc maybe_over() {
+    if reads && sectors == 0 && !fetched && given == held {
+      reads = 0;
+      held = 0;
+      given = 0;
+      finish();
+    }
+  }
+
+  tick {
+    ends = 0;
+    if wait != 0 { wait = wait - 1; }
+
+    if disc.other {
+      stop_reading();
+      known = 0;
+      loaded = 0;
+      heard = 0x15;
+      state = STANDBY;
+    } else if needs {
+      if state == PLAYING { loaded = 1; } else { fetched = 1; }
+    }
+
+    if fetched && given == held && !needs { sector_comes(); }
+
+    if go {
+      if write { put(value); }
+      else if at[11:2] == 0x027 { asks = 0; }
+      else if at[11:2] == 0x020 && offers && !taking {
+        given = given + (small ? 1 : 2);
+        if given >= held {
+          given = held;
+          offers = 0;
+          if reads && (sectors != 0 || fetched) { busy = 1; }
+          else if reads { maybe_over(); }
+          else {
+            held = 0;
+            given = 0;
+            finish();
+          }
+        }
+      }
+    }
+
+    if copies {
+      let n = rest() < 16 ? rest() : 12'd16;
+      for i: u12 in 0 .. 16 {
+        if i < n && place[28:26] == 3 { ram[zext(place[23:0], 32) + zext(i, 32)] = buffer[given + i]; }
+      }
+      place = place + zext(n, 29);
+      given = given + n;
+      done = done + zext(n, 25);
+      if count != 0 && done >= count {
+        copies = 0;
+        ends = 1;
+      }
+      if n != 0 && direct { maybe_over(); }
+    }
+
+    if step {
+      out_left = 0;
+      out_right = 0;
+      if state == PLAYING && loaded {
+        let i = zext(sample, 12) << 2;
+        if disc.held_sound {
+          out_left = cat(bytes[i + 1], bytes[i]);
+          out_right = cat(bytes[i + 3], bytes[i + 2]);
+        }
+        if sample == 587 {
+          sample = 0;
+          loaded = 0;
+          head = sound_at;
+          sound_at = sound_at + 1;
+          if !slt(sound_at, until) {
+            if rounds == 0 {
+              state = PAUSED;
+              heard = 0x13;
+            } else {
+              if rounds != 15 { rounds = rounds - 1; }
+              sound_at = from;
+            }
+          }
+        } else { sample = sample + 1; }
+      }
+    }
+  }
+}

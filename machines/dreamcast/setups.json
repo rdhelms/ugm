@@ -1,0 +1,291 @@
+{
+  "machine": "dreamcast",
+  "upstream": {
+    "shinonome": {
+      "url": "https://snapshot.debian.org/archive/debian/20151129T154038Z/pool/main/x/xfonts-shinonome/xfonts-shinonome_0.9.11.orig.tar.gz",
+      "bytes": 6793398,
+      "sha256": "b5527bbd77a4d8df66c938015c3c85f75da488cfd4d3d9366f6563b090b32895"
+    }
+  },
+  "served": {
+    "start_rom": {
+      "name": "UGM’s start-up program",
+      "about": "UGM’s own program that sets the console up, starts the disc and does what games ask of the start-up ROM, in place of Sega’s, with the characters of the Shinonome fonts. It is written from KallistiOS (BSD) and Deecy (MIT), and holds nothing of Sega’s",
+      "file": {
+        "path": "start.bin",
+        "from": "shinonome",
+        "steps": [
+          {
+            "gzip": true
+          },
+          {
+            "code": {
+              "module": "checks/dreamcast-start-rom.ts",
+              "export": "startRom"
+            }
+          }
+        ],
+        "bytes": 2097152,
+        "sha256": "0b1b418e2eecacf4bd17bfae6406e61e0b1c7691284fc7db61f7c9693adc5cb0"
+      },
+      "parts": [
+        {
+          "name": "Shinonome fonts 0.9.11",
+          "licence": "Public-Domain",
+          "notice": "The Shinonome fonts, by the authors that The Electronic Font Open Laboratory (2001) names, who offer them as Public Domain and declare that they will not exercise their rights; the fonts may be changed, converted, built in and passed on, and come with no warranty. UGM’s own code (checks/dreamcast-start-rom.ts, checks/shinonome.ts) changed them: it doubled each dot of their characters, and arranged them in the order in which the Dreamcast’s programs look for them.",
+          "licence_files": [
+            {
+              "path": "LICENSE.txt",
+              "from": "shinonome",
+              "steps": [
+                {
+                  "gzip": true
+                },
+                {
+                  "tar": "xfonts-shinonome-0.9.11/LICENSE"
+                }
+              ],
+              "bytes": 659,
+              "sha256": "86fbc28a39b01c4c0368e60b5234508353e860aeb10786057bf8ceb9b280afda"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "made": {
+    "test_card": {
+      "name": "UGM's test card",
+      "about": "UGM's own disc, in which every part of the console has a share: two cubes go round each other over a floor in perspective, and a tune plays, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/dreamcast-test-card.ts",
+      "export": "testCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A game disc",
+      "about": "The Dreamcast with the disc whose image you give: a list of tracks (.gdi) or a cue sheet (.cue), together with the files that it names, or the disc’s data in one file (.iso). It starts with UGM’s own start-up program in place of Sega’s. That program neither makes nor answers the check for copies, so a game that makes the check for itself may stop. A disc made for Europe or for Japan alone gets the console sold there, and a disc whose game does not support a computer’s screen gets a television. What a game saves goes to a memory card in the first controller, and is kept.",
+      "roots": [
+        "dreamcast"
+      ],
+      "root_by": [
+        {
+          "root": "dreamcast(TV = 1)",
+          "on_disc": [
+            {
+              "sector": 0,
+              "offset": 49,
+              "hex": [
+                "55"
+              ]
+            },
+            {
+              "sector": 0,
+              "offset": 61,
+              "hex": [
+                "30",
+                "32",
+                "34",
+                "36",
+                "38",
+                "41",
+                "43",
+                "45"
+              ]
+            }
+          ]
+        },
+        {
+          "root": "dreamcast(TV = 1, REGION = 2)",
+          "on_disc": [
+            {
+              "sector": 0,
+              "offset": 50,
+              "hex": [
+                "45"
+              ]
+            },
+            {
+              "sector": 0,
+              "offset": 61,
+              "hex": [
+                "30",
+                "32",
+                "34",
+                "36",
+                "38",
+                "41",
+                "43",
+                "45"
+              ]
+            }
+          ]
+        },
+        {
+          "root": "dreamcast(TV = 1, REGION = 0)",
+          "on_disc": [
+            {
+              "sector": 0,
+              "offset": 48,
+              "hex": [
+                "4a"
+              ]
+            },
+            {
+              "sector": 0,
+              "offset": 61,
+              "hex": [
+                "30",
+                "32",
+                "34",
+                "36",
+                "38",
+                "41",
+                "43",
+                "45"
+              ]
+            }
+          ]
+        },
+        {
+          "root": "dreamcast",
+          "on_disc": {
+            "sector": 0,
+            "offset": 49,
+            "hex": [
+              "55"
+            ]
+          }
+        },
+        {
+          "root": "dreamcast(REGION = 2)",
+          "on_disc": {
+            "sector": 0,
+            "offset": 50,
+            "hex": [
+              "45"
+            ]
+          }
+        },
+        {
+          "root": "dreamcast(REGION = 0)",
+          "on_disc": {
+            "sector": 0,
+            "offset": 48,
+            "hex": [
+              "4a"
+            ]
+          }
+        },
+        {
+          "root": "dreamcast"
+        }
+      ],
+      "parameters": {
+        "PLAYERS": {
+          "label": "Controllers",
+          "choices": [
+            [
+              "Two",
+              2
+            ],
+            [
+              "One",
+              1
+            ],
+            [
+              "Four",
+              4
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "bios": {
+          "served": "start_rom"
+        },
+        "disc": {
+          "given": "the disc’s image (.gdi or .cue with its files, or .iso)",
+          "known_by": [
+            {
+              "on_disc": {
+                "sector": 0,
+                "offset": 0,
+                "hex": [
+                  "5345474120534547414b4154414e4120"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A program",
+      "about": "The Dreamcast with one program that you give, as people write them today with the free library KallistiOS: an .elf file, or the bytes that go to the address 8C010000 (.bin). It starts at once, without a disc.",
+      "roots": [
+        "dreamcast(PROGRAM = 1)"
+      ],
+      "parameters": {
+        "PLAYERS": {
+          "label": "Controllers",
+          "choices": [
+            [
+              "Two",
+              2
+            ],
+            [
+              "One",
+              1
+            ],
+            [
+              "Four",
+              4
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "bios": {
+          "served": "start_rom"
+        },
+        "program": {
+          "given": "the program (.elf or .bin)",
+          "known_by": [
+            {
+              "at": [
+                {
+                  "offset": 0,
+                  "hex": [
+                    "7f454c460101"
+                  ]
+                },
+                {
+                  "offset": 18,
+                  "hex": [
+                    "2a00"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM’s test card",
+      "about": "UGM’s own disc, for which you need no file: two cubes go round each other over a floor in perspective, and a tune plays. The first controller’s directions or its stick move the cubes, A turns them faster and B turns them back.",
+      "roots": [
+        "dreamcast"
+      ],
+      "storages": {
+        "bios": {
+          "served": "start_rom"
+        },
+        "disc": {
+          "made": "test_card"
+        }
+      }
+    }
+  ]
+}

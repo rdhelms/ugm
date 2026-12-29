@@ -59,6 +59,8 @@ const CHANGES: Change[] = [
     void ClearFpuEntries() {`],
   ['refsw_pixel.cpp', "the second use of the mist's table gives a dot the mist's alpha, as Sega's description has it", 'col.a = col_ram.a;', 'col.a = fog_alpha;'],
   ['TexConv.h', 'red and blue of a picture of brightness and two colours are not exchanged', 'return (R << 0) | (G << 8) | (B << 16) | 0xFF000000;', 'return (B << 0) | (G << 8) | (R << 16) | 0xFF000000;'],
+  // KallistiOS's example 2ndmix enlarges letters so, and would show a row of the letters above them.
+  ['refsw_pixel.cpp', "the half dot by which a texture's place is moved is for mixing its dots, and not for taking the one in which the place lies", 'HALF_OFFSET.texure_pixel_half_offset ? -127', 'HALF_OFFSET.texure_pixel_half_offset && pp_FilterMode != 0 ? -127'],
   // As MAME's description of the chip has it.
   ['TexConv.h', FULL, /prel\((\d),(\d),ARGB(1555|565|4444)_32/g, 'prel($1,$2,FULL$3'],
   ['TexCache.cpp', FULL, /ARGB(1555|565|4444)_32\(PAL/g, 'FULL$1(PAL'],

@@ -26,7 +26,7 @@ extend powervr2 {
                             // 10 half_texels, 12..11 palette_form, 13 layered, 14 testing, 15 darkened by the volume, 16 half_colours
   reg s_at: u32;            // the texture's place in `ram`
   reg s_code: u32;          // that of its four-dot pieces
-  reg s_stride: u10;        // dots from a row to the next
+  reg s_stride: u11;        // dots from a row to the next
   reg s_colours: u10;       // the palette's first colour
   reg s_dark: u8;
   reg s_base: u32;          // the third corner's colours
@@ -76,7 +76,8 @@ extend powervr2 {
     let is_palette = form == 5 || form == 6;
     let textured = shape[25];
     k_shade = shade;
-    k_more = cat(15'd0, half_colours, tag[28] && !parts, testing, layered, palette_form, half_texels, shape[23], shape[24] && textured, textured, textured ? tex[31:25] : 7'd0);
+    // Where the dots of a texture are not mixed, a dot's colour is that of the texture's dot in which it lies.
+    k_more = cat(15'd0, half_colours, tag[28] && !parts, testing, layered, palette_form, half_texels && shade[14:13] != 0, shape[23], shape[24] && textured, textured, textured ? tex[31:25] : 7'd0);
     s_dark = set[FPU_SHAD_SCALE][7:0];
 
     // The texture.
@@ -84,7 +85,7 @@ extend powervr2 {
     let place = VIDEO + (zext(tex[19:0], 32) << 3);
     s_code = place;
     s_at = place + (tex[30] ? 2048 + zext(smaller, 32) : form == 5 ? zext(smaller, 32) * 2 : form == 6 ? zext(smaller, 32) * 4 : zext(smaller, 32) * 8);
-    s_stride = tex[25] ? cat(stride, 5'd0) : 10'd8 << shade[5:3];
+    s_stride = tex[25] ? zext(cat(stride, 5'd0), 11) : 11'd8 << shade[5:3];
     s_colours = form == 5 ? cat(tex[26:21], 4'd0) : cat(tex[26:25], 8'd0);
 
     // The corners.
@@ -107,6 +108,12 @@ extend powervr2 {
       v_z1 = word(c1 + 8);
       v_z2 = word(c2 + 8);
       v_z3 = word(c3 + 8);
+      // What is behind everything has the depth that the program gives (ISP_BACKGND_D), and a colour that does not depend on it.
+      if tag == zext(set[ISP_BACKGND_T][27:0], 32) && word(c1 + 8) == word(c2 + 8) && word(c1 + 8) == word(c3 + 8) {
+        v_z1 = set[ISP_BACKGND_D];
+        v_z2 = set[ISP_BACKGND_D];
+        v_z3 = set[ISP_BACKGND_D];
+      }
       let x21 = pv_sub(word(c2), x1);
       let y21 = pv_sub(word(c2 + 4), y1);
       let x31 = pv_sub(word(c3), x1);

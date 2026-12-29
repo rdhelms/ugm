@@ -1,7 +1,7 @@
-// A small assembler for the SH-2 (Hitachi's SH7604), for UGM's own programs of the machines that have one: a program is built
-// by calling one method per instruction, and `bytes()` gives its machine code, big-endian, from `origin`. Labels may be used
-// before they are placed. A constant that no instruction holds goes to the next `pool()`. Encodings: Hitachi's SH-1/SH-2
-// Programming Manual.
+// A small assembler for the SH-2 (Hitachi's SH7604), whose instructions the SH-4 has too, for UGM's own programs of the machines that
+// have one: a program is built by calling one method per instruction, and `bytes()` gives its machine code from `origin`,
+// big-endian, or little-endian if `little`. Labels may be used before they are placed. A constant that no instruction holds
+// goes to the next `pool()`. Encodings: Hitachi's SH-1/SH-2 Programming Manual.
 
 export type Size = 'b' | 'w' | 'l';
 const SIZE: Record<Size, number> = { b: 0, w: 1, l: 2 };
@@ -31,10 +31,13 @@ export class AsmSh2 {
   private labels = new Map<string, number>();
   private waiting: { v: number | string; label: string }[] = [];
   private pools = 0;
+  private slot = -1; // the address of the instruction that a branch before it takes along
   readonly origin: number;
+  readonly little: boolean;
 
-  constructor(origin = 0) {
+  constructor(origin = 0, little = false) {
     this.origin = origin;
+    this.little = little;
   }
 
   // The address of the next word.
@@ -57,7 +60,17 @@ export class AsmSh2 {
   private word(w: number | (() => number)): this { this.words.push(w); return this; }
 
   dcw(...ws: number[]): this { for (const w of ws) this.word(w & 0xffff); return this; }
-  dcl(...ls: (number | string)[]): this { for (const l of ls) this.word(() => this.value(l) >>> 16).word(() => this.value(l) & 0xffff); return this; }
+  dcl(...ls: (number | string)[]): this {
+    const [first, second] = this.little ? [0, 16] : [16, 0];
+    for (const l of ls) this.word(() => (this.value(l) >>> first) & 0xffff).word(() => (this.value(l) >>> second) & 0xffff);
+    return this;
+  }
+  // Bytes, an even count of them.
+  dcb(...bs: number[]): this {
+    if (bs.length % 2) throw new Error('an odd count of bytes');
+    for (let i = 0; i < bs.length; i += 2) this.word(this.little ? bs[i] | (bs[i + 1] << 8) : (bs[i] << 8) | bs[i + 1]);
+    return this;
+  }
   // Zero words up to an address.
   org(at: number): this {
     if (at < this.here || at % 2 !== 0) throw new Error(`org ${at.toString(16)} is behind ${this.here.toString(16)} or odd`);
@@ -65,8 +78,16 @@ export class AsmSh2 {
     return this;
   }
 
-  op(name: keyof typeof PLAIN): this { return this.word(PLAIN[name]); }
-  one(name: keyof typeof ONE, n: number): this { return this.word(ONE[name] | (n << 8)); }
+  op(name: keyof typeof PLAIN): this {
+    this.word(PLAIN[name]);
+    if (name === 'rts' || name === 'rte') this.slot = this.here;
+    return this;
+  }
+  one(name: keyof typeof ONE, n: number): this {
+    this.word(ONE[name] | (n << 8));
+    if (name === 'jmp' || name === 'jsr' || name === 'braf' || name === 'bsrf') this.slot = this.here;
+    return this;
+  }
   two(name: keyof typeof TWO, m: number, n: number): this { return this.word(TWO[name] | (n << 8) | (m << 4)); }
   byte(name: keyof typeof BYTE, v: number): this { return this.word(BYTE[name] | (v & 0xff)); }
   // MOV #v,Rn and ADD #v,Rn, v from -128 to 127.
@@ -79,10 +100,11 @@ export class AsmSh2 {
   // Any number, or a label's address: MOV #v,Rn, or MOV.L @(disp,PC),Rn from the next pool.
   set(v: number | string, n: number): this {
     if (typeof v === 'number' && (v | 0) >= -128 && (v | 0) <= 127) return this.movi(v | 0, n);
+    if (this.slot === this.here) throw new Error(`${v} cannot come from a pool in a branch's delay slot`);
     const label = `pool${this.pools}:${typeof v === 'number' ? v >>> 0 : v}`;
     if (!this.waiting.some((w) => w.label === label)) this.waiting.push({ v, label });
     const at = this.here;
-    return this.word(() => 0xd000 | (n << 8) | this.away(this.value(label) - ((at + 4) & ~3), 4, 0xff));
+    return this.word(() => 0xd000 | (n << 8) | this.away(this.value(label) - (((at + 4) & ~3) >>> 0), 4, 0xff));
   }
   // The constants that wait, behind a branch that is always taken.
   pool(): this {
@@ -123,6 +145,7 @@ export class AsmSh2 {
   b(name: keyof typeof BRANCH, target: string): this {
     const at = this.here;
     const long = name === 'bra' || name === 'bsr';
+    if (long || name === 'bts' || name === 'bfs') this.slot = at + 2;
     return this.word(() => {
       const by = (this.value(target) - (at + 4)) / 2;
       const most = long ? 2048 : 128;
@@ -131,8 +154,14 @@ export class AsmSh2 {
     });
   }
 
+  // A conditional branch as far as BRA goes.
+  far(name: 'bt' | 'bf', target: string): this {
+    this.word(BRANCH[name === 'bt' ? 'bf' : 'bt'] | 1);
+    return this.b('bra', target).op('nop');
+  }
+
   bytes(): Uint8Array {
     if (this.waiting.length) throw new Error('constants wait for a pool');
-    return Uint8Array.from(this.words.flatMap((w) => { const v = typeof w === 'number' ? w : w(); return [v >> 8, v & 0xff]; }));
+    return Uint8Array.from(this.words.flatMap((w) => { const v = typeof w === 'number' ? w : w(); return this.little ? [v & 0xff, v >> 8] : [v >> 8, v & 0xff]; }));
   }
 }
