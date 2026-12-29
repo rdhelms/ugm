@@ -42,6 +42,10 @@ const W_NEW_ARRAYS: u8 = 62;
 const W_CAST: u8 = 63;
 const W_IS: u8 = 64;
 const W_CONSTANT: u8 = 70;       // a text or a class, still to be made
+const W_MOVES: u8 = 71;          // two values: the second goes to 43..32 from 55..44
+const W_FROM: u8 = 72;           // the number less the value
+const W_NOT_WIDE: u8 = 73;
+const W_FILL: u8 = 74;           // an array has the data at 63..32 of `bytes`
 
 // How long an instruction is, how many places it takes from the stack, and what it leaves there: 0 nothing, 1 a value of 32 bits or
 // a reference, 2 one of 64 bits. 0 for those that code.ugm looks at more closely.
@@ -52,7 +56,7 @@ const JAVA_LONG: u8[256] = [
 const JAVA_TAKES: u8[256] = [
   0; 46, 2; 8, 1, 2, 1, 2, 1; 5, 2; 4, 1; 4, 2; 4, 1; 4, 3, 4, 3, 4, 3; 4, 1, 2, 0; 7, 2, 4, 2, 4, 2, 4, 2, 4, 2, 4, 2, 4,
   2, 4, 2, 4, 2, 4, 2, 4, 1, 2, 1, 2, 2, 3, 2, 3, 2, 3, 2, 4, 2, 4, 2, 4, 0, 1; 3, 2; 3, 1; 3, 2; 3, 1; 3, 4, 2, 2, 4, 4, 1;
-  6, 2; 8, 0; 5, 1, 2, 1, 2, 1, 0; 11, 1; 8, 0, 0, 1, 1, 0; 56
+  6, 2; 8, 0; 3, 1; 3, 2, 1, 2, 1, 0; 11, 1; 8, 0, 0, 1, 1, 0; 56
 ];
 const JAVA_LEAVES: u8[256] = [
   0, 1; 8, 2, 2, 1; 3, 2, 2, 1; 4, 2, 1, 2, 1, 2, 1; 5, 2; 4, 1; 4, 2; 4, 1; 5, 2, 1, 2, 1; 4, 0; 42, 1, 2, 1, 2, 1, 2, 1,
@@ -65,10 +69,10 @@ extend java {
   reg code_n: u32;
 
   // What is caught: the words from .. to - 1, by the word `goes`, when it is of class `class` (0: whatever it is).
-  mem k_from: u32[16384];
-  mem k_to: u32[16384];
-  mem k_goes: u32[16384];
-  mem k_class: u16[16384];
+  mem k_from: u32[CATCHES];
+  mem k_to: u32[CATCHES];
+  mem k_goes: u32[CATCHES];
+  mem k_class: u16[CATCHES];
   reg catch_n: u32;
 
   // ----- first, how deep the stack is at each instruction that can be reached
@@ -213,7 +217,8 @@ extend java {
   mem v_of: u32[512];
   mem v_wide: u1[512];
   reg last_made: u32;              // the word before the next, plus 1, if it only makes the uppermost value of the stack
-  mem fixes: u32[16384];           // words that go to an instruction
+  const FIXES: u32 = 16384;
+  mem fixes: u32[FIXES];           // words that go to an instruction
   reg fix_n: u32;
 
   proc put(op: u8, a: u32, b: u32, c: u32) {
@@ -269,7 +274,7 @@ extend java {
     v_wide[to] = v_wide[i];
   }
   proc branch(op: u8, a: u32, b: u32, high: u32, to: u32) {
-    if fix_n < 16384 { fixes[fix_n] = code_n; fix_n = fix_n + 1; } else { doing = ENDED; }
+    if fix_n < FIXES { fixes[fix_n] = code_n; fix_n = fix_n + 1; } else { doing = ENDED; }
     put(op, a, b, (high << 24) | (to & 0xFFFFFF));
   }
   fn small(v: u32) -> u1 { return v + 0x80000 < 0x100000; } // it fits in 20 bits
@@ -409,7 +414,7 @@ extend java {
   proc give(op: u8, m: u32) {
     let held: u1 = m_flags[m] & SYNCHRONIZED != 0;
     if op == 177 {
-      put(zext(m_name[m], 32) == N_CLINIT ? W_LEAVE_CLASS : (held == 1 ? W_LEAVE_HELD : W_LEAVE), 0, 0, 0);
+      put(m_name[m] == N_CLINIT ? W_LEAVE_CLASS : (held == 1 ? W_LEAVE_HELD : W_LEAVE), 0, 0, 0);
     } else {
       let i: u32 = depth - (op == 173 || op == 175 ? 2 : 1);
       ready(i);
@@ -577,6 +582,7 @@ extend java {
 
   proc translate(m: u32) {
     let c: u32 = zext(m_class[m], 32);
+    if dex_of(c) != 0 { translate_dex(m); return; }
     let base: u32 = cl_pool[c];
     let head: u32 = m_code[m];
     let locals: u32 = two(head + 2);
@@ -634,7 +640,7 @@ extend java {
       }
     }
     way[n] = code_n;
-    for i: u32 in 0..16384 {
+    for i: u32 in 0..FIXES {
       if i < fix_n {
         let w: u64 = code[fixes[i]];
         code[fixes[i]] = cat(w[63:56], way[zext(w[55:32], 32)][23:0], w[31:0]);
@@ -643,7 +649,7 @@ extend java {
     m_catch_at[m] = catch_n;
     m_catch_n[m] = caught[15:0];
     for i: u32 in 0..65536 {
-      if i < caught && catch_n < 16384 {
+      if i < caught && catch_n < CATCHES {
         let t: u32 = table + i * 8;
         k_from[catch_n] = way[two(t)];
         k_to[catch_n] = way[two(t + 2)];

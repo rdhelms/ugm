@@ -1,0 +1,544 @@
+// The other form in which programs for Java's machine exist: .dex files, which Android's Dalvik virtual machine runs (Dalvik
+// Executable format and Dalvik bytecode, documented by the Android Open Source Project). One file holds all classes of a program,
+// and its instructions work on numbered registers instead of a stack. They become the same words of `code` as those of class files,
+// so everything that runs a program is the same for both.
+//
+// The files are classes.dex, classes2.dex and so on in the program's archive. Not described: versions of the format after 037
+// (invoke-polymorphic, invoke-custom and the methods of interfaces that have a body), and the check of a file before it runs.
+
+// How many units of 16 bits an instruction has.
+const DEX_LONG: u8[256] = [
+  1; 2, 2, 3, 1, 2, 3, 1, 2, 3; 1, 1; 9, 2, 3, 2, 2, 3, 5, 2, 2, 3, 2, 1, 1, 2, 2, 1, 2, 2, 3; 3, 1, 1, 2, 3; 3, 2; 17, 1; 6, 2; 42,
+  3; 5, 1, 3; 5, 1; 23, 2; 32, 1; 32, 2; 19, 1; 29
+];
+
+const DEX_FIRST: u8[11] = "classes.dex";
+
+extend java {
+  const HAS_DEX: u32 = (DEXES + 15) / 16;
+  mem cl_dex: u8[HAS_DEX * CLASSES + 1];      // the .dex file that a class is of, from 1; 0: it has a class file
+  mem cl_def: u32[HAS_DEX * CLASSES + 1];     // what the file says of it, in `bytes`
+  mem sym_def: u32[HAS_DEX * SYMBOLS + 1];    // 31..24 the file, 23..0 one more than the number of the class with this name
+  mem d_at: u32[16];               // where each file begins in `bytes`,
+  mem d_text: u32[16];             // and where the names that it uses are in `d_names`: its texts, types and prototypes
+  mem d_type: u32[16];
+  mem d_proto: u32[16];
+  mem d_names: u32[DEX_NAMES];
+  reg d_n: u32;
+  reg d_names_n: u32;
+
+  fn dex_of(c: u32) -> u32 { return DEXES == 0 ? 0 : zext(cl_dex[c], 32); }
+  fn in_dex(c: u32) -> u1 { return DEXES != 0 && sym_def[cl_name[c]] != 0; }
+  fn low16(a: u32) -> u32 { return zext(cat(bytes[a + 1], bytes[a]), 32); }
+  fn low32(a: u32) -> u32 { return cat(bytes[a + 3], bytes[a + 2], bytes[a + 1], bytes[a]); }
+  // A number that says itself how long it is (LEB128): `leb`, and `leb_at` is after it.
+  reg leb: u32;
+  reg leb_at: u32;
+  proc next_leb() {
+    leb = 0;
+    for i: u32 in 0..5 {
+      let b: u8 = bytes[leb_at];
+      leb = leb | (zext(b[6:0], 32) << (i * 7)[4:0]);
+      leb_at = leb_at + 1;
+      if b[7] == 0 { return; }
+    }
+  }
+  // Text i of file d: it begins at `leb_at` and has `text_n` bytes.
+  proc dex_text(d: u32, i: u32) {
+    let base: u32 = d_at[d];
+    leb_at = base + low32(base + low32(base + 60) + i * 4);
+    next_leb();
+    text_n = 0;
+    for j: u32 in 0..BYTES { if bytes[leb_at + j] == 0 { text_n = j; return; } }
+  }
+  proc dex_name(d: u32, i: u32) { // `symbol`
+    let k: u32 = d_text[d] + i;
+    symbol = d_names[k];
+    if symbol != 0 { return; }
+    dex_text(d, i);
+    intern(leb_at, text_n);
+    d_names[k] = symbol;
+  }
+  fn dex_descriptor(d: u32, i: u32) -> u32 { // the text of type i
+    let base: u32 = d_at[d];
+    return low32(base + low32(base + 68) + i * 4);
+  }
+  fn dex_letter(d: u32, i: u32) -> u8 { return bytes[d_at[d] + low32(d_at[d] + low32(d_at[d] + 60) + dex_descriptor(d, i) * 4) + 1]; } // the first one of type i, whose text's length is below 128
+  proc dex_type(d: u32, i: u32) { // `symbol`: the name of a class, or the descriptor of an array
+    let k: u32 = d_type[d] + i;
+    symbol = d_names[k];
+    if symbol != 0 { return; }
+    dex_text(d, dex_descriptor(d, i));
+    if bytes[leb_at] == 76 { intern(leb_at + 1, text_n - 2); } else { intern(leb_at, text_n); }
+    d_names[k] = symbol;
+  }
+  proc dex_proto(d: u32, i: u32) { // `symbol`: the type of a method, as class files write it
+    let k: u32 = d_proto[d] + i;
+    symbol = d_names[k];
+    if symbol != 0 { return; }
+    let base: u32 = d_at[d];
+    let at: u32 = base + low32(base + 76) + i * 12;
+    let list: u32 = low32(at + 8);
+    var to: u32 = NAME_AT + 1;
+    bytes[NAME_AT] = 40;
+    for j: u32 in 0..256 {
+      if list != 0 && j < low32(base + list) {
+        dex_text(d, dex_descriptor(d, low16(base + list + 4 + j * 2)));
+        for x: u32 in 0..65536 { if x < text_n { bytes[to + x] = bytes[leb_at + x]; } }
+        to = to + text_n;
+      }
+    }
+    bytes[to] = 41;
+    dex_text(d, dex_descriptor(d, low32(at + 4)));
+    for x: u32 in 0..65536 { if x < text_n { bytes[to + 1 + x] = bytes[leb_at + x]; } }
+    intern_new(to + 1 + text_n - NAME_AT);
+    d_names[k] = symbol;
+  }
+
+  // Finds the program's files, one after the other; `ok` when they are all known.
+  proc read_dexes() {
+    for i: u32 in 0..DEXES {
+      if d_n >= DEXES { ok = 1; return; }
+      let more: u32 = d_n == 0 ? 0 : 1;
+      text_n = 11 + more;
+      for j: u32 in 0..11 { text[j < 7 ? j : j + more] = DEX_FIRST[j]; }
+      if more == 1 { text[7] = 49 + d_n[7:0]; }
+      find_file(1);
+      if found == NONE { d_n = DEXES; ok = 1; return; }
+      if have != found + 1 { bytes_n = bytes_n + 3 & 0xFFFFFFFC; }
+      unpack();
+      if ok == 0 { return; }
+      d_n = d_n + 1;
+      let d: u32 = d_n;
+      let base: u32 = bytes_n;
+      bytes_n = bytes_n + z_size[found];
+      have = 0;
+      d_at[d] = base;
+      d_text[d] = d_names_n;
+      d_type[d] = d_text[d] + low32(base + 56);
+      d_proto[d] = d_type[d] + low32(base + 64);
+      d_names_n = d_proto[d] + low32(base + 72);
+      if d_names_n > DEX_NAMES { doing = ENDED; return; }
+      for k: u32 in 0..65536 {
+        if k < low32(base + 96) {
+          dex_type(d, low32(base + low32(base + 100) + k * 32));
+          if sym_def[symbol] == 0 { sym_def[symbol] = cat(d[7:0], 24'd0) | (k + 1); }
+        }
+      }
+    }
+    ok = 1;
+  }
+
+  reg dex_id: u32;
+  proc read_dex_field(c: u32, d: u32) {
+    let base: u32 = d_at[d];
+    next_leb();
+    dex_id = dex_id + leb;
+    let at: u32 = base + low32(base + 84) + dex_id * 8;
+    next_leb();
+    f_flags[field_n] = leb[15:0];
+    let on: u32 = leb_at;
+    dex_name(d, low32(at + 4));
+    f_name[field_n] = symbol;
+    dex_name(d, dex_descriptor(d, low16(at + 2)));
+    f_type[field_n] = symbol;
+    leb_at = on;
+    f_class[field_n] = c[15:0];
+    f_value[field_n] = 0;
+    field_n = field_n + 1;
+  }
+  proc read_dex_method(c: u32, d: u32) {
+    let base: u32 = d_at[d];
+    next_leb();
+    dex_id = dex_id + leb;
+    let at: u32 = base + low32(base + 92) + dex_id * 8;
+    next_leb();
+    let flags: u16 = leb[15:0];
+    next_leb();
+    m_code[method_n] = leb == 0 ? 0 : base + leb;
+    let on: u32 = leb_at;
+    dex_name(d, low32(at + 4));
+    m_name[method_n] = symbol;
+    dex_proto(d, low16(at + 2));
+    m_type[method_n] = symbol;
+    leb_at = on;
+    m_flags[method_n] = flags;
+    m_class[method_n] = c[15:0];
+    m_args[method_n] = (places(m_type[method_n]) + (flags & STATIC != 0 ? 0 : 1))[7:0];
+    m_at[method_n] = 0;
+    m_room[method_n] = 3;
+    m_run[method_n] = 1 << 57;
+    method_n = method_n + 1;
+  }
+  proc read_dex_class(c: u32) {
+    let d: u32 = zext(sym_def[cl_name[c]][31:24], 32);
+    let base: u32 = d_at[d];
+    let at: u32 = base + low32(base + 100) + (zext(sym_def[cl_name[c]][23:0], 32) - 1) * 32;
+    cl_dex[c] = d[7:0];
+    cl_def[c] = at;
+    cl_own[c] = 1;
+    cl_flags[c] = low16(at + 4)[15:0];
+    if low32(at + 8) != NONE {
+      dex_type(d, low32(at + 8));
+      class_by_name(symbol);
+      cl_super[c] = class[15:0];
+    }
+    let list: u32 = low32(at + 12);
+    let n: u32 = list == 0 ? 0 : low32(base + list);
+    cl_if_at[c] = named_n;
+    cl_if_n[c] = n[15:0];
+    named_n = named_n + n;
+    for i: u32 in 0..65536 {
+      if i < n {
+        dex_type(d, low16(base + list + 4 + i * 2));
+        class_by_name(symbol);
+        named_ifs[cl_if_at[c] + i] = class[15:0];
+      }
+    }
+    cl_field_at[c] = field_n;
+    cl_method_at[c] = method_n;
+    cl_state[c] = READ;
+    if low32(at + 24) == 0 { return; }
+    leb_at = base + low32(at + 24);
+    next_leb();
+    let still: u32 = leb;
+    next_leb();
+    let fields: u32 = leb;
+    next_leb();
+    let direct: u32 = leb;
+    next_leb();
+    let virtual: u32 = leb;
+    dex_id = 0;
+    for i: u32 in 0..65536 { if i < still { read_dex_field(c, d); } }
+    dex_id = 0;
+    for i: u32 in 0..65536 { if i < fields { read_dex_field(c, d); } }
+    dex_id = 0;
+    for i: u32 in 0..65536 { if i < direct { read_dex_method(c, d); } }
+    dex_id = 0;
+    for i: u32 in 0..65536 { if i < virtual { read_dex_method(c, d); } }
+    cl_field_n[c] = (still + fields)[15:0];
+    cl_method_n[c] = (direct + virtual)[15:0];
+  }
+
+  // The values that the file gives the first fields of a class, in their order.
+  proc dex_values(c: u32) {
+    let d: u32 = dex_of(c);
+    let from: u32 = low32(cl_def[c] + 28);
+    if from == 0 { return; }
+    leb_at = d_at[d] + from;
+    next_leb();
+    let n: u32 = leb;
+    var at: u32 = leb_at;
+    for i: u32 in 0..65536 {
+      if i < n {
+        let f: u32 = zext(f_at[cl_field_at[c] + i], 32);
+        let kind: u5 = bytes[at][4:0];
+        let size: u32 = zext(bytes[at][7:5], 32);
+        at = at + 1;
+        if kind == 0x1E { }                           // null
+        else if kind == 0x1F { statics[f] = zext(size, 64); }
+        else {
+          var v: u64 = 0;
+          for j: u32 in 0..8 { if j <= size { v = v | (zext(bytes[at + j], 64) << cat(j[2:0], 3'd0)); } }
+          let short: u6 = cat(7 - size[2:0], 3'd0);
+          at = at + size + 1;
+          match kind {
+            0 | 2 | 4 => { statics[f] = zext(sar(v << short, short)[31:0], 64); }
+            3 => { statics[f] = v; }
+            6 => { statics[f] = sar(v << short, short); }
+            0x10 => { statics[f] = zext((v[31:0] << cat(3 - size[1:0], 3'd0)), 64); }
+            0x11 => { statics[f] = v << short; }
+            0x17 => {
+              dex_text(d, v[31:0]);
+              text_of(leb_at, text_n);
+              intern_text();
+              statics[f] = ref(made);
+            }
+            0x18 => {
+              dex_type(d, v[31:0]);
+              class_by_name(symbol);
+              mirror(class);
+              statics[f] = ref(made);
+            }
+            _ => { return; }                          // a kind that no field has
+          }
+        }
+      }
+    }
+  }
+
+  // ----- the words
+
+  reg regs: u32;                   // the registers of the method that is translated,
+  reg taken: u32;                  // and how many of them, the last ones, are its arguments
+  // The place of register r: the arguments come first, since the caller left them there.
+  fn slot(r: u32) -> u32 { return r >= regs - taken ? r - (regs - taken) : r + taken; }
+  reg moved: u32;                  // words that only move a value to where a method takes it: the one before the next, plus 1
+  proc hand(to: u32, r: u32) {
+    if moved == code_n && moved != 0 {
+      let w: u64 = code[code_n - 1];
+      code[code_n - 1] = cat(8'd0, slot(r)[11:0], to[11:0], w[31:8], W_MOVES);
+      moved = 0;
+    } else {
+      put(W_MOVE, to, slot(r), 0);
+      moved = code_n;
+    }
+  }
+  fn unit(p: u32) -> u32 { return low16(body + p * 2); }
+  fn two_units(p: u32) -> u32 { return low32(body + p * 2); }
+
+  // A call, or an array that is made of registers: `n` of them, from `first` on or as the instruction lists them.
+  fn operand(p: u32, i: u32) -> u32 {
+    return i == 4 ? zext(unit(p)[11:8], 32) : (unit(p + 2) >> cat(i[1:0], 2'd0)) & 15;
+  }
+  proc dex_invoke(op: u8, p: u32) {
+    let range: u1 = op >= 0x74;
+    let k: u32 = unit(p + 1);
+    let n: u32 = range == 1 ? unit(p) >> 8 : unit(p) >> 12;
+    let to: u32 = regs + 4;
+    // The second register of a pair is not moved: its value is in the first.
+    let d: u32 = dex_of(zext(m_class[translated], 32));
+    let base: u32 = d_at[d];
+    dex_proto(d, low16(base + low32(base + 92) + k * 8 + 2));
+    var at: u32 = sym_at[symbol] + 1;
+    var second: u1 = 0;
+    var own: u1 = !(op == 0x71 || op == 0x77);
+    moved = 0;
+    for i: u32 in 0..256 {
+      if i < n {
+        if second == 1 { second = 0; }
+        else {
+          hand(to + i, range == 1 ? unit(p + 2) + i : operand(p, i));
+          if own == 1 { own = 0; }
+          else {
+            second = bytes[at] == 74 || bytes[at] == 68;
+            for j: u32 in 0..256 { if bytes[at] == 91 { at = at + 1; } }
+            if bytes[at] == 76 { for j: u32 in 0..65536 { if bytes[at] != 59 { at = at + 1; } } }
+            at = at + 1;
+          }
+        }
+      }
+    }
+    match op {
+      0x6E | 0x74 => { put(182, to, 0, k); }
+      0x71 | 0x77 => { put(184, to, 0, k); }
+      0x72 | 0x78 => { put(185, to, 0, k); }
+      _ => { put(183, to, 0, k); }
+    }
+  }
+  proc dex_filled(op: u8, p: u32) {
+    let k: u32 = unit(p + 1);
+    let n: u32 = op == 0x25 ? unit(p) >> 8 : unit(p) >> 12;
+    let to: u32 = regs + 4;
+    let d: u32 = dex_of(zext(m_class[translated], 32));
+    dex_text(d, dex_descriptor(d, k));
+    let refs_in: u1 = bytes[leb_at + 1] == 76 || bytes[leb_at + 1] == 91;
+    put(W_INT, to + 1, 0, n);
+    put(189, to, to + 1, k);
+    for i: u32 in 0..256 {
+      if i < n {
+        put(W_INT, to + 1, 0, i);
+        put(refs_in == 1 ? 83 : 79, to, to + 1, slot(op == 0x25 ? unit(p + 2) + i : operand(p, i)));
+      }
+    }
+  }
+  proc dex_switch(op: u8, p: u32, a: u32) {
+    let q: u32 = p + two_units(p + 1);
+    let n: u32 = unit(q + 1);
+    if op == 0x2B {
+      put(170, a, 0, two_units(q + 2));
+      put(0, 0, 0, n);
+      for k: u32 in 0..65536 { if k < n { branch(167, 0, 0, 0, p + two_units(q + 4 + k * 2)); } }
+    } else {
+      put(171, a, 0, n);
+      for k: u32 in 0..65536 { if k < n { put(0, 0, 0, two_units(q + 2 + k * 2)); } }
+      for k: u32 in 0..65536 { if k < n { branch(167, 0, 0, 0, p + two_units(q + 2 + n * 2 + k * 2)); } }
+    }
+  }
+  proc with_number(which: u8, a: u32, b: u32, v: u32) {
+    match which {
+      0 => { put(W_ADD, a, b, v); }
+      1 => { put(W_FROM, a, b, v); }
+      2 => { put(W_MUL, a, b, v); }
+      3 | 4 => {
+        if v == 0 { put(W_INT, regs + 4, 0, 0); put(which == 3 ? 108 : 112, a, b, regs + 4); }
+        else { put(which == 3 ? W_DIV : W_REM, a, b, v); }
+      }
+      5 => { put(W_AND, a, b, v); }
+      6 => { put(W_OR, a, b, v); }
+      7 => { put(W_XOR, a, b, v); }
+      8 => { put(W_SHL, a, b, v); }
+      9 => { put(W_SHR, a, b, v); }
+      _ => { put(W_USHR, a, b, v); }
+    }
+  }
+  // The operations on two registers in the order of the instructions, and as the instructions of class files number them.
+  const DEX_BINARY: u8[32] = [
+    96, 100, 104, 108, 112, 126, 128, 130, 120, 122, 124, 97, 101, 105, 109, 113, 127, 129, 131, 121, 123, 125, 98, 102, 106, 110, 114,
+    99, 103, 107, 111, 115
+  ];
+  const DEX_UNARY: u8[21] = [116, 0, 117, 1, 118, 119, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147];
+  // Of an array: numbers of 32 bits, of 64, references, truth, bytes, characters and short numbers.
+  const DEX_ELEMENT: u8[7] = [46, 47, 50, 51, 51, 52, 53];
+  const DEX_TO_ELEMENT: u8[7] = [79, 80, 83, 84, 84, 85, 86];
+  reg translated: u32;             // the method
+  proc dex_instruction(op: u8, p: u32) {
+    let w: u32 = unit(p);
+    let a: u32 = slot((w >> 8) & 15);
+    let b: u32 = slot(w >> 12);
+    let aa: u32 = slot(w >> 8);
+    let one: u32 = unit(p + 1);
+    let to: u32 = regs + 4;        // where a method that is called takes its arguments, and leaves its value
+    match op {
+      0 => { }
+      0x01 | 0x04 | 0x07 => { put(W_MOVE, a, b, 0); }
+      0x02 | 0x05 | 0x08 => { put(W_MOVE, aa, slot(one), 0); }
+      0x03 | 0x06 | 0x09 => { put(W_MOVE, slot(one), slot(unit(p + 2)), 0); }
+      0x0A | 0x0B | 0x0C => { put(W_MOVE, aa, to, 0); }
+      0x0D => { put(W_MOVE, aa, to - 1, 0); }
+      0x0E => { put(m_name[translated] == N_CLINIT ? W_LEAVE_CLASS : (m_flags[translated] & SYNCHRONIZED != 0 ? W_LEAVE_HELD : W_LEAVE), 0, 0, 0); }
+      0x0F | 0x10 | 0x11 => { put(m_flags[translated] & SYNCHRONIZED != 0 ? W_GIVE_HELD : W_GIVE, aa, 0, 0); }
+      0x12 => { put(W_INT, a, 0, sext(w[15:12], 32)); }
+      0x13 => { put(W_INT, aa, 0, sext(one[15:0], 32)); }
+      0x14 => { put(W_INT, aa, 0, two_units(p + 1)); }
+      0x15 => { put(W_INT, aa, 0, one << 16); }
+      0x16 => { put(W_LONG, aa, 0, sext(one[15:0], 32)); }
+      0x17 => { put(W_LONG, aa, 0, two_units(p + 1)); }
+      0x18 | 0x19 => {
+        put(W_NEXT, aa, 0, 0);
+        code[code_n] = op == 0x18 ? cat(two_units(p + 3), two_units(p + 1)) : zext(one, 64) << 48;
+        code_n = code_n + 1;
+      }
+      0x1A => { put(W_CONSTANT, aa, 0, one); }
+      0x1B => { put(W_CONSTANT, aa, 0, two_units(p + 1)); }
+      0x1C => { put(W_CONSTANT, aa, 0, 0x80000000 | one); }
+      0x1D => { put(194, aa, 0, 0); }
+      0x1E => { put(195, aa, 0, 0); }
+      0x1F => { put(192, aa, aa, one); }
+      0x20 => { put(193, a, b, one); }
+      0x21 => { put(190, a, b, 0); }
+      0x22 => { put(187, aa, 0, one); }
+      0x23 => { put(189, a, b, one); }
+      0x24 | 0x25 => { dex_filled(op, p); }
+      0x26 => { put(W_FILL, aa, 0, body + (p + two_units(p + 1)) * 2); }
+      0x27 => { put(191, aa, 0, 0); }
+      0x28 => { branch(167, 0, 0, 0, p + sext(w[15:8], 32)); }
+      0x29 => { branch(167, 0, 0, 0, p + sext(one[15:0], 32)); }
+      0x2A => { branch(167, 0, 0, 0, p + two_units(p + 1)); }
+      0x2B | 0x2C => { dex_switch(op, p, aa); }
+      0x2D | 0x2E | 0x2F | 0x30 => { put(op + 104, aa, slot(one & 255), slot(one >> 8)); }
+      0x31 => { put(148, aa, slot(one & 255), slot(one >> 8)); }
+      0x32 | 0x33 | 0x34 | 0x35 | 0x36 | 0x37 => { branch(159 + op - 0x32, a, b, 0, p + sext(one[15:0], 32)); }
+      0x38 | 0x39 | 0x3A | 0x3B | 0x3C | 0x3D => { branch(W_IF + op - 0x38, aa, 0, 0, p + sext(one[15:0], 32)); }
+      _ => {
+        if op >= 0x44 && op <= 0x4A { put(DEX_ELEMENT[zext(op, 32) - 0x44], aa, slot(one & 255), slot(one >> 8)); }
+        else if op >= 0x4B && op <= 0x51 { put(DEX_TO_ELEMENT[zext(op, 32) - 0x4B], slot(one & 255), slot(one >> 8), aa); }
+        else if op >= 0x52 && op <= 0x58 { put(180, a, b, one); }
+        else if op >= 0x59 && op <= 0x5F { put(181, b, a, one); }
+        else if op >= 0x60 && op <= 0x66 { put(178, aa, 0, one); }
+        else if op >= 0x67 && op <= 0x6D { put(179, aa, 0, one); }
+        else if op >= 0x6E && op <= 0x72 || op >= 0x74 && op <= 0x78 { dex_invoke(op, p); }
+        else if op == 0x7C { put(W_XOR, a, b, 0xFFFFFFFF); }
+        else if op == 0x7E { put(W_NOT_WIDE, a, b, 0); }
+        else if op >= 0x7B && op <= 0x8F { put(DEX_UNARY[zext(op, 32) - 0x7B], a, b, 0); }
+        else if op >= 0x90 && op <= 0xAF { put(DEX_BINARY[zext(op, 32) - 0x90], aa, slot(one & 255), slot(one >> 8)); }
+        else if op >= 0xB0 && op <= 0xCF { put(DEX_BINARY[zext(op, 32) - 0xB0], a, a, b); }
+        else if op >= 0xD0 && op <= 0xD7 { with_number(op - 0xD0, a, b, sext(one[15:0], 32)); }
+        else if op >= 0xD8 && op <= 0xE2 { with_number(op - 0xD8, aa, slot(one & 255), sext(one[15:8], 32)); }
+        else { put(191, 0, 0, 0xFFFFFFFF); }
+      }
+    }
+  }
+  // The data that instructions refer to stand between them.
+  fn dex_after(p: u32) -> u32 {
+    let w: u32 = unit(p);
+    match w {
+      0x0100 => { return p + unit(p + 1) * 2 + 4; }
+      0x0200 => { return p + unit(p + 1) * 4 + 2; }
+      0x0300 => { return p + ((unit(p + 1) * two_units(p + 2) + 1) >> 1) + 4; }
+      _ => { return p + zext(DEX_LONG[w & 255], 32); }
+    }
+  }
+  proc dex_catch(from: u32, to: u32, at: u32) {
+    if catch_n >= CATCHES { return; }
+    k_from[catch_n] = way[from];
+    k_to[catch_n] = way[to];
+    k_goes[catch_n] = way[at];
+    k_class[catch_n] = class[15:0];
+    catch_n = catch_n + 1;
+  }
+  proc translate_dex(m: u32) {
+    let c: u32 = zext(m_class[m], 32);
+    let d: u32 = dex_of(c);
+    let head: u32 = m_code[m];
+    let n: u32 = low32(head + 12);
+    let tries: u32 = low16(head + 6);
+    translated = m;
+    regs = low16(head);
+    taken = low16(head + 2);
+    body = head + 16;
+    let room: u32 = low16(head + 4) + 8;
+    let first: u32 = code_n;
+    fix_n = 0;
+    moved = 0;
+    var p: u32 = 0;
+    for i: u32 in 0..65536 {
+      if p < n {
+        way[p] = code_n;
+        if unit(p) & 0xFF != 0 { dex_instruction(unit(p)[7:0], p); }
+        p = dex_after(p);
+      }
+    }
+    way[n] = code_n;
+    for i: u32 in 0..FIXES {
+      if i < fix_n {
+        let w: u64 = code[fixes[i]];
+        code[fixes[i]] = cat(w[63:56], way[zext(w[55:32], 32)][23:0], w[31:0]);
+      }
+    }
+    m_catch_at[m] = catch_n;
+    let from: u32 = catch_n;
+    let table: u32 = body + (n + 1 & 0xFFFFFFFE) * 2;
+    let lists: u32 = table + tries * 8;
+    for i: u32 in 0..65536 {
+      if i < tries {
+        let t: u32 = table + i * 8;
+        let start: u32 = low32(t);
+        leb_at = lists + low16(t + 6);
+        next_leb();                // how many classes are caught; below 1, whatever it is is caught, too
+        let count: u32 = sext(leb[6:0], 32);
+        let all: u1 = slt(count, 1);
+        for k: u32 in 0..64 {
+          if k < (count[31] == 1 ? 0 - count : count) {
+            next_leb();
+            let type: u32 = leb;
+            next_leb();
+            let goes: u32 = leb;
+            let on: u32 = leb_at;
+            dex_type(d, type);
+            class_by_name(symbol);
+            leb_at = on;
+            dex_catch(start, start + low16(t + 4), goes);
+          }
+        }
+        if all == 1 {
+          next_leb();
+          class = 0;
+          dex_catch(start, start + low16(t + 4), leb);
+        }
+      }
+    }
+    m_catch_n[m] = (catch_n - from)[15:0];
+    m_room[m] = room[15:0];
+    m_run[m] = cat(6'd0, 1'd0, m_flags[m] & SYNCHRONIZED != 0, room[15:0], regs[15:0], first[23:0]);
+  }
+
+  // Fills an array with the data of the program at p.
+  proc fill(a: u32, p: u32) {
+    if a == 0 { fault(F_NULL, 0); return; }
+    let width: u32 = low16(p + 2);
+    let n: u32 = low32(p + 4);
+    if n > heap[a + 1] { fault(F_INDEX, heap[a + 1]); return; }
+    for i: u32 in 0..BYTES { if i < n * width { put_byte_at(a, i, bytes[p + 8 + i]); } }
+  }
+}

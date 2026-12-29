@@ -9,6 +9,8 @@
 // Classes (classes.ugm). A class is looked for when an instruction first needs it, in the library and then in the program's
 // archive, and is kept as its file is, in `bytes`. A file that is not valid is not detected: what it does is not described.
 //
+// Programs in the other form that they have on Android, .dex files, are in dex.ugm.
+//
 // Code (code.ugm). When a method is first called, its instructions, which work on a stack, are turned into words of `code` that
 // name the places of the values that they work on. An instruction that names a class, field or method is a word that finds it when
 // it first runs, and is then replaced by one that knows it.
@@ -19,8 +21,8 @@
 // Values. Each thread has its part of `stack`, of 64 bits for a value: an int is in the lower half, with zeros above it, a long or
 // double is in the first of its two places, and a reference has the mark TAG above the address of its object.
 //
-// Objects (here). `heap` has 32 bits in a word, and an object at an even address: a word with its class in bits 11..0, the thread
-// that holds its monitor (16..12) and how many times (23..17); then its fields, in the order of the classes that declare them, each
+// Objects (here). `heap` has 32 bits in a word, and an object at an even address: a word with its class in bits 15..0, the thread
+// that holds its monitor (20..16) and how many times (27..21); then its fields, in the order of the classes that declare them, each
 // in one word or two. An array has its length and then its elements, packed. Objects that nothing refers to are found when no
 // room is left: whatever could be a reference to an object in `stack` is taken for one.
 
@@ -35,7 +37,21 @@ component java(
   FRAMES: u32 = 8192,        // the values that each thread has room for
   CODE: u32 = 18,            // 2^CODE words of code
   CLASSES: u32 = 4096,
-  CLASS: u32 = 12            // its number's bits
+  FIELDS: u32 = 16384,       // of all classes, as the others here
+  METHODS: u32 = 32768,      // at most 65,536
+  STATICS: u32 = 16384,      // the fields of classes, not of objects
+  TABLES: u32 = 262144,      // the places of methods in the tables of classes
+  REFERENCES: u32 = 65536,   // the places of references in the objects of classes
+  INTERFACES: u32 = 16384,
+  CATCHES: u32 = 16384,
+  POOL: u32 = 262144,        // the constants of class files
+  SYMBOLS: u32 = 32768,      // names; this one and the next two are powers of 2
+  INTERNED: u32 = 16384,     // texts of which there is one each
+  FILES: u32 = 8192,         // of both archives
+  DEXES: u32 = 0,            // the .dex files that a program can have; 0: none is looked for
+  DEX_NAMES: u32 = 1,        // their texts, types and prototypes
+  KEPT: u32 = 16,            // the places of `kept`
+  FINALS: u32 = 1            // the objects whose method `finalize` is still to run; more than these are never asked
 ) {
   // ----- what the device gives
 
@@ -73,18 +89,22 @@ component java(
   mem heap: u32[HEAP];
   mem starts: u32[HEAP / 64];     // a bit for each even address: an object is there
   mem stack: u64[THREADS * FRAMES];
-  mem statics: u64[16384];        // the fields of classes
+  mem statics: u64[STATICS];        // the fields of classes
   reg static_n: u32;
-  mem kept: u32[16];              // addresses of objects that are in use though nothing else says so
+  mem kept: u32[KEPT];            // addresses of objects that are in use though nothing else says so: the first two are the machine's, the others the device's
   const TAG: u32 = 0x7FF4A7E3;
   fn ref(p: u32) -> u64 { return cat(TAG, p); }
 
   reg free_at: u32;               // the next object goes here,
   reg free_end: u32;              // if it ends by here. All before it is swept: an object there that is not marked is in use
+  // Large objects are at the heap's other end, so that small ones do not break up the room for them. From `large` on all is swept.
+  const LARGE: u32 = 2048;        // words
+  reg large: u32;                 // where they begin
+  reg gap: u32;                   // the free words before them begin here, as long as the sweep has not come to them; 0: there are none
   reg live: u32;                  // the words of the objects found in use,
   reg used: u32;                  // and of those made since
 
-  fn class_of(p: u32) -> u32 { return zext(heap[p][CLASS - 1:0], 32); }
+  fn class_of(p: u32) -> u32 { return zext(heap[p][15:0], 32); }
   fn length_of(p: u32) -> u32 { return heap[p + 1]; }
   // How large an element of an array is: 2^this bytes. The arrays of numbers have the classes 4 to 11: of boolean, char, float,
   // double, byte, short, int and long.
@@ -116,7 +136,7 @@ component java(
   // Goes on until n words are free together, or to the heap's end.
   proc sweep(n: u32) {
     for i: u32 in 0..HEAP {
-      if free_end - free_at >= n || free_end >= HEAP { return; }
+      if free_end - free_at >= n || free_end >= large { return; }
       let h: u32 = heap[free_end];
       let size: u32 = words_of(free_end);
       if h[31] == 1 {
@@ -130,21 +150,73 @@ component java(
       }
     }
   }
+  proc take_large(n: u32) { // `made`
+    var p: u32 = large;
+    for i: u32 in 0..HEAP {
+      if p < HEAP {
+        let size: u32 = words_of(p);
+        if heap[p] == 0 && size >= n {
+          if size > n { heap[p + n] = 0; heap[p + n + 1] = size - n; }
+          made = p;
+          return;
+        }
+        p = p + size;
+      }
+    }
+    if free_end >= large {
+      if free_end - free_at < n { return; }
+      free_end = free_end - n;
+    } else {
+      if gap == 0 || heap[gap + 1] < n { return; }
+      heap[gap + 1] = heap[gap + 1] - n;
+      if heap[gap + 1] == 0 { gap = 0; }
+    }
+    large = large - n;
+    made = large;
+  }
+  proc sweep_large() {
+    var p: u32 = large;
+    var began: u32 = 0;              // where free words began
+    for i: u32 in 0..HEAP {
+      if p < HEAP {
+        let h: u32 = heap[p];
+        let size: u32 = words_of(p);
+        if h[31] == 1 {
+          heap[p] = h & 0x7FFFFFFF;
+          if began != 0 { heap[began] = 0; heap[began + 1] = p - began; began = 0; }
+        } else {
+          if h != 0 { start_bit(p, 0); }
+          if began == 0 { began = p; }
+        }
+        p = p + size;
+      }
+    }
+    if began != 0 { heap[began] = 0; heap[began + 1] = HEAP - began; }
+    if large < HEAP && heap[large] == 0 { // those before the first one in use go to the small ones
+      if gap == 0 { gap = large; }
+      large = large + heap[large + 1];
+      heap[gap] = 0;
+      heap[gap + 1] = large - gap;
+    }
+  }
   // An object of class c and n words, with a length when it is an array; made is 0 when there is no room.
   proc make(c: u32, words: u32) {
     let n: u32 = words + 1 & 0xFFFFFFFE;
     made = 0;
     if n > HEAP { return; }
-    if free_end - free_at < n {
+    // Before all is full, so that what is ended by a method of its own (`finalize`) has time for it.
+    if used > HEAP / 8 && live + used > HEAP / 4 * 3 { collect(0); }
+    if n >= LARGE {
+      take_large(n);
+      for all: u32 in 0..2 { if made == 0 { collect(all[0]); sweep(all[0] == 1 ? HEAP : 0); take_large(n); } }
+      if made == 0 { return; }
+    } else {
       sweep(n);
-      if free_end - free_at < n {
-        collect();
-        sweep(n);
-        if free_end - free_at < n { return; }
-      }
+      for all: u32 in 0..2 { if free_end - free_at < n { collect(all[0]); sweep(n); } }
+      if free_end - free_at < n { return; }
+      made = free_at;
+      free_at = free_at + n;
     }
-    made = free_at;
-    free_at = free_at + n;
     used = used + n;
     heap[made] = c;
     start_bit(made, 1);
@@ -168,8 +240,8 @@ component java(
     if p == 0 || h[31] == 1 { return; }
     heap[p] = h | 0x80000000;
     live = live + words_of(p);
-    let c: u32 = zext(h[CLASS - 1:0], 32);
-    if cl_array[c] == 1 ? cl_elem[c] != 0 : cl_ref_n[c] != 0 {
+    let c: u32 = zext(h[15:0], 32);
+    if cl_array[c] == 1 ? cl_elem[c] != 0 : (cl_ref_n[c] != 0 || cl_weak[c] != 0) {
       if mark_n == 65536 { spilled = 1; } else { marks[mark_n] = p; mark_n = mark_n + 1; }
     }
   }
@@ -184,6 +256,10 @@ component java(
       let n: u32 = heap[p + 1];
       for i: u32 in 0..HEAP { if i >= n { return; } mark(heap[p + 2 + i]); }
     } else {
+      if cl_weak[c] != 0 && heap[p + 1] != 0 {
+        if cl_weak[c] == 2 && soft_too == 0 { mark(heap[p + 1]); }
+        else if heap[p + cl_size[REFERENCE] - 1] == 0 { heap[p + cl_size[REFERENCE] - 1] = weak_ones; weak_ones = p; }
+      }
       let n: u32 = zext(cl_ref_n[c], 32);
       let at: u32 = cl_ref_at[c];
       for i: u32 in 0..65536 { if i >= n { return; } mark(heap[p + zext(refs[at + i], 32)]); }
@@ -196,9 +272,49 @@ component java(
       follow(marks[mark_n]);
     }
   }
+  // What only objects of java.lang.ref.Reference are about is not in use. Those objects make a list, linked by their word of the
+  // machine's own, which ends with 1; and those that lose what they are about make another, for their queues (`cleared`).
+  reg soft_too: u1;               // a SoftReference is no better than another one
+  reg weak_ones: u32;
+  reg cleared: u32;
+  proc clear_weak() {
+    let own: u32 = cl_size[REFERENCE] - 1;
+    for i: u32 in 0..HEAP {
+      if weak_ones == 1 { return; }
+      let p: u32 = weak_ones;
+      weak_ones = heap[p + own];
+      heap[p + own] = 0;
+      if heap[heap[p + 1]][31] == 0 {
+        heap[p + 1] = 0;
+        if own > 2 && heap[p + 2] != 0 { heap[p + own] = cleared; cleared = p; } // its second field is its queue
+      }
+    }
+  }
+  // The objects with a method `finalize`, and those of them that nothing refers to any more: the library runs it, in a thread of
+  // its own, and only then their room is free.
+  mem finals: u32[FINALS];
+  reg final_n: u32;
+  mem ending: u32[FINALS];
+  reg ending_n: u32;
+  proc end_unused() {
+    var n: u32 = 0;
+    for i: u32 in 0..FINALS {
+      if i < final_n {
+        let p: u32 = finals[i];
+        if heap[p][31] == 1 || ending_n >= FINALS { finals[n] = p; n = n + 1; }
+        else { ending[ending_n] = p; ending_n = ending_n + 1; }
+      }
+    }
+    final_n = n;
+    for i: u32 in 0..FINALS { if i < final_n { mark(finals[i]); } }
+    for i: u32 in 0..FINALS { if i < ending_n { mark(ending[i]); } }
+  }
   proc mark_roots() {
-    for i: u32 in 0..16384 { if i < static_n { mark_value(statics[i]); } }
-    for i: u32 in 0..16 { mark(kept[i]); }
+    for i: u32 in 0..FINALS { if i < ending_n { mark(ending[i]); } }
+    var r: u32 = cleared;
+    for i: u32 in 0..HEAP { if r > 1 { mark(r); r = heap[r + cl_size[REFERENCE] - 1]; } }
+    for i: u32 in 0..STATICS { if i < static_n { mark_value(statics[i]); } }
+    for i: u32 in 0..KEPT { mark(kept[i]); }
     for i: u32 in 0..INTERNED { mark(interned[i]); }
     for i: u32 in 0..CLASSES { if i < class_n { mark(cl_mirror[i]); } }
     for t: u32 in 0..THREADS {
@@ -211,16 +327,31 @@ component java(
       }
     }
   }
-  proc collect() {
+  proc collect(all: u1) {
+    sweep(HEAP);
+    gap = free_at < free_end ? free_at : 0;
     close_run();
+    soft_too = all;
+    weak_ones = 1;
+    if cleared == 0 { cleared = 1; }
     live = 0;
     used = 0;
     mark_n = 0;
     spilled = 0;
     mark_roots();
+    follow_marks();
+    clear_weak();
+    end_unused();
+    follow_marks();
+    clear_weak();
+    sweep_large();
+    free_at = 2;
+    free_end = 2;
+  }
+  proc follow_marks() {
     follow_all();
     for again: u32 in 0..1024 {
-      if spilled == 0 { free_at = 2; free_end = 2; return; }
+      if spilled == 0 { return; }
       spilled = 0;
       var p: u32 = 2;
       for i: u32 in 0..HEAP {
@@ -231,8 +362,6 @@ component java(
         }
       }
     }
-    free_at = 2;
-    free_end = 2;
   }
 
   // ----- the elements of arrays, by their number

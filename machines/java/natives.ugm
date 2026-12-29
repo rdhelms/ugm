@@ -80,7 +80,7 @@ extend java {
       for j: u32 in 0..HEAP {
         if j >= n { return; }
         let o: u32 = heap[p + 2 + i + j];
-        if o != 0 && is_a(class_of(o), zext(cl_elem[d], 32)) == 0 { fault(F_STORE, class_of(o)); return; }
+        if o != 0 && is_a(class_of(o), zext(cl_elem[d], 32)) == 0 { fault_of(F_STORE, class_of(o), d, q); return; }
         heap[q + 2 + k + j] = o;
       }
     }
@@ -201,15 +201,15 @@ extend java {
     let p: u32 = int_at(base);
     let ms: u64 = stack[base + 1];
     let h: u32 = heap[p];
-    if h[23:17] == 0 || zext(h[16:12], 32) != thread { fault(F_MONITOR, 0); return; }
+    if h[27:21] == 0 || zext(h[20:16], 32) != thread { fault(F_MONITOR, 0); return; }
     if th_interrupted[thread] == 1 { th_interrupted[thread] = 0; fault(F_INTERRUPTED, 0); return; }
-    th_times[thread] = h[23:17];
-    heap[p] = h & 0xFF000FFF;
+    th_times[thread] = h[27:21];
+    heap[p] = h & 0xF000FFFF;
     sleep(T_WAIT, p, ms == 0 ? 0 : ticks(ms));
   }
   proc wake(p: u32, all: u1) {
     let h: u32 = heap[p];
-    if h[23:17] == 0 || zext(h[16:12], 32) != thread { fault(F_MONITOR, 0); return; }
+    if h[27:21] == 0 || zext(h[20:16], 32) != thread { fault(F_MONITOR, 0); return; }
     for i: u32 in 0..THREADS {
       var best: u32 = NONE;
       for t: u32 in 0..THREADS {
@@ -243,7 +243,7 @@ extend java {
     stack[base] = ref(made);
   }
 
-  proc class_found(base: u32) { // Class.find
+  proc class_found(base: u32, start: u1) { // Class.find
     let s: u32 = int_at(base);
     if s == 0 { fault(F_NULL, 0); return; }
     let n: u32 = heap[s + 3];
@@ -254,10 +254,10 @@ extend java {
     let c: u32 = class;
     if cl_state[c] < LINKED && cl_state[c] != READ {
       class_file(c);
-      if found == NONE { cl_state[c] = MISSING; }
+      if found == NONE && in_dex(c) == 0 { cl_state[c] = MISSING; }
     }
     if cl_state[c] == MISSING { stack[base] = ref(0); return; }
-    init(c);
+    if start == 1 { init(c); } else if cl_array[c] == 0 { need(c); }
     if ok == 0 { return; }
     partial = 0;
     mirror(c);
@@ -277,6 +277,15 @@ extend java {
   fn ceiling(x: u64, up: u1) -> u64 { return f64_whole(x, up == 1 ? 0 : 1); }
 
   proc native(m: u32, base: u32) {
+    called = 0;
+    own_native(m, base);
+    if called != 0 {
+      let pc_then: u32 = pc;
+      own_native(called, again_at + 3);
+      if pc == pc_then { stack[again_at] = stack[again_at + 3]; }
+    }
+  }
+  proc own_native(m: u32, base: u32) {
     let k: u8 = m_at[m];
     let p: u32 = int_at(base);
     match k {
@@ -286,28 +295,28 @@ extend java {
       4 => { wake(p, 0); }
       5 => { wake(p, 1); }
       6 => { wait_here(base); }
-      7 => { class_found(base); }
-      8 => { texts_of_class(heap[p + 1], base); }
+      7 => { class_found(base, 1); }
+      8 => { texts_of_class(class_in(p), base); }
       9 => {
-        let c: u32 = heap[p + 1];
+        let c: u32 = class_in(p);
         init(c);
         if ok == 0 { return; }
         partial = 0;
-        own_method(c, N_INIT[15:0], N_NOTHING[15:0]);
+        own_method(c, N_INIT, N_NOTHING);
         let start: u32 = found;
         new_object(base, c);
         if made != 0 { stack[base + 1] = ref(made); call_later(start, base + 1, 0); }
       }
-      10 => { let o: u32 = int_at(base + 1); give_bit(base, o != 0 && is_a(class_of(o), heap[p + 1]) == 1); }
-      11 => { let o: u32 = int_at(base + 1); if o == 0 { fault(F_NULL, 0); } else { give_bit(base, is_a(heap[o + 1], heap[p + 1])); } }
+      10 => { let o: u32 = int_at(base + 1); give_bit(base, o != 0 && is_a(class_of(o), class_in(p)) == 1); }
+      11 => { let o: u32 = int_at(base + 1); if o == 0 { fault(F_NULL, 0); } else { give_bit(base, is_a(class_in(o), class_in(p))); } }
       12 => {
-        let c: u32 = heap[p + 1];
-        own_method(c, N_INIT[15:0], N_NOTHING[15:0]);
+        let c: u32 = class_in(p);
+        own_method(c, N_INIT, N_NOTHING);
         give_int(base, (cl_flags[c] & INTERFACE != 0 ? 1 : 0) | (cl_array[c] == 1 ? 2 : 0) | (cl_flags[c] & ABSTRACT != 0 ? 4 : 0) | (found != NONE ? 8 : 0));
       }
       13 => {
         let i: u32 = int_at(base + 1);
-        if i >= heap[p + 3] { fault(F_LETTER, i); } else { give_int(base, zext(letter(p, i), 32)); }
+        if i >= heap[p + 3] { fault_of(F_LETTER, i, 0, p); } else { give_int(base, zext(letter(p, i), 32)); }
       }
       14 => {
         let o: u32 = int_at(base + 1);
@@ -386,9 +395,11 @@ extend java {
         else { sleep(T_SLEEP, 0, ms[63] == 1 ? now : ticks(ms)); }
       }
       50 => { choose(); }
-      51 => { if heap[p + 1] != 0 { th_interrupted[heap[p + 1] - 1] = 1; } }
-      52 => { give_bit(base, heap[p + 1] != 0 && th_interrupted[heap[p + 1] - 1] == 1); }
+      51 => { if thread_in(p) != 0 { th_interrupted[thread_in(p) - 1] = 1; } }
+      52 => { give_bit(base, thread_in(p) != 0 && th_interrupted[thread_in(p) - 1] == 1); }
       53 => { give_bit(base, th_interrupted[thread]); th_interrupted[thread] = 0; }
+
+      54 => { give_bit(base, thread_in(p) != 0); }
 
       60 => { file_bytes(base); }
       61 => {
@@ -410,11 +421,11 @@ extend java {
         for t: u32 in 0..THREADS { if th_state[t] != T_NONE { n = n + 1; } }
         give_int(base, n);
       }
-      65 => { name_text(int_at(base + 1) == 0 ? zext(cl_name[p], 32) : p); stack[base] = ref(made); }
+      65 => { name_text(int_at(base + 1) == 0 ? cl_name[p] : p); stack[base] = ref(made); }
       68 => { print(p[7:0]); }
       69 => {
-        let c: u32 = heap[p + 1];
-        own_method(c, N_MAIN[15:0], N_TEXTS[15:0]);
+        let c: u32 = class_in(p);
+        own_method(c, N_MAIN, N_TEXTS);
         if found == NONE { fault(F_NO_METHOD, N_MAIN); return; }
         let start: u32 = found;
         array_of(STRING);
@@ -422,7 +433,8 @@ extend java {
         call_later(start, base, 0);
       }
       _ => {
-        if k == 0 { fault(F_NO_METHOD, zext(m_name[m], 32)); return; }
+        if k == 0 { fault(F_NO_CODE, m); return; }
+        if k >= 100 && k < 140 { reflect(k, base); return; }
         asked = k;
         ask_at = base;
         doing = ASK;

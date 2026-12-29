@@ -1,12 +1,12 @@
 // Java's machine alone, for programs that only calculate and print.
 
-component java_bench {
+component java_bench(DEXES: u32 = 4) {      // the .dex files that a program can have
   in archive_n: u32;
   in library_n: u32;
   in now: u64;                         // milliseconds since 1970
   out ended: u1;
   reg doing: u3;
-  inst vm: java(STEPS = 256, HEAP = 1048576, doing = doing);
+  inst vm: java(STEPS = 256, HEAP = 1048576, DEXES = DEXES, DEX_NAMES = 65536, doing = doing);
   comb {
     vm.archive_n = archive_n;
     vm.library_n = library_n;
