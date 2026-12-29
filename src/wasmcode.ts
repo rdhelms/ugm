@@ -121,6 +121,15 @@ export class Body {
     return typesOf(k).map((t) => this.local(t));
   }
 
+  // Takes back all that was written since `now` gave `then`.
+  now(): { code: number; hints: number; labels: number; taken: number } { return { code: this.code.length, hints: this.hints.length, labels: this.labels.length, taken: this.taken.length }; }
+  back(then: { code: number; hints: number; labels: number; taken: number }): void {
+    this.code.length = then.code;
+    this.hints.length = then.hints;
+    this.labels.length = then.labels;
+    this.release(then.taken);
+  }
+
   op(...b: number[]): void { for (let i = 0; i < b.length; i++) this.code.push(b[i]); }
   i32(v: bigint | number): void { this.code.push(0x41); sleb32(this.code, typeof v === 'number' ? v | 0 : Number(s32(v))); }
   i64(v: bigint | number): void {
