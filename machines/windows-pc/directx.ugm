@@ -18,9 +18,32 @@ extend windows_pc {
   const C_NOTIFY: u32 = 8;
   const C_DINPUT: u32 = 9;
   const C_DEVICE: u32 = 10;
-  const C_KINDS: u32 = 11;
-  const C_FIRST: u16[C_KINDS] = [0, DDraw_Compact, DDraw_Compact, Surface_AddAttachedSurface, Clipper_GetClipList, Palette_GetCaps, DSound_CreateSoundBuffer, Sound_GetCaps, Notify_SetNotificationPositions, DInput_CreateDevice, Device_GetCapabilities];
-  const C_COUNT: u8[C_KINDS] = [0, 27, 27, 46, 6, 4, 9, 21, 1, 7, 24];
+  const C_DIRECT3D: u32 = 11;          // direct3d.ugm
+  const C_D3DEVICE: u32 = 12;
+  const C_D3TEXTURE: u32 = 13;
+  const C_D3SURFACE: u32 = 14;
+  const C_D3CORNERS: u32 = 15;
+  const C_D3NUMBERS: u32 = 16;
+  const C_MLOADER: u32 = 17;           // music.ugm
+  const C_MPLAYER: u32 = 18;
+  const C_MSEGMENT: u32 = 19;
+  const C_MSTATE: u32 = 20;
+  const C_MPATH: u32 = 21;
+  const C_MOBJECT: u32 = 22;
+  const C_MUSIC: u32 = 23;
+  const C_GRAPH: u32 = 24;             // media-calls.ugm
+  const C_GCONTROL: u32 = 25;
+  const C_GEVENT: u32 = 26;
+  const C_GSEEK: u32 = 27;
+  const C_GPLACE: u32 = 28;
+  const C_GAUDIO: u32 = 29;
+  const C_GWINDOW: u32 = 30;
+  const C_KINDS: u32 = 31;
+  const C_FIRST: u16[C_KINDS] = [0, DDraw_Compact, DDraw_Compact, Surface_AddAttachedSurface, Clipper_GetClipList, Palette_GetCaps, DSound_CreateSoundBuffer, Sound_GetCaps, Notify_SetNotificationPositions, DInput_CreateDevice, Device_GetCapabilities,
+    D3_RegisterSoftwareDevice, D3Device_TestCooperativeLevel, D3Texture_GetDevice, D3Surface_GetDevice, D3Buffer_GetDevice, D3Buffer_GetDevice,
+    MLoad_GetObject, MPerf_Init, MSeg_GetLength, MState_GetRepeats, MPath_GetObjectInPath, MObj_GetDescriptor, Music_EnumPort,
+    Graph_AddFilter, GControl_GetTypeInfoCount, GEvent_GetTypeInfoCount, GSeek_GetCapabilities, GPlace_GetTypeInfoCount, GAudio_GetTypeInfoCount, GWindow_GetTypeInfoCount];
+  const C_COUNT: u8[C_KINDS] = [0, 27, 27, 46, 6, 4, 9, 21, 1, 7, 24, 13, 94, 16, 8, 11, 11, 12, 50, 28, 7, 4, 3, 10, 15, 13, 13, 17, 15, 8, 43];
   mem c_table: u32[C_KINDS];           // where the table of a kind lies, once one was made
   // The words of an object:
   const C_KIND: u32 = 4;
@@ -53,7 +76,7 @@ extend windows_pc {
       own_room((n + 3) << 2);
       c_table[kind] = got;
       for i: u16 in 0..3 { p32(got + (zext(i, 32) << 2), api_at(Com_QueryInterface + i)); }
-      for i: u32 in 0..64 { if i < n { p32(got + 12 + (i << 2), api_at(C_FIRST[kind] + i[15:0])); } }
+      for i: u32 in 0..128 { if i < n { p32(got + 12 + (i << 2), api_at(C_FIRST[kind] + i[15:0])); } }
       if kind == C_DDRAW1 { p32(got + 12 + (zext(DDraw_SetDisplayMode - DDraw_Compact, 32) << 2), api_at(DDraw_SetDisplayMode1)); }
     }
     let table_at: u32 = c_table[kind];
@@ -73,7 +96,8 @@ extend windows_pc {
   fn first_version(s: u32) -> u32 { return s == 0 || g32(s + S_OF) == 0 ? s : g32(s + S_OF); }
 
   proc com_call() {
-    let c: u32 = arg(0);
+    // The levels of a texture are used as long as it is.
+    let c: u32 = g32(arg(0) + C_KIND) == C_D3SURFACE ? texture_of(arg(0)) : (is_graph(g32(arg(0) + C_KIND)) == 1 ? graph_of(arg(0)) : arg(0));
     let kind: u32 = g32(c + C_KIND);
     match call {
       Com_AddRef => { p32(c + C_REFS, g32(c + C_REFS) + 1); give(g32(c + C_REFS)); }
@@ -106,10 +130,31 @@ extend windows_pc {
           0xB0210783 => { to = C_NOTIFY; }
           0x89521360 | 0x89521361 | 0x5944E662 | 0x5944E663 | 0x5944E680 | 0x5944E681 | 0x9A4CB684 | 0x9A4CB685 | 0xBF798030 | 0xBF798031 => { to = C_DINPUT; }
           0x5944E682 | 0x5944E683 | 0x57D7C6BC | 0x57D7C6BD | 0x54D41080 | 0x54D41081 => { to = C_DEVICE; }
+          0x1DD9E8DA => { to = C_DIRECT3D; }
+          0x7385E5DF => { to = C_D3DEVICE; }
+          0x1B36BB7B => { to = kind == C_D3TEXTURE || kind == C_D3CORNERS || kind == C_D3NUMBERS ? kind : 0; }
+          0xB4211CFA | 0xE4CDD575 => { to = C_D3TEXTURE; }
+          0xB96EEBCA => { to = C_D3SURFACE; }
+          0x8AEEEAC7 => { to = C_D3CORNERS; }
+          0x0E689C9A => { to = C_D3NUMBERS; }
+          0x2FFAACA2 | 0x19E7C08C => { to = C_MLOADER; }
+          0x07D43D03 | 0x6FC2CAE0 | 0x679C4137 => { to = C_MPLAYER; }
+          0xF96029A2 | 0xD38894D1 | 0xC6784488 => { to = C_MSEGMENT; }
+          0xA3AFDCC7 | 0xA50E4730 => { to = C_MSTATE; }
+          0xC87631F5 => { to = C_MPATH; }
+          0xD2AC28B5 => { to = C_MOBJECT; }
+          0x6536115A | 0x2D3629F7 => { to = C_MUSIC; }
           _ => {}
         }
+        if kind == C_GRAPH && graph_kind(id) != 0 {
+          take_view(c, graph_kind(id));
+          p32(arg(2), got);
+          p32(c + C_REFS, g32(c + C_REFS) + 1);
+          give(0);
+          return;
+        }
         let same: u1 = to == kind || (kind == C_DDRAW1 && to == C_DDRAW) || (kind == C_DDRAW && to == C_DDRAW1);
-        if to == 0 || (same == 0 && !(kind == C_SOUND && to == C_NOTIFY)) { p32(arg(2), 0); give(E_NO_INTERFACE); return; }
+        if to == 0 || (same == 0 && !(kind == C_SOUND && to == C_NOTIFY) && !(kind == C_MSEGMENT && to == C_MOBJECT)) { p32(arg(2), 0); give(E_NO_INTERFACE); return; }
         if id != 0 && kind == C_SURFACE {
           var v: u32 = first_version(c);
           for i: u32 in 0..8 {
@@ -128,6 +173,7 @@ extend windows_pc {
           let a: u32 = g32(c + C_A);
           make_com(to);
           if to == C_NOTIFY { p32(got + C_A, a); }
+          if to == C_MOBJECT { p32(got + C_A, c); keep_object(c); }
           if to == C_DDRAW { p32(got + C_A, id); }
           p32(arg(2), got);
         }
@@ -136,6 +182,10 @@ extend windows_pc {
     }
   }
   proc drop_com(c: u32, kind: u32) {
+    if kind == C_D3DEVICE { drop_device(c); return; }
+    if kind == C_GRAPH { drop_graph(c); return; }
+    if kind >= C_MLOADER { drop_music(c, kind); return; }
+    if kind >= C_DIRECT3D { drop_direct3d(c, kind); return; }
     match kind {
       C_SURFACE => {
         let i: u32 = bmp(c);

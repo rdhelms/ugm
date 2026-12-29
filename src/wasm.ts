@@ -28,6 +28,7 @@ import { firstArm, mostly, oddsOf, worthAlways, worthBoth, worthSkipping, type O
 import { PASSING } from './trace.ts';
 import type { Saw } from './closure.ts';
 import { Analysis, fnWidth, forChildren, guards, hostReads, isLeaf, readBeforeWritten, type Literal } from './analysis.ts';
+import { copyBytes, emptyPieces } from './zeros.ts';
 
 // ----- the operations on pairs that the host computes ----------------------------------------------------------
 
@@ -2376,8 +2377,9 @@ class Paths {
 }
 
 // All that a WasmMachine holds between two runs, for another machine of the same Design's modules, in this worker or in
-// another one: its linear memory, the globals that hold its signals and marks, and the paths that it has made.
-export type Held = { memory: Uint8Array; globals: [string, number | bigint][]; paths: readonly Made[] };
+// another one: its linear memory, which pieces of it are empty (emptyPieces) if that is known, the globals that hold its
+// signals and marks, and the paths that it has made.
+export type Held = { memory: Uint8Array; empty?: Uint8Array; globals: [string, number | bigint][]; paths: readonly Made[] };
 
 // An executor that runs a module of a Design.
 export class WasmMachine implements Executor {
@@ -2450,7 +2452,10 @@ export class WasmMachine implements Executor {
 
   held(): Held {
     const h = this.holds();
-    return { ...h, memory: h.memory.slice() };
+    const memory = new Uint8Array(h.memory.length);
+    const empty = emptyPieces(h.memory);
+    copyBytes(h.memory, memory, empty);
+    return { ...h, memory, empty };
   }
 
   // What `held` gives, whose memory is the machine's own.
@@ -2464,7 +2469,7 @@ export class WasmMachine implements Executor {
 
   hold(h: Held): void {
     if (h.memory.byteLength !== this.layout.bytes) throw new Error('what a machine of another module held');
-    new Uint8Array(this.ex.memory.buffer).set(h.memory);
+    copyBytes(h.memory, new Uint8Array(this.ex.memory.buffer, 0, h.memory.length), h.empty ?? emptyPieces(h.memory));
     for (const [name, value] of h.globals) (this.ex[name] as WebAssembly.Global).value = value;
     this.stale.value = 1;
     this.changed.value = -1n;

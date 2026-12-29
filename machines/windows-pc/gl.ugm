@@ -158,12 +158,14 @@ extend windows_pc {
 
   // They are done one after another, each of which may begin those before it: shapes are drawn, pictures carried, corners made from
   // arrays, curves and rectangles, and the commands of lists done.
-  fn gl_busy() -> u1 { return pg_kind != 0 || im_on != 0 || so_kind != 0 || ls_depth != 0 || cl_n != 0; }
+  fn gl_busy() -> u1 { return pg_kind != 0 || dw_on == 1 || cy_on != 0 || im_on != 0 || so_kind != 0 || ls_depth != 0 || cl_n != 0; }
   proc gl_tick() {
+    if cy_on != 0 { carry_dots(); return; }
     if pg_kind == 0 && im_on != 0 { image_step(); return; }
     // As many steps as lie before the next dots that are drawn, up to 16.
     for i: u32 in 0..16 {
       if pg_kind != 0 { shape_step(); }
+      else if dw_on == 1 { next_corner(); }
       else if so_kind != 0 { source_step(); }
       else if ls_depth != 0 { list_step(); }
       else { lists_step(); }

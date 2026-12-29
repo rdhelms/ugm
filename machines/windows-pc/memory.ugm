@@ -1,4 +1,4 @@
-// The program's memory: 4 GiB of addresses in pages of 4 KiB. An entry of `pages` with bit 14 set is a page of `ram`
+// The program's memory: 4 GiB of addresses in pages of 4 KiB. An entry of `pages` with bit 18 set is a page of `ram`
 // (machines/x86, "Memory"). One without it holds nothing yet, and its low bits say what an access to it means.
 //
 //   from       what lies there
@@ -11,10 +11,10 @@
 //   0x7FFC0000 the processor's tables, and a page for each thread
 
 extend windows_pc {
-  const PAGE_FREE: u16 = 0;
-  const PAGE_KEPT: u16 = 1;    // set aside by VirtualAlloc, and not to be used yet
-  const PAGE_READY: u16 = 2;   // a page of zeros, to which a page of `ram` is given at its first use
-  const PAGE_GATE: u16 = 3;    // the functions of Windows
+  const PAGE_FREE: u20 = 0;
+  const PAGE_KEPT: u20 = 1;    // set aside by VirtualAlloc, and not to be used yet
+  const PAGE_READY: u20 = 2;   // a page of zeros, to which a page of `ram` is given at its first use
+  const PAGE_GATE: u20 = 3;    // the functions of Windows
 
   const HEAP_BASE: u32 = 0x20000000;
   const HEAP_END: u32 = 0x30000000;
@@ -24,17 +24,17 @@ extend windows_pc {
   const THREAD_PAGES: u32 = 0x7FFD0000;
 
   const RAM_PAGES: u32 = 1 << (RAM_BITS - 12);
-  mem spare: u16[RAM_PAGES];   // pages of `ram` that were given back
+  mem spare: u18[RAM_PAGES];   // pages of `ram` that were given back
   reg spare_n: u32;
   reg ram_next: u32;           // the first page of `ram` that was never used
 
-  fn there(a: u32) -> u1 { return pages[a[31:12]][14]; }
-  fn at(a: u32) -> u32 { return zext(cat(pages[a[31:12]][13:0], a[11:0]), 32); }
+  fn there(a: u32) -> u1 { return pages[a[31:12]][18]; }
+  fn at(a: u32) -> u32 { return zext(cat(pages[a[31:12]][17:0], a[11:0]), 32); }
 
   // Gives the page of address a a page of `ram`, when it is one that may be used.
   proc back(a: u32) {
-    let e: u16 = pages[a[31:12]];
-    if e[14] == 1 { return; }
+    let e: u20 = pages[a[31:12]];
+    if e[18] == 1 { return; }
     if e != PAGE_READY && (a < HEAP_BASE || a >= heap_top) { return; }
     var p: u32 = ram_next;
     if spare_n != 0 {
@@ -48,12 +48,12 @@ extend windows_pc {
     }
     let from: u32 = p << 12;
     for i: u32 in 0..4096 { ram[from + i] = 0; }
-    pages[a[31:12]] = cat(2'b01, p[13:0]);
+    pages[a[31:12]] = cat(2'b01, p[17:0]);
   }
   proc give_back(page: u32) {
-    let e: u16 = pages[page];
-    if e[14] == 1 {
-      spare[spare_n] = zext(e[13:0], 16);
+    let e: u20 = pages[page];
+    if e[18] == 1 {
+      spare[spare_n] = e[17:0];
       spare_n = spare_n + 1;
     }
   }
@@ -127,18 +127,18 @@ extend windows_pc {
     }
   }
   // Marks n pages from address a, giving back what `ram` they have.
-  proc mark_pages(a: u32, n: u32, kind: u16) {
+  proc mark_pages(a: u32, n: u32, kind: u20) {
     for i: u32 in 0..131072 {
       if i >= n { return; }
       let p: u32 = (a >> 12) + i;
-      if kind != PAGE_READY || pages[p][14] == 0 {
+      if kind != PAGE_READY || pages[p][18] == 0 {
         give_back(p);
         pages[p] = kind;
       }
     }
   }
   // An area of n pages, from address `want` on when that is not 0 and is free: got is where, or 0.
-  proc take_area(want: u32, n: u32, kind: u16) {
+  proc take_area(want: u32, n: u32, kind: u20) {
     var a: u32 = want & 0xFFFF0000;
     let there_n: u32 = n + zext(want[15:12], 32);
     if want != 0 && (a < 0x20000 || area_free(a, there_n) == 0 || (a < HEAP_END && a + (there_n << 12) > HEAP_BASE)) {
@@ -146,19 +146,20 @@ extend windows_pc {
       return;
     }
     if want == 0 {
-      // One that was given back, or the next that never was used.
+      // The next that never was used, or, when a program took that itself or it lies near the end, the first after another.
       a = area_next;
+      let taken: u1 = area_next + (n << 12) > AREA_END - 0x8000000 || area_free(area_next, n) == 0;
       for i: u32 in 0..AREAS {
         if i < areas_n {
           let from: u32 = (area_at[i] + (area_n[i] << 12) + 0xFFFF) & 0xFFFF0000;
-          if a == area_next && area_next + (n << 12) > AREA_END - 0x8000000 && from >= HEAP_END && area_free(from, n) == 1 { a = from; }
+          if a == area_next && taken == 1 && from >= HEAP_END && area_free(from, n) == 1 { a = from; }
         }
       }
-      if a + (n << 12) > AREA_END || n > 0x3F000 {
+      if a + (n << 12) > AREA_END || n > 0x3F000 || (a == area_next && taken == 1 && area_free(a, n) == 0) {
         got = 0;
         return;
       }
-      if a == area_next { area_next = (a + (n << 12) + 0xFFFF) & 0xFFFF0000; }
+      if a >= area_next { area_next = (a + (n << 12) + 0xFFFF) & 0xFFFF0000; }
     }
     note_area(a, there_n);
     mark_pages(a, there_n, kind);

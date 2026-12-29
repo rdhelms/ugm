@@ -42,7 +42,7 @@ type Cycle = string; // "R 0200" or "W 01FD"
 class Bench {
   readonly m: Machine;
   private get ram(): bigint[] {
-    return this.m.mems[this.m.memSlot('ram.m')];
+    return this.m.mems[this.m.memSlot('ram.m')] as bigint[];
   }
 
   // The processor at an instruction boundary: the next cycle fetches the opcode at pc.

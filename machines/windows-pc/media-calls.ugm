@@ -1,0 +1,611 @@
+// The functions by which programs play files of sound and music (media.ugm): mci… of winmm, by numbers and by words, the notes
+// that midiOut… takes, the unpacking of sound of msacm32, and the objects of DirectShow.
+
+extend windows_pc {
+  // ----- mci… -------------------------------------------------------------------------------------------------------
+
+  const MCI_OPEN: u32 = 0x803;
+  const MCI_CLOSE: u32 = 0x804;
+  const MCI_PLAY: u32 = 0x806;
+  const MCI_SEEK: u32 = 0x807;
+  const MCI_STOP: u32 = 0x808;
+  const MCI_PAUSE: u32 = 0x809;
+  const MCI_CAPS: u32 = 0x80B;
+  const MCI_SET: u32 = 0x80D;
+  const MCI_STATUS: u32 = 0x814;
+  const MCI_RESUME: u32 = 0x855;
+  const MCI_LOUDNESS: u32 = 0x873;
+  const MCI_REPEAT: u32 = 16;          // the number of the flag's bit
+  // The words of commands, each by its sum (text_sum).
+  const MW_OPEN: u32 = 0x11505D89;
+  const MW_CLOSE: u32 = 0x8F96A703;
+  const MW_PLAY: u32 = 0xAC85EB63;
+  const MW_STOP: u32 = 0x08A55FE5;
+  const MW_PAUSE: u32 = 0x4762B66D;
+  const MW_RESUME: u32 = 0xDCE3E0EB;
+  const MW_SEEK: u32 = 0x95376071;
+  const MW_STATUS: u32 = 0x97F5B56F;
+  const MW_SET: u32 = 0x490182E3;
+  const MW_SETAUDIO: u32 = 0xA3558DEF;
+  const MW_TYPE: u32 = 0x142FE78D;
+  const MW_ALIAS: u32 = 0xCC9D3437;
+  const MW_FROM: u32 = 0x93BEB475;
+  const MW_TO: u32 = 0x21F563E5;
+  const MW_START: u32 = 0x0D94A63F;
+  const MW_END: u32 = 0xAF43920B;
+  const MW_ALL: u32 = 0x55619225;
+  const MW_REPEAT: u32 = 0x6588C8EB;
+  const MW_NOTIFY: u32 = 0xB574B2FD;
+  const MW_WAIT: u32 = 0x8EAF7DA1;
+  const MW_LENGTH: u32 = 0x7B0C6115;
+  const MW_POSITION: u32 = 0x7808E88B;
+  const MW_MODE: u32 = 0xD628F313;
+  const MW_READY: u32 = 0xCDDA2CD5;
+  const MW_MEDIA: u32 = 0x0E61FFA3;
+  const MW_TIME: u32 = 0x22BEFB25;
+  const MW_NUMBER: u32 = 0xF33C07A1;
+  const MW_CDAUDIO: u32 = 0xEE9994AD;
+  const MW_WAVEAUDIO: u32 = 0x50E0B5CF;
+  const MW_SEQUENCER: u32 = 0xA23A83CF;
+  const MW_MPEGVIDEO: u32 = 0xB6796D23;
+  const MW_AVIVIDEO: u32 = 0x8538B62D;
+  const MW_SYSINFO: u32 = 0xE2E767A7;
+  const MW_QUANTITY: u32 = 0x60895B59;
+  mem md_name: u32[MEDIA];             // the sum of the name by which commands in words call it
+  // A command in words: where each word of text 0 begins, how long it is, and its sum. Quotes hold a word together.
+  const MCI_WORDS: u32 = 24;
+  mem wo_at: u32[MCI_WORDS];
+  mem wo_n: u32[MCI_WORDS];
+  mem wo_sum: u32[MCI_WORDS];
+  reg wo_count: u32;
+  reg wo_broken: u1;                   // a quote has no end
+  proc split_words() {
+    var n: u32 = 0;
+    var inside: u1 = 0;
+    var quoted: u1 = 0;
+    wo_broken = 0;
+    for i: u32 in 0..MCI_WORDS { wo_n[i] = 0; wo_sum[i] = 0; }
+    for i: u32 in 0..TEXT {
+      if i <= tn[0] && n < MCI_WORDS {
+        let c: u16 = i == tn[0] ? 0 : t[i];
+        if inside == 0 {
+          if c != 0 && c != 32 { inside = 1; quoted = c == 34; wo_at[n] = quoted == 1 ? i + 1 : i; wo_sum[n] = 0x811C9DC5; }
+        }
+        if inside == 1 && !(quoted == 1 && i < wo_at[n]) {
+          if c == 0 || (quoted == 1 && c == 34) || (quoted == 0 && c == 32) {
+            if c == 0 && quoted == 1 { wo_broken = 1; }
+            inside = 0; wo_n[n] = i - wo_at[n]; wo_sum[n] = wo_sum[n] | 1; n = n + 1;
+          } else { wo_sum[n] = (wo_sum[n] ^ zext(upper(c), 32)) * 0x01000193; }
+        }
+      }
+    }
+    wo_count = n;
+  }
+  fn word_after(which: u32) -> u32 {     // the number of the word after that one, or MCI_WORDS
+    for i: u32 in 1..MCI_WORDS { if i + 1 < wo_count && wo_sum[i] == which { return i + 1; } }
+    return MCI_WORDS;
+  }
+  fn has_word(which: u32) -> u1 { for i: u32 in 1..MCI_WORDS { if i < wo_count && wo_sum[i] == which { return 1; } } return 0; }
+  fn word_number(i: u32) -> u32 {
+    var v: u32 = 0;
+    if i >= MCI_WORDS { return 0; }
+    for j: u32 in 0..10 { if j < wo_n[i] { let c: u16 = t[wo_at[i] + j]; if c >= 48 && c < 58 { v = v * 10 + zext(c - 48, 32); } } }
+    return v;
+  }
+  // A command is, whichever way it came: k[0] which, k[1] the number in MEDIA (NEVER: all), k[2] its flags, k[3] and k[4] from where
+  // and to where, or what is asked for. k[5]: the answer, and k[6] how a command in words writes it: 1 a number, or a word of WORDS.
+  const FLAG_FROM: u32 = 2;            // the numbers of bits
+  const FLAG_TO: u32 = 3;
+  proc read_words() {
+    load_text(0, arg(0), wide);
+    split_words();
+    let w: u32 = word_after(MW_FROM);
+    let to: u32 = word_after(MW_TO);
+    k[2] = zext(has_word(MW_NOTIFY), 32) | (zext(has_word(MW_WAIT), 32) << 1) | (w < MCI_WORDS ? 4 : 0) | (to < MCI_WORDS ? 8 : 0) | (zext(has_word(MW_REPEAT), 32) << 16);
+    k[3] = word_number(w);
+    k[4] = word_number(to);
+    if to < MCI_WORDS { if wo_sum[to] == MW_START { k[2] = 0x100; } else if wo_sum[to] == MW_END { k[2] = 0x200; } }
+    k[1] = NEVER;
+    match wo_sum[0] {
+      MW_OPEN => { k[0] = MCI_OPEN; }
+      MW_CLOSE => { k[0] = MCI_CLOSE; }
+      MW_PLAY => { k[0] = MCI_PLAY; }
+      MW_STOP => { k[0] = MCI_STOP; }
+      MW_PAUSE => { k[0] = MCI_PAUSE; }
+      MW_RESUME => { k[0] = MCI_RESUME; }
+      MW_SEEK => { k[0] = MCI_SEEK; }
+      MW_SET => { k[0] = MCI_SET; }
+      MW_SETAUDIO => { k[0] = MCI_LOUDNESS; k[3] = k[4]; }
+      MW_STATUS => {
+        k[0] = MCI_STATUS;
+        match wo_sum[2] {
+          MW_LENGTH => { k[3] = 1; }
+          MW_POSITION => { k[3] = 2; }
+          MW_NUMBER => { k[3] = 3; }
+          MW_MODE => { k[3] = 4; }
+          MW_MEDIA => { k[3] = 5; }
+          MW_TIME => { k[3] = 6; }
+          MW_READY => { k[3] = 7; }
+          _ => { k[3] = 0; }
+        }
+      }
+      MW_SYSINFO => { k[0] = MW_SYSINFO; }
+      _ => { k[7] = 261; }
+    }
+    if wo_count == 0 { k[7] = 267; } else if wo_broken == 1 { k[7] = 294; } else if wo_count == 1 && k[7] == 0 { k[7] = 292; }
+  }
+  fn is_device(s: u32) -> u1 { return s == MW_WAVEAUDIO || s == MW_SEQUENCER || s == MW_MPEGVIDEO || s == MW_AVIVIDEO || s == MW_CDAUDIO; }
+  proc mci_call() {
+    let words_given: u1 = call == mciSendString;
+    let p: u32 = arg(3);
+    if step >= 100 { open_step(); return; }
+    match step {
+      0 => {
+        if words_given == 1 {
+          read_words();
+          if k[7] != 0 { mci_gives(k[7]); return; }
+          if k[0] == MW_SYSINFO {
+            // How many kinds of devices there are, or how many of them are open.
+            if wo_sum[1] != MW_ALL || wo_sum[2] != MW_QUANTITY { mci_gives(261); return; }
+            k[5] = 5;
+            k[6] = 1;
+            if has_word(MW_OPEN) == 1 { k[5] = 0; for i: u32 in 0..MEDIA { if md_used[i] == 1 && md_graph[i] == 0 { k[5] = k[5] + 1; } } }
+            mci_gives(0);
+            return;
+          }
+          if k[0] == MCI_OPEN {
+            let kind_w: u32 = word_after(MW_TYPE);
+            if kind_w < MCI_WORDS { if is_device(wo_sum[kind_w % MCI_WORDS]) == 0 { mci_gives(263); return; } }
+            if wo_sum[1] == MW_CDAUDIO || (kind_w < MCI_WORDS && wo_sum[kind_w % MCI_WORDS] == MW_CDAUDIO) { mci_gives(266); return; }
+            let name_w: u32 = word_after(MW_ALIAS);
+            k[8] = wo_sum[name_w < MCI_WORDS ? name_w : 1];
+            for i: u32 in 0..MEDIA { if md_used[i] == 1 && md_graph[i] == 0 && md_name[i] == k[8] { k[7] = name_w < MCI_WORDS ? 289 : 265; } }
+            if k[7] != 0 { mci_gives(k[7]); return; }
+            let a: u32 = wo_at[1];
+            for i: u32 in 0..TEXT { if i < wo_n[1] { t[i] = t[a + i]; } }
+            tn[0] = wo_n[1];
+          } else if wo_sum[1] != MW_ALL {
+            for i: u32 in 0..MEDIA { if md_used[i] == 1 && md_name[i] == wo_sum[1] { k[1] = i; } }
+            if k[1] == NEVER { mci_gives(263); return; }
+          }
+        } else {
+          k[0] = arg(1);
+          k[1] = arg(0) == 0xFFFF || arg(0) == NEVER ? NEVER : arg(0) - 1;
+          k[2] = arg(2);
+          if p != 0 { k[3] = g32(p + (k[0] == MCI_STATUS || k[0] == MCI_CAPS || k[0] == MCI_LOUDNESS ? 8 : 4)); k[4] = g32(p + 8); }
+          if k[0] == MCI_SEEK { k[4] = k[3]; }
+          if k[0] == MCI_LOUDNESS { k[3] = g32(p + 8); }
+          if k[0] == MCI_OPEN {
+            if k[2][9] == 0 || (k[2][13:12] == 3 && g32(p + 8)[15:0] == 516) { mci_gives(266); return; }
+            load_text(0, g32(p + 12), wide);
+            k[8] = text_sum(0);
+            if k[2][10] == 1 { load_text(1, g32(p + 16), wide); k[8] = text_sum(1); }
+          } else {
+            var found: u1 = 0;
+            if k[1] < MEDIA { found = md_used[k[1]]; }
+            if found == 0 && !(k[1] == NEVER && k[0] == MCI_CLOSE) { mci_gives(k[0] == MCI_CLOSE ? 257 : 274); return; }
+          }
+        }
+        if k[0] == MCI_OPEN { open_media(1); } else { mci_do(); }
+      }
+      1 => {
+        let m: u32 = k[12];
+        if m >= MEDIA { mci_gives(m == NOT_THERE ? 275 : 296); return; }
+        md_name[m] = k[8];
+        if words_given == 0 { p32(p + 4, m + 1); }
+        k[1] = m;
+        k[5] = m + 1;
+        k[6] = 1;
+        if k[2][0] == 1 { md_window[m] = words_given == 1 ? p : g32(p); media_tells(m, 1); }
+        mci_gives(0);
+      }
+      _ => { if md_state[k[1]] == MD_PLAYS { wait(0, ms + 5, 2); } else { mci_gives(0); } }
+    }
+  }
+  proc mci_gives(v: u32) {
+    if call == mciSendString && arg(1) != 0 && arg(2) != 0 {
+      tn[0] = 0;
+      if v == 0 && k[6] == 1 { add_number(0, k[5], 1); }
+      if v == 0 && k[6] > 1 { add_words(0, k[6]); }
+      store_text(0, arg(1), arg(2), wide);
+    }
+    if v == 0 && call == mciSendCommand && k[6] != 0 && k[0] != MCI_OPEN { p32(arg(3) + 4, k[5]); }
+    give(v);
+  }
+  proc mci_do() {
+    let m: u32 = k[1];
+    let how: u32 = k[2];
+    if m == NEVER {
+      if k[0] == MCI_CLOSE { for i: u32 in 0..MEDIA { if md_used[i] == 1 && md_graph[i] == 0 { close_media(i); } } }
+      mci_gives(0);
+      return;
+    }
+    match k[0] {
+      MCI_CLOSE => { media_tells(m, 4); close_media(m); }
+      MCI_PLAY => {
+        media_tells(m, md_state[m] == MD_PLAYS ? 2 : 4);
+        md_until[m] = how[FLAG_TO] == 1 ? k[4] : NEVER;
+        so_loops[md_voice[m]] = how[MCI_REPEAT];
+        if how[0] == 1 { md_window[m] = call == mciSendString ? arg(3) : g32(arg(3)); }
+        if how[FLAG_FROM] == 1 || md_state[m] == MD_STILL { play_media(m, how[FLAG_FROM] == 1 ? k[3] : md_place[m]); } else { hold_media(m, 0); }
+        if how[1] == 1 && how[MCI_REPEAT] == 0 { step = 2; return; }
+      }
+      MCI_STOP => { still_media(m); media_tells(m, 4); }
+      MCI_PAUSE => { hold_media(m, 1); }
+      MCI_RESUME => { hold_media(m, 0); }
+      MCI_SEEK => { still_media(m); media_tells(m, 4); md_place[m] = how[8] == 1 ? 0 : (how[9] == 1 ? md_ms[m] : min(k[4], md_ms[m])); }
+      MCI_LOUDNESS => { so_db[md_voice[m]] = parts_loud(k[3]); voice_volume(md_voice[m]); }
+      MCI_STATUS => {
+        k[6] = 1;
+        match k[3] {
+          1 => { k[5] = md_ms[m]; }
+          2 => { k[5] = media_now(m); }
+          3 | 8 => { k[5] = 1; }
+          4 => {
+            k[5] = md_state[m] == MD_PLAYS ? 526 : (md_state[m] == MD_WAITS ? 529 : 525);
+            if call == mciSendString { k[6] = md_state[m] == MD_PLAYS ? W_PLAYING : (md_state[m] == MD_WAITS ? W_PAUSED : W_STOPPED); }
+          }
+          5 | 7 => { k[5] = 1; if call == mciSendString { k[6] = W_TRUE; } }
+          6 => { k[5] = 0; if call == mciSendString { k[6] = W_MILLISECONDS; } }
+          _ => { mci_gives(261); return; }
+        }
+      }
+      MCI_CAPS => { k[6] = 1; k[5] = k[3] == 4 ? (md_form[m] == 0 ? 523 : 522) : (k[3] == 2 || k[3] == 5 || k[3] == 6 || k[3] == 8 ? 1 : 0); }
+      _ => {}
+    }
+    mci_gives(0);
+  }
+  // So many parts of 1000 as hundredths of a decibel.
+  fn parts_loud(v: u32) -> u32 {
+    if v == 0 { return 0 - 32'd10000; }
+    let x: u64 = f64_mul(f64_log10(f64_div(f64_from_int(0, zext(min(v, 1000), 64)), 0x408F400000000000)), 0x409F400000000000);
+    return f64_add(x, 0x4338000000000000)[31:0];
+  }
+
+  // ----- midiOut… ---------------------------------------------------------------------------------------------------
+
+  const NOTES_HANDLE: u32 = 0x0D000000;
+  reg no_on: u1;
+  reg no_how: u32;                     // how the program is told, whom, and its own value
+  reg no_whom: u32;
+  reg no_value: u32;
+  proc notes_tell(msg: u32, p: u32) {
+    match no_how {
+      1 => { post(w_thread[win_of(no_whom)], win_of(no_whom), msg, NOTES_HANDLE, p); }
+      2 => { post((no_whom - 0x100) >> 2, 0, msg, NOTES_HANDLE, p); }
+      3 => { add_told(no_whom, 5, NOTES_HANDLE, msg, no_value, p, 0); }
+      5 => { set_event(no_whom); }
+      _ => {}
+    }
+  }
+  proc notes_call() {
+    match call {
+      midiOutGetNumDevs => { give(1); }
+      midiOutGetDevCaps => {
+        let p: u32 = arg(1);
+        for i: u32 in 0..13 { if (i << 2) < arg(2) { p32(p + (i << 2), 0); } }
+        tn[0] = 0;
+        add_words(0, W_COMPUTER);
+        store_text(0, p + 8, 32, wide);
+        let q: u32 = p + 8 + 32 * char_n();
+        p16(q, 7);                     // it is made of numbers
+        p16(q + 2, 48);
+        p16(q + 4, 48);
+        p16(q + 6, 0xFFFF);
+        p32(q + 8, 1);
+        give(0);
+      }
+      midiOutOpen => {
+        if no_on == 1 { give(4); return; }
+        no_on = 1;
+        no_how = zext(arg(4)[18:16], 32);
+        no_whom = arg(2);
+        no_value = arg(3);
+        port_l[TUNES] = 65536;
+        port_r[TUNES] = 65536;
+        say(TUNES, 0xFF0000);
+        p32(arg(0), NOTES_HANDLE);
+        if no_how == 3 { need_teller(); }
+        notes_tell(0x3C7, 0);
+        give(0);
+      }
+      midiOutGetErrorText => { if arg(2) != 0 { p16(arg(1), 0); } give(0); }
+      _ => {
+        if call != midiOutSetVolume && call != midiOutGetVolume && (arg(0) != NOTES_HANDLE || no_on == 0) { give(5); return; }
+        match call {
+          midiOutClose => { say(TUNES, 0xFF0000); notes_tell(0x3C8, 0); no_on = 0; }
+          midiOutShortMsg => { let m: u32 = arg(1); say(TUNES, zext(cat(m[7:0], m[15:8], m[23:16]), 32)); }
+          midiOutLongMsg => { let p: u32 = arg(1); p32(p + 16, g32(p + 16) | 1); notes_tell(0x3C9, p); }
+          midiOutReset => { quiet_port(TUNES); }
+          midiOutPrepareHeader => { p32(arg(1) + 16, g32(arg(1) + 16) | 2); }
+          midiOutUnprepareHeader => { p32(arg(1) + 16, g32(arg(1) + 16) & 0xFFFFFFFD); }
+          midiOutSetVolume => { port_l[TUNES] = zext(arg(1)[15:0], 17) + zext(arg(1)[15], 17); port_r[TUNES] = zext(arg(1)[31:16], 17) + zext(arg(1)[31], 17); }
+          _ => { p32(arg(1), cat(port_r[TUNES] > 65535 ? 0xFFFF : port_r[TUNES][15:0], port_l[TUNES] > 65535 ? 0xFFFF : port_l[TUNES][15:0])); }
+        }
+        give(0);
+      }
+    }
+  }
+
+  // ----- msacm32 ----------------------------------------------------------------------------------------------------
+
+  // A stream that unpacks sound is a block: the feed whose number it has taken, whether it begins, how many bytes wait, the form of
+  // what it takes and of what it gives, and the bytes that wait: a frame of MP3 may come in two parts.
+  const AC_FEED: u32 = 4;
+  const AC_FRESH: u32 = 8;
+  const AC_WAITING: u32 = 12;
+  const AC_FROM: u32 = 16;
+  const AC_TO: u32 = 400;
+  const AC_BYTES: u32 = 432;
+  const AC_ROOM: u32 = 4096;
+  const AC_NOT: u32 = 512;             // ACMERR_NOTPOSSIBLE
+  // How many bytes the n bytes of form p become, and the other way.
+  fn unpacked_size(p: u32, n: u32) -> u32 {
+    let one: u32 = g16(p + 2) > 1 ? 4 : 2;
+    if form_tag(p) != TAG_LAYER_3 { let size: u32 = max(g16(p + 12), 1); return n < size ? 0 : ((n + size - 1) / size) * piece_moments(p, size) * one; }
+    return (((zext(n, 64) * zext(g32(p + 4), 64)) / zext(max(g32(p + 8), 1), 64))[31:0] / 1152 + 2) * 1152 * one;
+  }
+  fn packed_size(p: u32, n: u32) -> u32 {
+    let moments: u32 = n / (g16(p + 2) > 1 ? 4 : 2);
+    if form_tag(p) != TAG_LAYER_3 { return (moments / max(piece_moments(p, g16(p + 12)), 1)) * g16(p + 12); }
+    return ((zext(moments, 64) * zext(g32(p + 8), 64)) / zext(max(g32(p + 4), 1), 64))[31:0];
+  }
+  proc pack_call() {
+    let s: u32 = arg(0);
+    match call {
+      acmGetVersion => { give(0x05000000); }
+      acmMetrics => { p32(arg(2), arg(1) == 50 ? 50 : 0); give(0); }
+      acmFormatSuggest => {
+        let from: u32 = arg(1);
+        let to: u32 = arg(2);
+        let asked_for: u32 = arg(4);
+        if is_packed(form_tag(from)) == 0 || (asked_for[16] == 1 && g16(to) != 1) || (asked_for[19] == 1 && g16(to + 14) != 16)
+          || (asked_for[17] == 1 && g16(to + 2) != g16(from + 2)) || (asked_for[18] == 1 && g32(to + 4) != g32(from + 4)) { give(AC_NOT); return; }
+        let one: u32 = g16(from + 2) * 2;
+        p16(to, 1);
+        p16(to + 2, g16(from + 2));
+        p32(to + 4, g32(from + 4));
+        p32(to + 8, g32(from + 4) * one);
+        p16(to + 12, one);
+        p16(to + 14, 16);
+        if arg(3) >= 18 { p16(to + 16, 0); }
+        give(0);
+      }
+      acmStreamOpen => {
+        let from: u32 = arg(2);
+        let to: u32 = arg(3);
+        if is_packed(form_tag(from)) == 0 || g16(to) != 1 || g16(to + 14) != 16 || g16(to + 2) != g16(from + 2) || g32(to + 4) != g32(from + 4) { if s != 0 { p32(s, 0); } give(AC_NOT); return; }
+        if arg(7)[0] == 1 { give(0); return; }        // whether it could be opened
+        var f: u32 = FEEDS;
+        for i: u32 in 0..FEEDS { if fe_used[i] == 0 { f = i; } }
+        take_block(AC_BYTES + AC_ROOM);
+        if f == FEEDS || got == 0 { give(7); return; }
+        fe_used[f] = 1;
+        fe_over[f] = 1;
+        p32(got, got);
+        p32(got + AC_FEED, f);
+        p32(got + AC_FRESH, 1);
+        p32(got + AC_WAITING, 0);
+        for i: u32 in 0..96 { if (i << 2) < 18 + g16(from + 16) { p32(got + AC_FROM + (i << 2), g32(from + (i << 2))); } }
+        for i: u32 in 0..4 { p32(got + AC_TO + (i << 2), g32(to + (i << 2))); }
+        p32(s, got);
+        give(0);
+      }
+      _ => {
+        if s == 0 || s[1:0] != 0 { give(5); return; }
+        if g32(s) != s { give(call == acmDriverClose || call == acmStreamClose ? 5 : 11); return; }
+        match call {
+          acmStreamClose => { fe_used[g32(s + AC_FEED) % FEEDS] = 0; p32(s, 0); free_block_at(s); give(0); }
+          acmStreamReset => { p32(s + AC_WAITING, 0); p32(s + AC_FRESH, 1); give(0); }
+          acmStreamSize => {
+            let bytes: u32 = arg(3) == 0 ? unpacked_size(s + AC_FROM, arg(1)) : packed_size(s + AC_FROM, arg(1));
+            p32(arg(2), bytes);
+            give(bytes == 0 ? AC_NOT : 0);
+          }
+          acmStreamPrepareHeader => { p32(arg(1) + 4, 0x20000); give(0); }
+          acmStreamUnprepareHeader => { p32(arg(1) + 4, 0); give(0); }
+          acmStreamConvert => { unpack_stream(s, arg(1)); }
+          _ => { give(8); }
+        }
+      }
+    }
+  }
+  // k[0]: a block with the bytes that waited and those that come, and k[1] how many of the first there are.
+  proc unpack_stream(s: u32, p: u32) {
+    let n: u32 = g32(p + 16);
+    match step {
+      0 => {
+        if arg(2)[4] == 1 { p32(s + AC_WAITING, 0); p32(s + AC_FRESH, 1); }
+        k[1] = g32(s + AC_WAITING);
+        take_block(k[1] + n + 8);
+        if got == 0 { give(7); return; }
+        k[0] = got;
+        step = 1;
+        carry(MOVE, got, s + AC_BYTES, k[1]);
+      }
+      1 => { step = 2; carry(MOVE, k[0] + k[1], g32(p + 12), n); }
+      2 => {
+        jb_asked = 1;
+        if jb_on != 0 { return; }
+        jb_asked = 0;
+        begin_unpacking(s + AC_FROM, k[0], k[0] + k[1] + n, g32(p + 28), g32(p + 28) + g32(p + 32), g32(s + AC_FEED), g32(s + AC_FRESH)[0]);
+        jb_for = 0;
+        jb_whole = arg(2)[2];
+        step = 3;
+      }
+      3 => {
+        if jb_on != 0 { return; }
+        let left: u32 = k[0] + k[1] + n - min(jb_from, k[0] + k[1] + n);
+        if jb_seen != 0 { p32(s + AC_FRESH, 0); }
+        p32(p + 36, jb_to - g32(p + 28));
+        p32(p + 4, g32(p + 4) | 0x10000);
+        step = 4;
+        if jb_tag == TAG_LAYER_3 && left <= AC_ROOM {
+          p32(p + 20, n);
+          p32(s + AC_WAITING, left);
+          carry(MOVE, s + AC_BYTES, k[0] + k[1] + n - left, left);
+        } else {
+          p32(p + 20, left <= n ? n - left : 0);
+          if left <= n { p32(s + AC_WAITING, 0); }
+        }
+      }
+      _ => { free_block_at(k[0]); give(0); }
+    }
+  }
+
+  // ----- DirectShow -------------------------------------------------------------------------------------------------
+
+  // A graph plays one file. A program finds it through seven tables, each with an object of its own, which is used as long as the
+  // graph is. The words of the graph: C_A the number in MEDIA plus 1, or 0,
+  const GR_ENDS: u32 = 16;             // how often it came to its end and the program has not heard of it,
+  const GR_VIEWS: u32 = 16;            // the objects of the other tables, from the second on,
+  const GR_STATE: u32 = 44;            // 0 it stands still, 1 it waits, 2 it runs,
+  const GR_WINDOW: u32 = 48;           // whom it tells of its end, with which message and which value,
+  const GR_MESSAGE: u32 = 52;
+  const GR_VALUE: u32 = 56;
+  const GR_EVENT: u32 = 60;            // an event that has come while there is something to hear,
+  const GR_QUIET: u32 = 64;            // and 1 if it tells nobody (AM_MEDIAEVENT_NONOTIFY).
+  const NO_FILE_YET: u32 = 0x80040209; // VFW_E_NOT_CONNECTED
+  fn is_graph(kind: u32) -> u1 { return kind >= C_GRAPH && kind <= C_GWINDOW; }
+  fn graph_of(c: u32) -> u32 { return g32(c + C_KIND) == C_GRAPH ? c : g32(c + C_A); }
+  proc take_view(g: u32, kind: u32) {  // got: the graph's object with that table
+    if kind == C_GRAPH { got = g; return; }
+    let a: u32 = g + GR_VIEWS + ((kind - C_GRAPH) << 2);
+    got = g32(a);
+    if got == 0 { make_com(kind); p32(got + C_A, g); p32(a, got); }
+  }
+  proc drop_graph(g: u32) {
+    if g32(g + C_A) != 0 { close_media(g32(g + C_A) - 1); }
+    for i: u32 in 1..7 { if g32(g + GR_VIEWS + (i << 2)) != 0 { free_block_at(g32(g + GR_VIEWS + (i << 2))); } }
+    free_block_at(g);
+  }
+  fn graph_kind(id: u32) -> u32 {      // which table the number of an interface that begins so names, or 0
+    match id {
+      0x56A868A9 | 0x56A8689F | 0x36B73882 => { return C_GRAPH; }
+      0x56A868B1 => { return C_GCONTROL; }
+      0x56A868B6 | 0x56A868C0 => { return C_GEVENT; }
+      0x36B73880 => { return C_GSEEK; }
+      0x56A868B2 => { return C_GPLACE; }
+      0x56A868B3 => { return C_GAUDIO; }
+      0x56A868B4 => { return C_GWINDOW; }
+      _ => { return 0; }
+    }
+  }
+  proc graph_ends(g: u32) {
+    if g32(g + GR_QUIET) == 1 { return; }
+    p32(g + GR_ENDS, g32(g + GR_ENDS) + 1);
+    if g32(g + GR_EVENT) != 0 { set_event(g32(g + GR_EVENT)); }
+    let w: u32 = g32(g + GR_WINDOW) == 0 ? 0 : win_of(g32(g + GR_WINDOW));
+    if w != 0 { post(w_thread[w], w, g32(g + GR_MESSAGE), 0, g32(g + GR_VALUE)); }
+  }
+  proc graph_place(g: u32, m: u32, t_ms: u32) {
+    let running: u1 = g32(g + GR_STATE) == 2;
+    still_media(m);
+    md_place[m] = min(t_ms, md_ms[m]);
+    if running == 1 { play_media(m, md_place[m]); }
+  }
+  fn seconds(t_ms: u32) -> u64 { return f64_div(f64_from_int(0, zext(t_ms, 64)), 0x408F400000000000); }
+  fn from_seconds(v: u64) -> u32 { return v[63] == 1 ? 0 : f64_add(f64_mul(v, 0x408F400000000000), 0x4338000000000000)[31:0]; }
+  fn pace_of(v: u64) -> u32 { return f64_add(f64_mul(v, 0x40F0000000000000), 0x4338000000000000)[31:0]; }
+  fn ms_100ns(t_ms: u32) -> u64 { return zext(t_ms, 64) * 10000; }
+  proc graph_call() {
+    let g: u32 = graph_of(arg(0));
+    let m: u32 = g32(g + C_A) - 1;
+    let p: u32 = arg(1);
+    if step >= 100 { open_step(); return; }
+    if call >= GWindow_GetTypeInfoCount { give(E_NO_INTERFACE); return; }     // there is no picture
+    if m >= MEDIA && (call >= GSeek_GetDuration && call != GSeek_SetTimeFormat) {
+      match call {
+        GPlace_get_CurrentPosition => { p64(p, 0); give(0); }
+        GPlace_get_Rate => { p64(p, 0x3FF0000000000000); give(0); }
+        _ => { give(call >= GAudio_GetTypeInfoCount || call == GPlace_get_Duration ? E_NOT_HERE : NO_FILE_YET); }
+      }
+      return;
+    }
+    match call {
+      Graph_RenderFile | GControl_RenderFile => {
+        if step == 0 {
+          if m < MEDIA { close_media(m); p32(g + C_A, 0); }
+          load_text(0, p, 1);
+          open_media(1);
+          return;
+        }
+        let n: u32 = k[12];
+        if n >= MEDIA { give(n == NOT_THERE ? 0x80070002 : 0x80040265); return; }
+        p32(g + C_A, n + 1);
+        md_graph[n] = g;
+        give(0);
+      }
+      Graph_SetDefaultSyncSource | Graph_SetLogFile | Graph_Abort | Graph_ShouldOperationContinue | Graph_AddFilter | Graph_RemoveFilter => { give(0); }
+      GControl_Run => {
+        p32(g + GR_STATE, 2);
+        if m < MEDIA { if md_state[m] == MD_WAITS { hold_media(m, 0); } else if md_state[m] == MD_STILL { play_media(m, md_place[m]); } }
+        give(0);
+      }
+      GControl_Pause => { p32(g + GR_STATE, 1); if m < MEDIA { hold_media(m, 1); } give(0); }
+      GControl_Stop | GControl_StopWhenReady => { p32(g + GR_STATE, 0); if m < MEDIA { still_media(m); } give(0); }
+      GControl_GetState => { p32(arg(2), g32(g + GR_STATE)); give(0); }
+      GEvent_GetEventHandle => {
+        if g32(g + GR_EVENT) == 0 { make_thing(H_EVENT, g32(g + GR_ENDS) == 0 ? 0 : 1, 1, 0); h_uses[got >> 2] = 1; p32(g + GR_EVENT, got); }
+        p32(p, g32(g + GR_EVENT));
+        give(0);
+      }
+      GEvent_GetEvent | GEvent_WaitForCompletion => {
+        let until: u32 = call == GEvent_GetEvent ? arg(4) : p;
+        if call == GEvent_WaitForCompletion && g32(g + GR_STATE) != 2 { give(0x80040227); return; }      // VFW_E_WRONG_STATE
+        if step == 0 { k[0] = until == NEVER ? NEVER : ms + until; step = 1; }
+        if g32(g + GR_ENDS) != 0 {
+          if call == GEvent_WaitForCompletion { p32_if(arg(2), 1); give(0); return; }
+          p32(g + GR_ENDS, g32(g + GR_ENDS) - 1);
+          if g32(g + GR_ENDS) == 0 && g32(g + GR_EVENT) != 0 { h_a[g32(g + GR_EVENT) >> 2] = 0; }
+          p32(p, 1);                   // EC_COMPLETE
+          p32(arg(2), 0);
+          p32(arg(3), 0);
+          give(0);
+        } else if until == 0 || (k[0] != NEVER && ms >= k[0]) {
+          if call == GEvent_GetEvent { p32(p, 0); } else { p32_if(arg(2), 0); }
+          give(0x80004004);
+        } else { wait(0, ms + 5, 1); }
+      }
+      GEvent_SetNotifyWindow => { p32(g + GR_WINDOW, p); p32(g + GR_MESSAGE, arg(2)); p32(g + GR_VALUE, arg(3)); give(0); }
+      GEvent_CancelDefaultHandling | GEvent_RestoreDefaultHandling | GEvent_FreeEventParams => { give(0); }
+      GEvent_SetNotifyFlags => { if p > 1 { give(E_PARAMETER); } else { p32(g + GR_QUIET, p); give(0); } }
+      GEvent_GetNotifyFlags => { p32(p, g32(g + GR_QUIET)); give(0); }
+      GSeek_GetCapabilities => { p32(p, 0x3F); give(0); }
+      GSeek_CheckCapabilities => { let had: u32 = g32(p); p32(p, had & 0x3F); give((had & 0x3F) == had ? 0 : 1); }
+      GSeek_IsFormatSupported | GSeek_IsUsingTimeFormat => { give(g32(p) == 0x7B785574 ? 0 : 1); }
+      GSeek_SetTimeFormat => { give(g32(p) == 0x7B785574 ? 0 : E_PARAMETER); }
+      GSeek_QueryPreferredFormat | GSeek_GetTimeFormat => { p32(p, 0x7B785574); p32(p + 4, 0x11CF8C82); p32(p + 8, 0xAA000CBC); p32(p + 12, 0xF674AC00); give(0); }
+      GSeek_GetDuration => { p64(p, ms_100ns(md_ms[m])); give(0); }
+      GSeek_GetStopPosition => { p64(p, ms_100ns(min(md_until[m], md_ms[m]))); give(0); }
+      GSeek_GetCurrentPosition => { p64(p, ms_100ns(media_now(m))); give(0); }
+      GSeek_GetPositions => { if p != 0 { p64(p, ms_100ns(media_now(m))); } if arg(2) != 0 { p64(arg(2), ms_100ns(min(md_until[m], md_ms[m]))); } give(0); }
+      GSeek_GetAvailable => { if p != 0 { p64(p, 0); } if arg(2) != 0 { p64(arg(2), ms_100ns(md_ms[m])); } give(0); }
+      GSeek_ConvertTimeFormat => { p64(p, cat(arg(4), arg(3))); give(0); }
+      GSeek_SetPositions => {
+        let how: u32 = arg(2);
+        if arg(3) != 0 && arg(4)[1:0] == 1 { let stop_ms: u32 = (cat(g32(arg(3) + 4), g32(arg(3))) / 10000)[31:0]; md_until[m] = stop_ms >= md_ms[m] ? NEVER : stop_ms; }
+        if p != 0 && how[1:0] != 0 {
+          let by: u32 = (cat(g32(p + 4), g32(p)) / 10000)[31:0];
+          graph_place(g, m, how[1:0] == 1 ? by : media_now(m) + by);
+        }
+        give(0);
+      }
+      GSeek_SetRate | GPlace_put_Rate => { md_pace[m] = pace_of(cat(arg(2), p)); set_pace(m); give(0); }
+      GSeek_GetRate | GPlace_get_Rate => { p64(p, f64_div(f64_from_int(0, zext(md_pace[m], 64)), 0x40F0000000000000)); give(0); }
+      GSeek_GetPreroll | GPlace_get_PrerollTime => { p64(p, 0); give(0); }
+      GPlace_put_PrerollTime => { give(0); }
+      GPlace_get_Duration => { p64(p, seconds(md_ms[m])); give(0); }
+      GPlace_get_StopTime => { p64(p, seconds(min(md_until[m], md_ms[m]))); give(0); }
+      GPlace_put_StopTime => { let to: u32 = from_seconds(cat(arg(2), p)); md_until[m] = to >= md_ms[m] ? NEVER : to; give(0); }
+      GPlace_get_CurrentPosition => { p64(p, seconds(media_now(m))); give(0); }
+      GPlace_put_CurrentPosition => { graph_place(g, m, from_seconds(cat(arg(2), p))); give(0); }
+      GPlace_CanSeekForward | GPlace_CanSeekBackward => { p32(p, NEVER); give(0); }
+      GAudio_put_Volume => { so_db[md_voice[m]] = smax(smin(p, 0), 0 - 32'd10000); voice_volume(md_voice[m]); give(0); }
+      GAudio_get_Volume => { p32(p, so_db[md_voice[m]]); give(0); }
+      GAudio_put_Balance => { so_pan[md_voice[m]] = p; voice_volume(md_voice[m]); give(0); }
+      GAudio_get_Balance => { p32(p, so_pan[md_voice[m]]); give(0); }
+      _ => { give(E_NOT_HERE); }
+    }
+  }
+}

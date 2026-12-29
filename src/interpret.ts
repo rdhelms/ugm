@@ -14,15 +14,23 @@ type Exec = (f: Frame) => boolean; // true when a "return" ran
 
 const maskOf = (w: number): bigint => (1n << BigInt(w)) - 1n;
 
+// The elements of a memory: its values, or, of a memory of more than 2^20 elements that fit in 32 bits (a disk, say), the same as
+// numbers, which take less room.
+type Numbers = Uint8Array | Uint16Array | Uint32Array;
+type Elements = bigint[] | Numbers;
+const LARGE = 1 << 20;
+const elementsOf = ({ size, width }: { size: number; width: number }): Elements =>
+  size > LARGE && width <= 32 ? new (width <= 8 ? Uint8Array : width <= 16 ? Uint16Array : Uint32Array)(size) : new Array<bigint>(size).fill(0n);
+
 type Env = {
   regs: bigint[];
-  mems: bigint[][];
+  mems: Elements[];
   sigs: bigint[];
   tables: I.Table[];
   fns: (I.Routine & { run?: Exec })[];
   procs: (I.Routine & { run?: Exec })[];
-  // when on: the elements written in each memory; always: how many writes each memory has taken (copyMemory)
-  writes: { on: boolean; mems: Set<number>[]; counts: number[] };
+  // when on: the elements written in each memory
+  writes: { on: boolean; mems: Set<number>[] };
 };
 
 function toSigned(v: bigint, w: number): bigint {
@@ -57,6 +65,12 @@ function expr(e: I.Expr, env: Env): Eval {
       const size = BigInt(cells.length);
       const index = expr(e.index, env);
       // An index past the end reads 0.
+      if (!Array.isArray(cells)) {
+        return (f) => {
+          const i = index(f);
+          return i < size ? BigInt(cells[Number(i)]) : 0n;
+        };
+      }
       return (f) => {
         const i = index(f);
         return i < size ? cells[Number(i)] : 0n;
@@ -162,16 +176,14 @@ function stmt(s: I.Stmt, env: Env): Exec {
         const index = expr(p.index, env);
         const writes = env.writes;
         const written = writes.mems[p.slot];
-        const counts = writes.counts;
-        const slot = p.slot;
         // A write past the end changes nothing.
         return (f) => {
           const i = index(f);
           const v = value(f);
           if (i < size) {
             const n = Number(i);
-            cells[n] = (cells[n] & ~field) | (v << lo);
-            counts[slot]++;
+            if (Array.isArray(cells)) cells[n] = (cells[n] & ~field) | (v << lo);
+            else cells[n] = Number((BigInt(cells[n]) & ~field) | (v << lo));
             if (writes.on) written.add(n);
           }
           return false;
@@ -253,13 +265,13 @@ function compileRoutines(env: Env): void {
 
 // The value of an expression that reads no state, no signals, and no locals.
 export function evaluateConstant(e: I.Expr, tables: I.Table[]): bigint {
-  const env: Env = { regs: [], mems: [], sigs: [], tables, fns: [], procs: [], writes: { on: false, mems: [], counts: [] } };
+  const env: Env = { regs: [], mems: [], sigs: [], tables, fns: [], procs: [], writes: { on: false, mems: [] } };
   return expr(e, env)([0n]);
 }
 
 // A constant expression of local 0 (and of tables), as a function of local 0's value.
 export function constantFunction(e: I.Expr, tables: I.Table[]): (local0: bigint) => bigint {
-  const env: Env = { regs: [], mems: [], sigs: [], tables, fns: [], procs: [], writes: { on: false, mems: [], counts: [] } };
+  const env: Env = { regs: [], mems: [], sigs: [], tables, fns: [], procs: [], writes: { on: false, mems: [] } };
   const f = expr(e, env);
   return (local0) => f([local0]);
 }
@@ -269,7 +281,7 @@ export function constantFunction(e: I.Expr, tables: I.Table[]): (local0: bigint)
 export class Machine implements Executor, RecordsWrites {
   readonly design: I.Design;
   readonly regs: bigint[];
-  readonly mems: bigint[][]; // written from outside only through setMemValue and writeMemory, which count writes
+  readonly mems: Elements[];
   readonly sigs: bigint[];
   private readonly env: Env;
   private readonly combs: { slot: number; value: Eval }[];
@@ -278,7 +290,7 @@ export class Machine implements Executor, RecordsWrites {
   constructor(design: I.Design) {
     this.design = design;
     this.regs = design.regs.map((r) => r.init);
-    this.mems = design.mems.map((m) => (m.init === null ? new Array<bigint>(m.size).fill(0n) : [...design.tables[m.init].values]));
+    this.mems = design.mems.map((m) => (m.init === null ? elementsOf(m) : [...design.tables[m.init].values]));
     this.sigs = design.signals.map(() => 0n);
     const env: Env = {
       regs: this.regs,
@@ -287,7 +299,7 @@ export class Machine implements Executor, RecordsWrites {
       tables: design.tables,
       fns: design.fns.map((r) => ({ ...r })),
       procs: design.procs.map((r) => ({ ...r })),
-      writes: { on: false, mems: design.mems.map(() => new Set<number>()), counts: design.mems.map(() => 0) },
+      writes: { on: false, mems: design.mems.map(() => new Set<number>()) },
     };
     this.env = env;
     compileRoutines(env);
@@ -364,44 +376,33 @@ export class Machine implements Executor, RecordsWrites {
   }
 
   memValue(slot: number, index: number): bigint {
-    return this.mems[slot][index];
+    const value = this.mems[slot][index];
+    return typeof value === 'number' ? BigInt(value) : value;
   }
 
   setMemValue(slot: number, index: number, value: bigint): void {
-    this.mems[slot][index] = value;
-    this.env.writes.counts[slot]++;
+    const cells = this.mems[slot];
+    if (Array.isArray(cells)) cells[index] = value;
+    else cells[index] = Number(value);
   }
-
-  // The elements of each memory of more than 2^20 elements (a disk, say) as numbers, in the array that the fast tiers hold such elements in, as heldMemory last made them, and the
-  // count of writes the memory had taken then: while no write has come since, they are not made from each element again.
-  private readonly copies = new Map<number, { count: number; cells: Uint8Array | Uint16Array | Uint32Array }>();
 
   copyMemory(slot: number, into: Uint32Array, at = 0): void {
     const cells = this.mems[slot];
     const n = Math.max(0, Math.min(cells.length - at, into.length));
-    const held = this.heldMemory(slot);
-    if (held) into.set(held.subarray(at, at + n));
+    if (!Array.isArray(cells)) into.set(cells.subarray(at, at + n));
     else for (let i = 0; i < n; i++) into[i] = Number(cells[at + i]);
   }
 
-  heldMemory(slot: number): Uint8Array | Uint16Array | Uint32Array | null {
+  heldMemory(slot: number): Numbers | null {
     const cells = this.mems[slot];
-    const { width } = this.design.mems[slot];
-    if (cells.length <= 1 << 20 || width > 32) return null;
-    const count = this.env.writes.counts[slot];
-    let copy = this.copies.get(slot);
-    if (!copy || copy.count !== count) {
-      copy = { count, cells: copy?.cells ?? new (width <= 8 ? Uint8Array : width <= 16 ? Uint16Array : Uint32Array)(cells.length) };
-      for (let i = 0; i < cells.length; i++) copy.cells[i] = Number(cells[i]);
-      this.copies.set(slot, copy);
-    }
-    return copy.cells;
+    return Array.isArray(cells) ? null : cells;
   }
 
   writeMemory(slot: number, from: Uint32Array, at = 0): void {
     const cells = this.mems[slot];
-    for (let i = 0, n = Math.min(cells.length - at, from.length); i < n; i++) cells[at + i] = from[i] === 0 ? 0n : BigInt(from[i]);
-    this.env.writes.counts[slot]++;
+    const n = Math.min(cells.length - at, from.length);
+    if (!Array.isArray(cells)) cells.set(from.subarray(0, Math.max(0, n)), at);
+    else for (let i = 0; i < n; i++) cells[at + i] = from[i] === 0 ? 0n : BigInt(from[i]);
   }
 
   signalValue(slot: number): bigint {
@@ -479,7 +480,7 @@ export function evaluatorFor(x: Executor, e: I.Expr, tables: I.Table[]): (index?
   const mems = x.design.mems.map((m, slot) =>
     new Proxy<bigint[]>([], { get: (_t, k) => (k === 'length' ? m.size : x.memValue(slot, Number(k))) }),
   );
-  const env: Env = { regs, mems, sigs, tables, fns: [], procs: [], writes: { on: false, mems: [], counts: [] } };
+  const env: Env = { regs, mems, sigs, tables, fns: [], procs: [], writes: { on: false, mems: [] } };
   const f = expr(e, env);
   const frame: Frame = [0n, 0n];
   return (index = 0n) => {

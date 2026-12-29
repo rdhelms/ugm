@@ -1,6 +1,6 @@
 // What draws in three dimensions: triangles, lines and points, given by the places, colours and depths of their corners, become dots of a
-// picture in the computer's video memory, as OpenGL (gl.ugm) asks. Direct3D, which is not described yet, draws in the same ways but for
-// what `by_direct3d` tells apart, and the ways to compare, to blend and to treat a stencil have the numbers that it gives them.
+// picture in the computer's video memory, as OpenGL (gl.ugm) and Direct3D (direct3d.ugm) ask. Both draw in the same ways but for what
+// `by_direct3d` tells apart, and the ways to compare, to blend and to treat a stencil have the numbers that Direct3D gives them.
 //
 // A line is drawn as the slanted rectangle that has its width across the direction in which it goes less far, and a point as a
 // square; so everything is a shape with three or four edges, and a dot is in it when its middle is, or lies on a left or an upper edge.
@@ -8,7 +8,7 @@
 const ONE_32: u32 = 0x3F800000;
 const HALF_32: u32 = 0x3F000000;
 fn f32_sub(a: u32, b: u32) -> u32 { return f32_add(a, f32_neg(b)); }
-fn f32_from_i32(v: u32) -> u32 { return f32_from_int(v[31], zext(v[31] == 1 ? 0 - v : v, 64)); }
+fn f32_from_i32(v: u32) -> u32 { return f32_from_f64(f64_sub(0x4338000000000000 + sext(v, 64), 0x4338000000000000)); }
 fn f32_from_u32(v: u32) -> u32 { return f32_from_int(0, zext(v, 64)); }
 // The nearest whole number, of numbers below 2^51; its lower 32 bits.
 fn f32_int(a: u32) -> u32 { return f64_add(f64_from_f32(a), 0x4338000000000000)[31:0]; }
@@ -28,11 +28,14 @@ extend windows_pc {
   reg ra_colours: u32;         // where the picture's upper left dot is in `video`, each 0xAARRGGBB
   reg ra_depths: u32;          // the same for the depths, 24 bits, each with 8 bits of stencil above; NEVER: there are none
   reg ra_pitch: u32;           // from a row to the next
+  reg ra_deep_pitch: u32;      // the same for the depths
   reg ra_l: u32;               // the part that is drawn in
   reg ra_t: u32;
   reg ra_r: u32;
   reg ra_b: u32;
   reg ra_mask: u32;            // the bits of the colours that change
+  reg ra_form: u32;            // Direct3D's form of a picture whose colours have fewer than 8 bits each, or 0: what is drawn becomes the nearest of those
+  fn held_as(c: u32) -> u32 { return ra_form == 0 ? c : dot_in(ra_form, dot_out(ra_form, c)); }
   reg z_on: u1;
   reg z_way: u4;               // 1 never, 2 less, 3 equal, 4 less or equal, 5 greater, 6 not equal, 7 greater or equal, 8 always
   reg z_write: u1;
@@ -84,7 +87,7 @@ extend windows_pc {
   // 2 a mix), the border's colour, how many levels there are, and what is done with what is found.
   const TU: u32 = 32;
   mem tu: u32[2 * TU];
-  const T_ON: u32 = 0;
+  const T_ON: u32 = 0;         // 2: it is on, and has no need of a texture
   const T_WRAP_U: u32 = 1;
   const T_WRAP_V: u32 = 2;
   const T_MAG: u32 = 3;
@@ -229,11 +232,12 @@ extend windows_pc {
       now_z = f64_add(f64_mul(f64_add(f64_from_f32(at_ref[8]), f64_add(f64_mul(f64_from_f32(per_x[8]), f64_from_f32(dx)), f64_mul(f64_from_f32(per_y[8]), f64_from_f32(dy)))), DEEPEST), 0x4338000000000000) - 0x4338000000000000;
     } else {
       let v: u32 = f32_add(at_ref[i], f32_add(f32_mul(per_x[i], dx), f32_mul(per_y[i], dy)));
-      if i == 4 && fg_by_dot == 1 { now_f[4] = v; } else if i < 8 { now_i[i] = f32_int(f32_mul(v, 0x4B7F0000)) + (bl_on == 1 || al_on == 1 ? 0 : 0x800); } else { now_f[i] = v; }
+      if (i == 4 && fg_by_dot == 1) || curved == 1 || i > 8 { now_f[i] = v; } else { now_i[i] = f32_int(f32_mul(v, 0x4B7F0000)) + (by_direct3d == 1 || bl_on == 1 || al_on == 1 ? 0 : 0x800); }
     }
   }
   // The value i of a corner.
-  fn corner_v(v: u32, i: u32) -> u32 {
+  fn corner_v(v: u32, i: u32) -> u32 { return curved == 1 && i < 8 ? f32_mul(corner_own(v, i), gv[v + V_RW]) : corner_own(v, i); }
+  fn corner_own(v: u32, i: u32) -> u32 {
     if i < 4 { return gv[(ra_flat == 1 ? pg_flat * VW : v) + V_COLOUR + pg_side + i]; }
     if i == 4 { return gv[v + V_FOG]; }
     if i < 8 { return gv[(ra_flat == 1 ? pg_flat * VW : v) + V_SECOND + i - 5]; }
@@ -244,8 +248,9 @@ extend windows_pc {
     return f32_mul(gv[v + t_n], gv[v + V_RW]);
   }
   fn matters(i: u32) -> u1 {      // whether value i matters
-    return i < 4 || i == 8 || (i == 4 && fg_on == 1) || (i > 4 && i < 8 && sc_on == 1) || (i == 9 && tx_n != 0) || (i > 9 && i < 13 && tx_n != 0) || (i > 12 && i < 16 && tx_n == 2);
+    return i < 4 || i == 8 || (i == 4 && fg_on == 1) || (i > 4 && i < 8 && sc_on == 1) || (i == 9 && (tx_n != 0 || curved == 1)) || (i > 9 && i < 13 && tx_n != 0) || (i > 12 && i < 16 && tx_n == 2);
   }
+  reg curved: u1;              // colours and fog are divided by w too, as Direct3D has it of a shape that is seen at an angle
   // Windows' OpenGL has a quicker way for a texture that goes on again and again and is not smoothed: it finds a little less than the
   // texel is, and goes evenly from corner to corner, as if the shape were not seen at an angle, unless the program asks for the nicest.
   reg tx_quick: u1;
@@ -265,6 +270,7 @@ extend windows_pc {
     let area: u64 = sext(x1 - x0, 64) * sext(y2 - y0, 64) - sext(x2 - x0, 64) * sext(y1 - y0, 64);
     if area == 0 { return; }
     let turned_n: u1 = area[63];
+    curved = by_direct3d == 1 && (gv[va + V_RW] != gv[vb + V_RW] || gv[va + V_RW] != gv[vc + V_RW]);
     tx_quick = is_quick();
     tx_level = is_quick() & ~tx_nicest;
     ra_far = ~by_direct3d;
@@ -326,6 +332,7 @@ extend windows_pc {
     var y1: u32 = fixed(gv[vb + V_PY]);
     tx_quick = is_quick();
     tx_level = is_quick() & ~tx_nicest;
+    curved = by_direct3d == 1 && gv[va + V_RW] != gv[vb + V_RW];
     let plain: u1 = by_direct3d == 0 && ra_flat == 1 && ln_smooth == 0 && ln_width == ONE_32 && z_on == 0 && st_on == 0 && tx_n == 0 && fg_on == 0 && bl_on == 0;
     dither = by_direct3d == 0 && plain == 0 && ln_smooth == 0 && ln_width == ONE_32 && dash_on == 0 && ra_whole == 1 && gs[G_DITHER] == 1;
     if plain == 1 {
@@ -363,13 +370,18 @@ extend windows_pc {
     let to: u32 = across == 1 ? x1 : y1;
     var begin_d: u32 = backs == 1 ? dot_before(from) : dot_after(from);
     var end_d: u32 = backs == 1 ? dot_before(to) : dot_after(to);
-    if by_direct3d == 0 && plain == 0 {
-      // An end within half a dot of a dot's middle, across and down together, counts as that middle; and what the ends have, the first dot has.
+    if plain == 0 {
+      // An end within half a dot of a dot's middle, across and down together, counts as that middle.
       if near_middle(x0, y0) == 1 { begin_d = sar(from, 9); }
       if near_middle(x1, y1) == 1 { end_d = sar(to, 9); }
+    }
+    if plain == 0 && by_direct3d == 0 {
+      // What the ends have, the first dot has.
       let at_c: u32 = f32_add(f32_from_i32(begin_d), HALF_32);
       if across == 1 { ref_x = at_c; } else { ref_y = at_c; }
     }
+    // Where it goes between two dots, Direct3D takes the upper or the right one.
+    if by_direct3d == 1 { if across == 1 { y0 = y0 - 1; y1 = y1 - 1; } else { x0 = x0 + 1; x1 = x1 + 1; } }
     dash_from = begin_d;
     dash_long = backs == 1 ? begin_d - end_d : end_d - begin_d;
     if ln_smooth == 1 { smooth_line(f32_from_i32(dx), f32_from_i32(dy), x0, y0, x1, y1); return; }
@@ -422,6 +434,7 @@ extend windows_pc {
   reg pt_smooth: u1;
   proc draw_point(a: u32) {
     let v: u32 = a * VW;
+    curved = 0;
     tx_quick = is_quick();
     tx_level = is_quick() & ~tx_nicest;
     for i: u32 in 0..16 { if matters(i) == 1 { at_ref[i] = corner_v(v, i); per_x[i] = 0; per_y[i] = 0; } }
@@ -432,6 +445,8 @@ extend windows_pc {
     ref_y = gv[v + V_PY];
     let x: u32 = fixed(ref_x);
     let y: u32 = fixed(ref_y);
+    // Direct3D has only the points whose own place is in the viewport.
+    if by_direct3d == 1 && (slt(x, (ra_l << 9) + MID) | slt(y, (ra_t << 9) + MID) | slt((ra_r << 9) + MID, x) | slt((ra_b << 9) + MID, y)) == 1 { return; }
     if pt_smooth == 1 {
       smooth_n = 2;
       smooth_w = f32_mul(f32_add(pt_size, ONE_32), HALF_32);
@@ -447,8 +462,10 @@ extend windows_pc {
     }
     // A square of whole dots: about the middle of the dot that it lies in when their number is odd, or else about the nearest corner of dots.
     let n: u32 = max(1, f32_int(pt_size));
-    let l: u32 = (sar(n[0] == 1 ? x : x + MID, 9) - (n >> 1)) << 9;
-    let t_n: u32 = (sar(n[0] == 1 ? y : y + MID, 9) - (n >> 1)) << 9;
+    // Of the two corners that are as near, Direct3D takes the upper left one.
+    let less: u32 = zext(by_direct3d, 32);
+    let l: u32 = (sar((n[0] == 1 ? x : x + MID) - less, 9) - (n >> 1)) << 9;
+    let t_n: u32 = (sar((n[0] == 1 ? y : y + MID) - less, 9) - (n >> 1)) << 9;
     square(l, t_n, l + (n << 9), t_n + (n << 9));
   }
   proc square(l: u32, t_n: u32, r_: u32, b: u32) {
@@ -478,7 +495,7 @@ extend windows_pc {
         next_row();
       } else {
         let n: u32 = min(left, min(sp_n, 64));
-        if even != 0 { draw_even(n); } else { draw_dots(n); }
+        if even == 4 { draw_picture(n); } else if even != 0 { draw_even(n); } else { draw_dots(n); }
         left = left - n;
       }
     }
@@ -557,8 +574,9 @@ extend windows_pc {
   const DITHER: u4[16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
   reg dither: u1;
   reg ra_whole: u1;            // the whole view lies in the picture
-  // Most shapes have one colour and need little else: 1 no more than that, 2 mixed with what is there, 3 a smooth line or point.
-  reg even: u2;
+  // Most shapes have one colour and need little else: 1 no more than that, 2 mixed with what is there, 3 a smooth line or point. 4: a
+  // picture that is not smoothed, times one colour, as games with flat pictures have it of Direct3D.
+  reg even: u3;
   reg even_c: u32;             // its colour
   reg even_fine: u64;
   reg even_add: u32;           // for 2: what is added to each part of the colour that is there
@@ -567,13 +585,24 @@ extend windows_pc {
     even = 0;
     let dashed: u1 = dash_on == 1 && ra_line != 0;
     let woven: u1 = weave_on == 1 && pg_kind == 3 && ra_line == 0;
-    if tx_n != 0 || fg_on == 1 || sc_on == 1 || al_on == 1 || z_on == 1 || st_on == 1 || dashed == 1 || woven == 1 || dither == 1 || ra_mask != NEVER || (bl_on == 0 && lo_on == 1) { return; }
-    if (step_i[0] | step_i[1] | step_i[2] | step_i[3]) != 0 { return; }
+    let flat_one: u1 = by_direct3d == 1 && tx_n == 1 && tu[T_ON] == 1 && even_w == 1 && tx_product == 1 && tu[T_MIP] == 0 && tu[T_MAG] == 0 && tu[T_MIN] == 0;
+    if (tx_n != 0 && flat_one == 0) || fg_on == 1 || sc_on == 1 || (al_on == 1 && flat_one == 0) || z_on == 1 || st_on == 1 || dashed == 1 || woven == 1 || dither == 1 || ra_mask != NEVER || (bl_on == 0 && lo_on == 1) { return; }
+    if curved == 1 || (step_i[0] | step_i[1] | step_i[2] | step_i[3]) != 0 { return; }
     for i: u32 in 0..4 { if per_y[i][30:0] != 0 { return; } }
-    even_c = (part8(now_i[3]) << 24) | (part8(now_i[0]) << 16) | (part8(now_i[1]) << 8) | part8(now_i[2]);
+    let half_n: u32 = by_direct3d == 1 ? 0x8000 : 0;
+    even_c = (part8(now_i[3] + half_n) << 24) | (part8(now_i[0] + half_n) << 16) | (part8(now_i[1] + half_n) << 8) | part8(now_i[2] + half_n);
+    if flat_one == 1 {
+      if smooth_n != 0 || ra_line != 0 || (bl_on == 1 && covers() == 0) { return; }
+      for i: u32 in 0..4 { let h: u32 = now_i[i][31] == 1 ? 0 : min(now_i[i], 0xFF0000); even_by[i] = h + (h >> 8) + (h >> 16) + ((h >> 16) == 255 ? 1 : 0); }
+      even = 4;
+      return;
+    }
     if smooth_n != 0 { even = bl_on == 1 ? 3 : 0; return; }
+    even_c = held_as(even_c);
     if bl_on == 0 { even = 1; return; }
     even_fine = (zext(fine8(now_i[3]), 64) << 48) | (zext(fine8(now_i[0]), 64) << 32) | (zext(fine8(now_i[1]), 64) << 16) | zext(fine8(now_i[2]), 64);
+    if bl_on == 1 && ra_form != 0 { return; }
+    if covers() == 1 { even = 2; return; }
     if bl_from == 5 && (bl_to == 2 || (bl_to == 6 && by_direct3d == 0 && bl_solid != 0)) && bl_op == 1 {
       even = 2;
       // Blending with nothing leaves what the shape itself has a part in.
@@ -581,6 +610,66 @@ extend windows_pc {
       even_left = bl_to == 2 ? 0 : 256 - (even_fine[63:56] == 0 ? 1 : zext(even_fine[63:56], 32));
     }
   }
+  mem even_by: u32[4];         // the colour, of 2^24
+  fn covers() -> u1 { return by_direct3d == 1 && bl_from == 5 && bl_to == 6 && bl_op == 1; }
+  // What `blended` finds for what `covers`, two parts at a time.
+  fn laid_over(s: u64, d: u32) -> u32 {
+    let alpha: u32 = zext(s[63:48], 32);
+    let own_n: u64 = zext(part_16(alpha), 64);
+    let left: u64 = zext(left_16(alpha), 64);
+    let x: u64 = ((((s & 0x0000FFFF0000FFFF) * own_n) >> 8) & 0x00FFFFFF00FFFFFF) + two_parts(d) * left + 0x0000800000008000;
+    let y: u64 = ((((((s >> 16) & 0x0000FFFF0000FFFF)) * own_n) >> 8) & 0x00FFFFFF00FFFFFF) + two_parts(d >> 8) * left + 0x0000800000008000;
+    return cat(y[55:48], x[55:48], y[23:16], x[23:16]);
+  }
+  proc draw_picture(n: u32) {
+    let p: u32 = ra_colours + sp_y * ra_pitch + sp_x;
+    let by: u64 = f64_div(0x3FF0000000000000, f64_from_f32(now_f[12]));
+    // The place in the texture, and how much further each dot is, in parts of 2^32 of a texel.
+    let across: u64 = f64_mul(f64_mul(by, f64_from_i32(tl_w[0])), 0x41F0000000000000);
+    let down: u64 = f64_mul(f64_mul(by, f64_from_i32(tl_h[0])), 0x41F0000000000000);
+    var u: u64 = part_32(now_f[10], across) + 0x2000000;       // (and 1/128, as `sampled` has it)
+    var v: u64 = part_32(now_f[11], down) + 0x2000000;
+    let du: u64 = part_32(per_x[10], across);
+    let dv: u64 = part_32(per_x[11], down);
+    let u_end: u64 = u + du * zext(n - 1, 64);
+    // Most often it is a part of one row of the texture, in its own colours.
+    if dv == 0 && v[63:32] < tl_h[0] && u[63:32] < tl_w[0] && u_end[63:32] < tl_w[0] && even_c == NEVER && ra_form == 0 && al_on == 0 && ra_keyed == 0 && bl_on == 1 {
+      let row_at: u32 = tl_at[0] + v[63:32] * tl_w[0];
+      for i: u32 in 0..64 {
+        if i < n {
+          let c: u32 = video[row_at + u[63:32]];
+          if c >= 0xFF000000 { video[p + i] = c; }
+          else if c < 0x01000000 { video[p + i] = video[p + i] | bl_solid; }
+          else { video[p + i] = laid_over(four(c), video[p + i] | bl_solid); }
+          u = u + du;
+        }
+      }
+    } else {
+      for i: u32 in 0..64 {
+        if i < n {
+          let found: u32 = texel(0, 0, u[63:32], v[63:32]);
+          var c: u32 = found;
+          var fine: u64 = four(found);
+          if even_c != NEVER {
+            fine = (zext(tu[T_OP_A] == 4 ? part_by(found >> 24, even_by[3]) : even_c >> 24 << 8, 64) << 48) | (zext(part_by((found >> 16) & 255, even_by[0]), 64) << 32) | (zext(part_by((found >> 8) & 255, even_by[1]), 64) << 16) | zext(part_by(found & 255, even_by[2]), 64);
+            c = nearest4(fine);
+          }
+          if (al_on == 0 || passes(al_way, c >> 24, zext(al_ref, 32)) == 1) && (ra_keyed == 0 || found != 0) {
+            video[p + i] = held_as(bl_on == 0 ? c : laid_over(fine, video[p + i] | bl_solid));
+          }
+          u = u + du;
+          v = v + dv;
+        }
+      }
+    }
+    let by_n: u32 = f32_from_i32(n);
+    now_f[10] = f32_add(now_f[10], f32_mul(per_x[10], by_n));
+    now_f[11] = f32_add(now_f[11], f32_mul(per_x[11], by_n));
+    sp_x = sp_x + n;
+    sp_n = sp_n - n;
+  }
+  fn part_32(a: u32, by: u64) -> u64 { let v: u64 = f64_add(f64_mul(f64_from_f32(a), by), 0x4338000000000000); return sext(v[51:0] ^ 0x8000000000000, 64); }
+  fn part_by(v: u32, k_n: u32) -> u32 { return ((zext(v, 64) * zext(k_n, 64)) >> 16)[31:0]; }
   fn added(a: u32, b: u32) -> u32 {            // each part of two colours, up to 255
     let l: u32 = (a & 0xFF00FF) + (b & 0xFF00FF);
     let h: u32 = ((a >> 8) & 0xFF00FF) + ((b >> 8) & 0xFF00FF);
@@ -593,6 +682,8 @@ extend windows_pc {
     let c: u32 = even_c;
     if even == 1 {
       for i: u32 in 0..64 { if i < n { video[p + i] = c; } }
+    } else if even == 2 && by_direct3d == 1 {
+      for i: u32 in 0..64 { if i < n { video[p + i] = laid_over(even_fine, video[p + i] | bl_solid); } }
     } else if even == 2 {
       let more: u32 = even_add;
       let left: u32 = even_left;
@@ -623,6 +714,7 @@ extend windows_pc {
   proc draw_dots(n: u32) {
     let y: u32 = sp_y;
     let row: u32 = y * ra_pitch;
+    let deep_row: u32 = ra_depths + y * ra_deep_pitch;
     let deep: u1 = z_on == 1 || st_on == 1;
     let odd: u1 = smooth_n != 0 || (dash_on == 1 && ra_line != 0) || (weave_on == 1 && pg_kind == 3 && ra_line == 0);
     var x: u32 = sp_x;
@@ -645,12 +737,23 @@ extend windows_pc {
         var z_good: u1 = 1;
         if deep == 1 {
           z24 = z[63] == 1 ? 0 : (z[62:40] != 0 ? 0xFFFFFF : zext(z[39:16], 32));
-          old = video[ra_depths + row + x];
+          old = video[deep_row + x];
           z_good = z_on == 0 || passes(z_way, z24, old & 0xFFFFFF) == 1;
           on = z_good | st_on;
         }
-        let more: u32 = dither == 1 ? zext(DITHER[((y & 3) << 2) + (x & 3)], 32) << 12 : 0;
-        var c: u32 = (part8(a8) << 24) | (part8(r8 + more) << 16) | (part8(g8_ + more) << 8) | part8(b8 + more);
+        if curved == 1 {
+          let at_n: u32 = f32_from_i32(i);
+          let w: u32 = f32_div(ONE_32, f32_add(now_f[9], f32_mul(per_x[9], at_n)));
+          r8 = curved8(0, at_n, w);
+          g8_ = curved8(1, at_n, w);
+          b8 = curved8(2, at_n, w);
+          a8 = curved8(3, at_n, w);
+          if fg_on == 1 && fg_by_dot == 0 { f8 = curved8(4, at_n, w); }
+        }
+        // Direct3D takes the nearest whole number.
+        let half_n: u32 = by_direct3d == 1 ? 0x8000 : 0;
+        let more: u32 = dither == 1 ? zext(DITHER[((y & 3) << 2) + (x & 3)], 32) << 12 : half_n;
+        var c: u32 = (part8(a8 + half_n) << 24) | (part8(r8 + more) << 16) | (part8(g8_ + more) << 8) | part8(b8 + more);
         if on == 1 && odd == 1 {
           if smooth_n != 0 { c = (c & 0xFFFFFF) | (times8(c >> 24, coverage(i)) << 24); on = c[31:24] != 0; }
           else if ra_line != 0 {
@@ -662,16 +765,16 @@ extend windows_pc {
           var fine: u64 = 0;             // the same in parts of 256, for blending
           if bl_on == 1 || fg_on == 1 { fine = smooth_n == 0 ? (zext(fine8(a8), 64) << 48) | (zext(fine8(r8), 64) << 32) | (zext(fine8(g8_), 64) << 16) | zext(fine8(b8), 64) : four(c); }
           if tx_n != 0 { add_textures(i, c, r8, g8_, b8, smooth_n == 0 ? a8 : ((c >> 24) << 16) | 0xFFFF); c = tx_colour; fine = tx_fine; on = ~ra_keyed | (tx_found != 0); }
-          if sc_on == 1 { c = each_plus(c, (part8(now_i[5] + i * step_i[5]) << 16) | (part8(now_i[6] + i * step_i[6]) << 8) | part8(now_i[7] + i * step_i[7])); fine = four(c); }
+          if sc_on == 1 { c = each_plus(c, (part8(second8(5, i)) << 16) | (part8(second8(6, i)) << 8) | part8(second8(7, i))); fine = four(c); }
           if fg_on == 1 {
-            let left: u32 = fg_by_dot == 1 ? f32_int(f32_mul(fog_left(f32_add(now_f[4], f32_mul(per_x[4], f32_from_i32(i))) & 0x7FFFFFFF), 0x47800000)) : (f8[31] == 1 ? 0 : min((f8 >> 8) + (f8 >> 16), 65536));
+            let left: u32 = fg_by_dot == 1 ? f32_int(f32_mul(fog_left(fog_place(i) & 0x7FFFFFFF), 0x47800000)) : (f8[31] == 1 ? 0 : min((f8 >> 8) + (f8 >> 16), 65536));
             var v4: u64 = fine & 0xFFFF000000000000;
             for j: u32 in 0..3 {
               let e: u32 = (zext((fine >> (j << 4))[15:0], 32) * left + zext((fg_fine >> (j << 4))[15:0], 32) * (65536 - left)) >> 16;
               v4 = v4 | (zext(e, 64) << (j << 4));
             }
             fine = v4;
-            c = whole4(fine);
+            c = nearest4(fine);
           }
           if al_on == 1 { on = passes(al_way, c >> 24, zext(al_ref, 32)); }
           if on == 1 && deep == 1 {
@@ -682,12 +785,13 @@ extend windows_pc {
               st_v = (st_v & zext(~st_write, 32)) | zext(new_v & st_write, 32);
               on = good & z_good;
             }
-            video[ra_depths + row + x] = (st_v << 24) | (on == 1 && z_on == 1 && z_write == 1 ? z24 : old & 0xFFFFFF);
+            video[deep_row + x] = (st_v << 24) | (on == 1 && z_on == 1 && z_write == 1 ? z24 : old & 0xFFFFFF);
           }
           if on == 1 {
             let p: u32 = ra_colours + row + x;
             if bl_on == 1 { c = blended(fine, video[p] | bl_solid); }
             else if lo_on == 1 { c = with_bits(c & ~bl_solid, video[p]); }
+            c = held_as(c);
             video[p] = ra_mask == NEVER ? c : (c & ra_mask) | (video[p] & ~ra_mask);
           }
         }
@@ -708,12 +812,24 @@ extend windows_pc {
       now_i[2] = b8;
       now_i[3] = a8;
       now_i[4] = f8;
-      for j: u32 in 5..8 { now_i[j] = now_i[j] + n * step_i[j]; }
+      if curved == 0 { for j: u32 in 5..8 { now_i[j] = now_i[j] + n * step_i[j]; } }
       now_z = z;
       let by: u32 = f32_from_i32(n);
-      now_f[4] = f32_add(now_f[4], f32_mul(per_x[4], by));
+      if curved == 1 { for j: u32 in 0..8 { now_f[j] = f32_add(now_f[j], f32_mul(per_x[j], by)); } }
+      else { now_f[4] = f32_add(now_f[4], f32_mul(per_x[4], by)); }
       for j: u32 in 9..WAYS { now_f[j] = f32_add(now_f[j], f32_mul(per_x[j], by)); }
     }
+  }
+  // Values of dot i of the row that are divided by w, whose own is 1/w.
+  fn curved8(j: u32, i: u32, w: u32) -> u32 { return f32_int(f32_mul(f32_mul(f32_add(now_f[j], f32_mul(per_x[j], i)), w), 0x4B7F0000)); }
+  fn second8(j: u32, i: u32) -> u32 {
+    let at_n: u32 = f32_from_i32(i);
+    return curved == 0 ? now_i[j] + i * step_i[j] : curved8(j, at_n, f32_div(ONE_32, f32_add(now_f[9], f32_mul(per_x[9], at_n))));
+  }
+  fn fog_place(i: u32) -> u32 {
+    let at_n: u32 = f32_from_i32(i);
+    let v: u32 = f32_add(now_f[4], f32_mul(per_x[4], at_n));
+    return curved == 0 ? v : f32_div(v, f32_add(now_f[9], f32_mul(per_x[9], at_n)));
   }
   fn mix8(a: u8, b: u8, n: u32) -> u32 {       // n of 255 parts of b, the rest of a
     let p: u32 = zext(a, 32) * (255 - n) + zext(b, 32) * n + 128;
@@ -773,7 +889,9 @@ extend windows_pc {
   fn part_16(v: u32) -> u32 { let p: u32 = (v * 257) >> 8; return p + zext(by_direct3d & (p >= 0x8000), 32); }     // v of 255 * 256
   fn left_16(v: u32) -> u32 { return v == 0 ? 65536 : part_16(0xFF00 - v); }
   fn down1(v: u32) -> u32 { return v == 0 ? 0 : v - 1; }
+  fn nearest4(v: u64) -> u32 { return whole4(by_direct3d == 1 ? v + 0x0080008000800080 : v); }
   fn blended(s: u64, d: u32) -> u32 {
+    let half_n: u32 = by_direct3d == 1 ? 0x8000 : 0;
     if by_direct3d == 0 && bl_from == 5 && bl_to == 6 && (tx_n == 0 || tu[T_OP] != 2 || tu[T_OP_A] != 3) {
       // Windows' OpenGL has a quicker way for this, which loses a little each time.
       let a: u32 = down1(zext(s[63:56], 32));
@@ -783,16 +901,17 @@ extend windows_pc {
         | ((((down1(zext(s[31:24], 32)) * a) >> 8) + ((zext(d[15:8], 32) * left) >> 8)) << 8)
         | (((down1(zext(s[15:8], 32)) * a) >> 8) + ((zext(d[7:0], 32) * left) >> 8));
     }
+    if covers() == 1 { return laid_over(s, d); }
     var v: u32 = 0;
     for i: u32 in 0..4 {
       let own: u32 = zext((s >> (i << 4))[15:0], 32);
       let there_: u32 = ((d >> (i << 3)) & 255) << 8;
-      if bl_op == 4 || bl_op == 5 { v = v | ((bl_op == 4 ? min(own, there_) : max(own, there_)) >> 8 << (i << 3)); }
+      if bl_op == 4 || bl_op == 5 { v = v | (((bl_op == 4 ? min(own, there_) : max(own, there_)) + (half_n >> 8)) >> 8 << (i << 3)); }
       else {
         let a: u32 = (own * share(bl_from, s, d, i)) >> 8;
         let b: u32 = (there_ * share(bl_to, s, d, i)) >> 8;
         let e: u32 = bl_op == 1 ? a + b : (bl_op == 2 ? (a > b ? a - b : 0) : (b > a ? b - a : 0));
-        v = v | (min(e >> 16, 255) << (i << 3));
+        v = v | (min((e + half_n) >> 16, 255) << (i << 3));
       }
     }
     return v;
@@ -857,11 +976,21 @@ extend windows_pc {
     if tu[t_n * TU + T_WRAP_U] == 5 { x = x[31] == 1 ? 0 : min(x, tl_w[(t_n << 4) + l] << 16); if mixed_n == 0 { x = min(x, (tl_w[(t_n << 4) + l] << 16) - 1); } }
     if tu[t_n * TU + T_WRAP_V] == 5 { y = y[31] == 1 ? 0 : min(y, tl_h[(t_n << 4) + l] << 16); if mixed_n == 0 { y = min(y, (tl_h[(t_n << 4) + l] << 16) - 1); } }
     if mixed_n == 0 {
+      // Windows' Direct3D first takes the nearest of the places that are 1/64 of a texel apart.
+      if by_direct3d == 1 { return four(texel(t_n, l, sar(x + 0x200, 16), sar(y + 0x200, 16))); }
       let v4: u64 = four(texel(t_n, l, sar(x, 16), sar(y, 16)));
       return tx_quick == 0 ? v4 : v4 - (((v4 + 0xFF00FF00FF00FF00) >> 16) & 0x0001000100010001);
     }
     x = x - 0x8000;
     y = y - 0x8000;
+    if by_direct3d == 1 {
+      // Windows' Direct3D counts the place between two texels in 32 parts, and what the four come to downwards.
+      x = (x + 0x400) & 0xFFFFF800;
+      y = (y + 0x400) & 0xFFFFF800;
+      let i_: u32 = sar(x, 16);
+      let j_: u32 = sar(y, 16);
+      return mix_texels(texel(t_n, l, i_, j_), texel(t_n, l, i_ + 1, j_), texel(t_n, l, i_, j_ + 1), texel(t_n, l, i_ + 1, j_ + 1), zext(x[15:0], 32), zext(y[15:0], 32)) & 0xFF00FF00FF00FF00;
+    }
     let i: u32 = sar(x, 16);
     let j: u32 = sar(y, 16);
     return mix_texels(texel(t_n, l, i, j), texel(t_n, l, i + 1, j), texel(t_n, l, i, j + 1), texel(t_n, l, i + 1, j + 1), zext(x[15:0], 32), zext(y[15:0], 32));
@@ -882,7 +1011,10 @@ extend windows_pc {
     var fine: u64 = four(own);
     let d: u32 = f32_from_i32(i);
     for t_n: u32 in 0..2 {
-      if t_n < tx_n && tu[t_n * TU + T_ON] == 1 {
+      if t_n < tx_n && tu[t_n * TU + T_ON] == 2 {
+        c = joined_with(t_n, own, c, 0xFF000000);
+        fine = four(c);
+      } else if t_n < tx_n && tu[t_n * TU + T_ON] == 1 {
         let q0: u32 = 10 + t_n * 3;
         let s_: u32 = f32_add(now_f[q0], f32_mul(per_x[q0], d));
         let t_: u32 = f32_add(now_f[q0 + 1], f32_mul(per_x[q0 + 1], d));
@@ -914,15 +1046,17 @@ extend windows_pc {
           else if mip == 0 { found = sampled(t_n, 0, uf, vf, small); }
           else if mip == 1 { found = sampled(t_n, min(level <= 128 ? 0 : (level + 127) >> 8, most), uf, vf, small); }
           else {
-            let l: u32 = min(level >> 8, most);
+            // (Windows' Direct3D counts what lies between two levels in 32 parts too.)
+            let e: u32 = by_direct3d == 1 ? (level + 4) & 0xFFFFFFF8 : level;
+            let l: u32 = min(e >> 8, most);
             found = sampled(t_n, l, uf, vf, small);
-            if l < most && level[7:0] != 0 { found = mix4(found, sampled(t_n, l + 1, uf, vf, small), zext(level[7:0], 32)); }
+            if l < most && e[7:0] != 0 { found = mix4(found, sampled(t_n, l + 1, uf, vf, small), zext(e[7:0], 32)); }
           }
         }
-        let found8: u32 = whole4(found);
+        let found8: u32 = nearest4(found);
         if t_n == 0 && tx_product == 1 {
           fine = (zext(tu[T_OP_A] == 4 ? part_of(found[63:48], alpha_n) : own >> 24 << 8, 64) << 48) | (zext(part_of(found[47:32], red_n), 64) << 32) | (zext(part_of(found[31:16], green_n), 64) << 16) | zext(part_of(found[15:0], blue_n), 64);
-          c = whole4(fine);
+          c = nearest4(fine);
         } else {
           c = joined_with(t_n, own, c, found8);
           fine = four(c);
@@ -981,6 +1115,9 @@ extend windows_pc {
       15 => { return each_plus(a, each_times(b, ~all_of(found >> 24))); }
       16 => { return mix_by(b, a, all_of(before >> 24)); }
       18 => { return each_plus(a, each_times(all_of(a >> 24), b)); }
+      19 => { return each_plus(each_times(a, b), all_of(a >> 24)); }
+      20 => { return each_plus(a, each_times(~all_of(a >> 24), b)); }
+      21 => { return each_plus(each_times(~a, b), all_of(a >> 24)); }
       24 => {
         var v: u32 = 0;
         for i: u32 in 0..3 { v = v + (((a >> (i << 3)) & 255) - 128) * (((b >> (i << 3)) & 255) - 128); }
@@ -1015,14 +1152,13 @@ extend windows_pc {
   }
   proc clear_step() {
     let n: u32 = min(ra_r - cw_x, 256);
-    let p: u32 = ra_y * ra_pitch + cw_x;
     if cw_what[0] == 1 {
-      let to: u32 = ra_colours + p;
+      let to: u32 = ra_colours + ra_y * ra_pitch + cw_x;
       if ra_mask == NEVER { for i: u32 in 0..256 { if i < n { video[to + i] = cw_colour; } } }
       else { for i: u32 in 0..256 { if i < n { video[to + i] = (video[to + i] & ~ra_mask) | (cw_colour & ra_mask); } } }
     }
     if cw_what[1] == 1 {
-      let to: u32 = ra_depths + p;
+      let to: u32 = ra_depths + ra_y * ra_deep_pitch + cw_x;
       if cw_deep_mask == NEVER { for i: u32 in 0..256 { if i < n { video[to + i] = cw_deep; } } }
       else { for i: u32 in 0..256 { if i < n { video[to + i] = (video[to + i] & ~cw_deep_mask) | (cw_deep & cw_deep_mask); } } }
     }

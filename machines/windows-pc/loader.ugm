@@ -27,13 +27,19 @@ extend windows_pc {
     return a == 0 ? 0 : base + a;
   }
 
-  // The library of Windows with the name in text s, with or without .dll, or 64.
+  // The library of Windows with the name in text s, with or without .dll or .drv, or 64.
   fn library_named(s: u32) -> u32 {
     let b: u32 = s << 10;
     var n: u32 = tn[s];
     var from: u32 = 0;
     for i: u32 in 0..TEXT { if i < n { if t[b + i] == 92 || t[b + i] == 47 { from = i + 1; } } }
-    if n >= 4 { if t[b + n - 4] == 46 && upper(t[b + n - 3]) == 68 && upper(t[b + n - 2]) == 76 && upper(t[b + n - 1]) == 76 { n = n - 4; } }
+    if n >= 4 {
+      if t[b + n - 4] == 46 && upper(t[b + n - 3]) == 68 {
+        let e: u16 = upper(t[b + n - 2]);
+        let f: u16 = upper(t[b + n - 1]);
+        if (e == 76 && f == 76) || (e == 82 && f == 86) { n = n - 4; }
+      }
+    }
     for i: u32 in 0..64 {
       if i >= libs_n { return 64; }
       let q: u32 = zext(lib_name[i], 32);
@@ -263,6 +269,90 @@ extend windows_pc {
     }
     return 0;
   }
+  // Some programs unpack themselves, and look through a library of Windows for its functions without asking for them: at the handle of
+  // a library its list of functions lies as in a file, once something there is read. The names are not in the order of the alphabet.
+  const IMAGE_ENTRIES: u32 = 0x1100;           // from the handle on: the functions' addresses, where their names are, the numbers, the names
+  const IMAGE_NAMES: u32 = 0x2100;
+  const IMAGE_NUMBERS: u32 = 0x3100;
+  const IMAGE_TEXTS: u32 = 0x3900;
+  reg image_on: u1;
+  reg image_lib: u32;
+  reg image_f: u32;                            // the next function
+  reg image_w: u1;                             // its second name comes next
+  reg image_n: u32;
+  reg image_to: u32;
+  proc begin_image(l: u32) {
+    let b: u32 = LIBRARIES_AT + (l << 16);
+    for i: u32 in 0..16 { pages[(b >> 12) + i] = PAGE_READY; }
+    image_on = 1;
+    image_lib = l;
+    image_f = zext(lib_first[l], 32);
+    image_w = 0;
+    image_n = 0;
+    image_to = b + IMAGE_TEXTS;
+    let h: u32 = b + 0x80;
+    p16(b, 0x5A4D);
+    p32(b + 0x3C, 0x80);
+    p32(h, 0x4550);
+    p32(h + 4, 0x0001014C);                    // for the i386, with one part
+    p32(h + 20, 0x210E00E0);
+    p32(h + 24, 0x10B);
+    p32(h + 52, b);
+    p32(h + 56, 0x1000);
+    p32(h + 60, 0x200);
+    p32(h + 80, 0x10000);
+    p32(h + 84, 0x1000);
+    p32(h + 92, 3);
+    p32(h + 116, 16);
+    p32(h + 120, 0x1000);
+    p32(h + 124, 0xF000);
+    p32(h + 248, 0x6164652E);                  // .edata
+    p32(h + 252, 0x6174);
+    p32(h + 256, 0xF000);
+    p32(h + 260, 0x1000);
+    p32(h + 264, 0xF000);
+    p32(h + 268, 0x1000);
+    p32(h + 284, 0x40000040);
+  }
+  proc lay_out_step() {
+    let b: u32 = LIBRARIES_AT + (image_lib << 16);
+    let last_f: u32 = image_lib + 1 == libs_n ? apis_n : zext(lib_first[image_lib + 1], 32);
+    if image_f >= last_f || image_n == 1024 || image_to > b + 0xFF80 {
+      let d: u32 = b + 0x1000;
+      p32(d + 12, image_to - b);
+      p32(d + 16, 1);
+      p32(d + 20, image_n);
+      p32(d + 24, image_n);
+      p32(d + 28, IMAGE_ENTRIES);
+      p32(d + 32, IMAGE_NAMES);
+      p32(d + 36, IMAGE_NUMBERS);
+      let own: u32 = zext(lib_name[image_lib], 32);
+      var more: u1 = 1;
+      for i: u32 in 0..32 {
+        let c: u8 = API_TEXT[own + i];
+        if more == 1 { if c == 58 { p32(image_to + i, 0x6C6C642E); p8(image_to + i + 4, 0); more = 0; } else { p8(image_to + i, zext(c, 32)); } }
+      }
+      image_on = 0;
+      return;
+    }
+    let q: u32 = zext(api_name[image_f], 32);
+    var n: u32 = 0;
+    var two_names: u1 = 0;
+    for i: u32 in 0..64 {
+      let c: u8 = API_TEXT[q + i];
+      if n == i && c != 44 {
+        if c == 42 { two_names = 1; p8(image_to + i, image_w == 1 ? 87 : 65); } else { p8(image_to + i, zext(c, 32)); }
+        n = i + 1;
+      }
+    }
+    p8(image_to + n, 0);
+    p32(b + IMAGE_ENTRIES + (image_n << 2), gate_named(image_to) - b);
+    p32(b + IMAGE_NAMES + (image_n << 2), image_to - b);
+    p16(b + IMAGE_NUMBERS + (image_n << 1), image_n);
+    image_n = image_n + 1;
+    image_to = image_to + n + 1;
+    if two_names == 1 && image_w == 0 { image_w = 1; } else { image_w = 0; image_f = image_f + 1; }
+  }
   // The function with the name at p, or, when p is less than 65536, with that number: got, or 0.
   proc find_function(library: u32, p: u32) {
     if library < 64 {
@@ -280,12 +370,15 @@ extend windows_pc {
     unknown_n = unknown_n + 1;
   }
   // A few libraries are asked for functions by their numbers.
-  const NET_N: u32 = 30;
-  const NET_NUMBER: u8[NET_N] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 52, 57, 101, 111, 112, 115, 116];
+  const NET_N: u32 = 43;
+  const NET_NUMBER: u8[NET_N] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 51, 52, 53, 54, 55, 56, 57, 101, 102, 103,
+    108, 109, 110, 111, 112, 113, 114, 115, 116, 151];
   const NET_IS: u16[NET_N] = [
     Net_accept, Net_bind, Net_closesocket, Net_connect, Net_getpeername, Net_getsockname, Net_getsockopt, Net_htonl, Net_htons, Net_inet_addr,
     Net_inet_ntoa, Net_ioctlsocket, Net_listen, Net_ntohl, Net_ntohs, Net_recv, Net_recvfrom, Net_select, Net_send, Net_sendto, Net_setsockopt,
-    Net_shutdown, Net_socket, Net_gethostbyname, Net_gethostname, WSAAsyncSelect, WSAGetLastError, WSASetLastError, WSAStartup, WSACleanup
+    Net_shutdown, Net_socket, gethostbyaddr, Net_gethostbyname, getprotobyname, getprotobynumber, getservbyname, getservbyport, Net_gethostname,
+    WSAAsyncSelect, WSAAsyncGetHostByAddr, WSAAsyncGetHostByName, WSACancelAsyncRequest, WSASetBlockingHook, WSAUnhookBlockingHook, WSAGetLastError,
+    WSASetLastError, WSACancelBlockingCall, WSAIsBlocking, WSAStartup, WSACleanup, Net___WSAFDIsSet
   ];
   fn gate_numbered(library: u32, n: u32) -> u32 {
     let a: u32 = zext(lib_name[library], 32);
@@ -478,12 +571,14 @@ extend windows_pc {
       }
     }
   }
-  // Tells each new library that it is used, the one loaded last first. The next step comes when all were told.
+  // Tells each new library that it is used, the one loaded last first. The next step comes when all were told; k[2]: library k[0] refused.
   proc tell_libraries() {
+    if k[1] == k[0] + 1 && result == 0 { k[2] = 1; }
     for j: u32 in 0..MODULES {
       let i: u32 = MODULES - 1 - j;
       if m_state[i] == M_LINKED {
         m_state[i] = M_READY;
+        k[1] = i + 1;
         if m_entry[i] != 0 {
           ask_v[0] = m_base[i];
           ask_v[1] = 1;

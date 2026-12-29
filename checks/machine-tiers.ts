@@ -8,6 +8,7 @@ import { tierAgreement } from './tiers.ts';
 // One name a line, so that git can merge branches that each add a machine, except where their names are next to each other.
 export const MACHINES = [
   'adlib',
+  'adpcm',
   'adventure-vision',
   'agi',
   'agnus',
@@ -169,6 +170,7 @@ export const MACHINES = [
   'mcr3',
   'mega-duck',
   'microvision',
+  'midi-module',
   'midway-8080',
   'midway-sounds-good',
   'midway-ssio',

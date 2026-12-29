@@ -1,4 +1,4 @@
-// The smaller libraries: shell32, shlwapi, version, imm32, comctl32, comdlg32, advapi32 with its registry, ole32, ws2_32 and oleaut32.
+// The smaller libraries: shell32, shlwapi, version, imm32, comctl32, comdlg32, advapi32 with its registry, ole32, ws2_32, oleaut32, winspool and mpr.
 
 extend windows_pc {
   proc other_call() {
@@ -146,7 +146,10 @@ extend windows_pc {
       ImmGetCompositionString | ImmGetContext | ImmGetDefaultIMEWnd | ImmGetOpenStatus | ImmIsIME | ImmAssociateContext => { give(0); }
       ImmGetVirtualKey => { give(0xE5); }
       ImmReleaseContext | ImmSetOpenStatus | ImmDisableIME | ImmSetCompositionWindow | ImmNotifyIME | ImmGetConversionStatus | ImmSetConversionStatus => { give(1); }
-      GetOpenFileName | GetSaveFileName | ChooseColor | ChooseFont | CommDlgExtendedError => { give(0); }
+      GetOpenFileName | GetSaveFileName | ChooseColor | ChooseFont => { cd_error = 0; give(0); }
+      PrintDlg | PageSetupDlg => { cd_error = 0x1008; give(0); }                     // there is no printer
+      CommDlgExtendedError => { give(cd_error); }
+      SHGetDesktopFolder => { p32(p, 0); give(0x80004005); }
       _ => { no_call(); }
     }
   }
@@ -263,28 +266,64 @@ extend windows_pc {
   // ----- ole32 and ws2_32 -------------------------------------------------------------------------------------------
 
   fn other_order(v: u32) -> u32 { return cat(v[7:0], v[15:8], v[23:16], v[31:24]); }
+  // No printer is there, and no disk of another computer.
+  reg cd_error: u32;
+  proc printer_call() {
+    match call {
+      EnumPrinters => { p32(arg(5), 0); p32(arg(6), 0); give(1); }
+      OpenPrinter => { p32(arg(1), 0); fail(0, 1801); }
+      ClosePrinter => { fail(0, 6); }
+      DocumentProperties => { give(NEVER); }
+      GetDefaultPrinter => { fail(0, 2); }
+      _ => { give(2250); }
+    }
+  }
   proc net_call() {
     let p: u32 = arg(0);
     match call {
       CoInitialize | CoInitializeEx | OleInitialize => { give(0); }
       CoUninitialize | OleUninitialize => { give(0); }
       CoCreateInstance => {
-        // DirectDraw, DirectSound and DirectInput can be asked for in this way as well.
+        // DirectDraw, DirectSound and DirectInput can be asked for in this way as well, and DirectMusic in no other.
         var kind: u32 = 0;
         match g32(p) {
           0xD7B70EE0 => { kind = C_DDRAW1; }
           0x3C305196 => { kind = C_DDRAW; }
           0x47D4D946 | 0x3901CC3F => { kind = C_DSOUND; }
           0x25E609E0 | 0x25E609E1 | 0x25E609E4 | 0x25E609E5 => { kind = C_DINPUT; }
+          0xD2AC2892 => { kind = C_MLOADER; }
+          0xD2AC2881 => { kind = C_MPLAYER; }
+          0x636B9F10 => { kind = C_MUSIC; }
+          0xE436EBB3 => { kind = C_GRAPH; }
           _ => {}
         }
         if kind == 0 { p32(arg(4), 0); give(0x80040154); return; }
         make_com(kind);
+        if kind == C_GRAPH && graph_kind(g32(arg(3))) != 0 { take_view(got, graph_kind(g32(arg(3)))); }
         p32(arg(4), got);
         give(0);
       }
+      CLSIDFromString => {                                     // {xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}
+        load_text(0, p, 1);
+        var digits_n: u32 = 0;
+        var right: u1 = t[0] == 123;
+        for i: u32 in 0..4 { p32(arg(1) + (i << 2), 0); }
+        for i: u32 in 1..37 {
+          let v: u32 = i < tn[0] ? digit_of(zext(t[i], 32)) : 99;
+          if i == 9 || i == 14 || i == 19 || i == 24 { if t[i] != 45 { right = 0; } } else if v >= 16 { right = 0; }
+          else if right == 1 {
+            // The first three numbers have their lowest byte first.
+            let b: u32 = digits_n >> 1;
+            let at_byte: u32 = arg(1) + (b < 4 ? 3 - b : (b < 8 ? b ^ 1 : b));
+            p8(at_byte, (g8(at_byte) << 4) | v);
+            digits_n = digits_n + 1;
+          }
+        }
+        give(right == 1 && tn[0] == 38 && t[37] == 125 ? 0 : 0x800401F3);
+      }
       CoTaskMemAlloc => { take_block(p); give(got); }
       CoTaskMemFree => { if p != 0 { free_block_at(p); } give(0); }
+      IsEqualGUID => { let q: u32 = arg(1); give(g32(p) == g32(q) && g32(p + 4) == g32(q + 4) && g32(p + 8) == g32(q + 8) && g32(p + 12) == g32(q + 12) ? 1 : 0); }
       CoCreateGuid => { for i: u32 in 0..4 { chance = chance * 0x41C64E6D + 0x3039 + ms; p32(p + (i << 2), chance); } give(0); }
       WSAStartup => { for i: u32 in 0..100 { p32(arg(1) + (i << 2), 0); } p16(arg(1), p); p16(arg(1) + 2, 0x0202); give(0); }
       WSACleanup => { give(0); }
@@ -292,7 +331,8 @@ extend windows_pc {
       WSASetLastError => { give(0); }
       Net_htons | Net_ntohs => { give(cat(16'd0, p[7:0], p[15:8])); }
       Net_htonl | Net_ntohl => { give(other_order(p)); }
-      Net_inet_ntoa | Net_gethostbyname | WSAAsyncSelect | Net___WSAFDIsSet => { give(0); }
+      Net_inet_ntoa | Net_gethostbyname | gethostbyaddr | getprotobyname | getprotobynumber | getservbyname | getservbyport | WSAAsyncSelect
+        | WSAAsyncGetHostByAddr | WSAAsyncGetHostByName | WSASetBlockingHook | WSAIsBlocking | Net___WSAFDIsSet => { give(0); }
       _ => { give(NEVER); }
     }
   }

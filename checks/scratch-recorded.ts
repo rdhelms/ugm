@@ -21,7 +21,7 @@ import { RESULTS } from './scratch-results.ts';
 import { takeFile } from './take-file.ts';
 
 const SOURCES = [
-  'webassembly/float', 'lua/elementary', 'deflate/inflate', 'jpeg/jpeg', 'png/png', 'svg/svg', 'mp3/mp3', 'webassembly/number', 'scratch/words', 'scratch/sound', 'scratch/player',
+  'webassembly/float', 'lua/elementary', 'deflate/inflate', 'jpeg/jpeg', 'png/png', 'svg/svg', 'adpcm/adpcm', 'mp3/mp3', 'webassembly/number', 'scratch/words', 'scratch/sound', 'scratch/player',
   'scratch/scratch',
 ];
 // The kinds of projects of scratch-random.ts, how many of each are made, and how many frames of each are played. A project of the first

@@ -163,6 +163,15 @@ export class Program {
     this.call('RtlMoveMemory', at, table, n * 4);
     return at;
   }
+  // How many methods an object has of a kind that api.ugm names, such as D3Device, and the place of one, such as D3Device_Clear, among
+  // them: api.ugm has them in order, after the three that every object has.
+  methodsOf(kind: string): number { return 3 + [...this.libraries.keys()].filter((name) => name.startsWith(`${kind}_`)).length; }
+  placeOf(method: string): number {
+    const kind = method.slice(0, method.indexOf('_') + 1);
+    const at = [...this.libraries.keys()].filter((name) => name.startsWith(kind)).indexOf(method);
+    if (at < 0) throw new Error(`no object has ${method}`);
+    return 3 + at;
+  }
   // Ends a case: what was told since the case before it belongs to it.
   end(name: string, tidy?: Case['tidy']): void {
     const from = this.begun;

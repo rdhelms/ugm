@@ -1,0 +1,773 @@
+// Direct3D 8, by which games have a graphics card draw: the objects that Direct3DCreate8 leads to. What a game tells of its shapes, with
+// matrices, light and textures, comes to the corners that gl-shapes.ugm cuts and raster.ugm draws, in the computer's video memory. The
+// numbers are those of Microsoft's documentation.
+//
+// The graphics card that is described has no programs for corners and dots (shaders), lays at most two textures on a shape, and has
+// neither textures of six sides or with depth nor a second picture for a window; a game is told so when it asks (GetDeviceCaps). There
+// is one such card: what a second device were told, while the first is used, would go to the same place, as what OpenGL is told would.
+// Pictures are kept with 8 bits for each part of a colour; one of a form with fewer bits has only the colours of that form.
+
+extend windows_pc {
+  const D3_WRONG: u32 = 0x8876086C;    // D3DERR_INVALIDCALL
+  const D3_NOT_HERE: u32 = 0x8876086A; // D3DERR_NOTAVAILABLE
+  const D3_NO_ROOM: u32 = 0x8876017C;  // D3DERR_OUTOFVIDEOMEMORY
+
+  // ----- objects ----------------------------------------------------------------------------------------------------
+
+  // The words of a texture:
+  const X_LEVELS: u32 = 12;            // how many
+  const X_FORM: u32 = 16;
+  const X_USE: u32 = 20;
+  const X_POOL: u32 = 24;
+  const X_FIRST: u32 = 28;             // the surface that is its largest level
+  const X_LOD: u32 = 32;
+  const X_RANK: u32 = 36;              // its priority
+  // of a surface:
+  const Y_AT: u32 = 12;                // where its dots are in `video`, each 0xAARRGGBB, or the depths, as raster.ugm has them
+  const Y_W: u32 = 16;
+  const Y_H: u32 = 20;
+  const Y_FORM: u32 = 24;              // the form that a program sees its dots in
+  const Y_USE: u32 = 28;
+  const Y_POOL: u32 = 32;
+  const Y_IN: u32 = 36;                // the texture that it is a level of
+  const Y_NEXT: u32 = 40;              // and the next level
+  const Y_BLOCK: u32 = 44;             // where its dots are in the program's memory while it is locked
+  const Y_PLACE: u32 = 48;             // the part that is locked: its left and (above) its upper edge, and its size
+  const Y_SIZE: u32 = 52;
+  const Y_STATE: u32 = 56;             // 1 it is locked, 2 only to be read, 4 something was drawn in it
+  // and of a block for corners or for the numbers of corners:
+  const Z_AT: u32 = 12;
+  const Z_SIZE: u32 = 16;
+  const Z_USE: u32 = 20;
+  const Z_POOL: u32 = 24;
+  const Z_FORM: u32 = 28;
+  const Z_RANK: u32 = 32;
+
+  reg d3_device: u32;
+  reg d3_window: u32;                  // the handle of the window that it draws for
+  reg d3_whole: u1;                    // it has the whole screen
+  reg d3_how: u32;                     // what the program asked of it when it was made
+  reg d3_waits: u1;                    // a picture is shown from the start of the screen's next one on
+  reg d3_back: u32;                    // the surface that is shown
+  reg d3_target: u32;                  // and those that are drawn on
+  reg d3_scene: u1;                    // between BeginScene and EndScene
+  reg d3_deep: u32;
+  mem d3_sizes: u32[2];                // of the picture in the window
+
+  // The counts of uses that the device itself has of an object.
+  proc keep_object(c: u32) { if c != 0 { p32(c + C_REFS, g32(c + C_REFS) + 1); } }
+  proc leave_object(c: u32) {
+    if c == 0 { return; }
+    let n: u32 = g32(c + C_REFS) - 1;
+    if n[31] == 1 { return; }
+    p32(c + C_REFS, n);
+    if n == 0 { drop_direct3d(c, g32(c + C_KIND)); }
+  }
+  proc drop_direct3d(c: u32, kind: u32) {
+    match kind {
+      C_D3TEXTURE => {
+        var s: u32 = g32(c + X_FIRST);
+        for i: u32 in 0..12 { if s != 0 { let next_n: u32 = g32(s + Y_NEXT); drop_surface(s); s = next_n; } }
+        free_block_at(c);
+      }
+      C_D3SURFACE => { if c != d3_back && c != d3_deep { drop_surface(c); } }
+      C_D3CORNERS | C_D3NUMBERS => { free_block_at(g32(c + Z_AT)); free_block_at(c); }
+      _ => { free_block_at(c); }
+    }
+  }
+  proc drop_device(c: u32) {
+    for i: u32 in 0..D_N {
+      if (i >= D_TEXTURES && i < D_TEXTURES + 8) || i == D_CORNERS || i == D_NUMBERS { leave_object(d3[i]); }
+      d3[i] = 0;
+    }
+    drop_pictures();
+    if d3_whole == 1 { d3_whole = 0; dd_window = 0; if screen_all == 1 { set_mode(DESKTOP_W, DESKTOP_H, 32); screen_all = 0; place_windows(); } }
+    d3_device = 0;
+    free_block_at(c);
+  }
+  proc drop_surface(s: u32) {
+    free_video(g32(s + Y_AT));
+    if g32(s + Y_BLOCK) != 0 { free_block_at(g32(s + Y_BLOCK)); }
+    free_block_at(s);
+  }
+  proc drop_pictures() {
+    let target: u32 = d3_target;
+    let back_n: u32 = d3_back;
+    d3_target = 0;
+    d3_back = 0;
+    if target != back_n { leave_object(texture_of(target)); }
+    if back_n != 0 { drop_surface(back_n); }
+    let deep: u32 = d3_deep;
+    d3_deep = 0;
+    leave_object(deep);
+  }
+
+  // How many bits a dot of a form has, or 0; those of four dots by four lie together in the last two.
+  fn form_size(f: u32) -> u32 {
+    match f {
+      21 | 22 | 71 | 75 | 77 | 79 => { return 32; }
+      20 => { return 24; }
+      23 | 24 | 25 | 26 | 29 | 30 | 51 | 70 | 73 | 80 => { return 16; }
+      27 | 28 | 50 | 52 => { return 8; }
+      DXT1 => { return 4; }
+      DXT2 | DXT3 | DXT4 | DXT5 => { return 8; }
+      _ => { return 0; }
+    }
+  }
+  const DXT1: u32 = 0x31545844;
+  const DXT2: u32 = 0x32545844;
+  const DXT3: u32 = 0x33545844;
+  const DXT4: u32 = 0x34545844;
+  const DXT5: u32 = 0x35545844;
+  fn squares(f: u32) -> u1 { return f[23:0] == 0x545844; }
+  fn is_deep(f: u32) -> u1 { return f >= 70 && f <= 80; }
+  // A picture may have these, and a texture those as well. (What a picture has in place of alphas does not matter: `no_alpha`.)
+  fn picture_form(f: u32) -> u1 { return f >= 21 && f <= 26; }
+  fn texture_form(f: u32) -> u1 { return f != 20 && f != 27 && f != 29 && f != 52 && is_deep(f) == 0 && form_size(f) != 0; }
+  fn no_alpha(f: u32) -> u1 { return f == 20 || f == 22 || f == 23 || f == 24 || f == 27 || f == 30 || f == 50; }
+  fn form_row(f: u32, w: u32) -> u32 {
+    if squares(f) == 1 { return ((w + 3) >> 2) * (form_size(f) << 1); }
+    return (w * (form_size(f) >> 3) + 3) & 0xFFFFFFFC;
+  }
+
+  // A surface with a size: got, or 0 when there is no room.
+  proc make_surface(w: u32, h: u32, form: u32, use_n: u32, pool: u32) {
+    take_video(w * h);
+    if got == NEVER { got = 0; return; }
+    let at_n: u32 = got;
+    make_com(C_D3SURFACE);
+    if got == 0 { free_video(at_n); return; }
+    p32(got + Y_AT, at_n);
+    p32(got + Y_W, w);
+    p32(got + Y_H, h);
+    p32(got + Y_FORM, form);
+    p32(got + Y_USE, use_n);
+    p32(got + Y_POOL, pool);
+    if use_n != 0 { p32(got + Y_STATE, 4); }
+  }
+  proc tell_surface(s: u32, p: u32) {          // D3DSURFACE_DESC
+    let f: u32 = g32(s + Y_FORM);
+    let rows_n: u32 = squares(f) == 1 ? (g32(s + Y_H) + 3) >> 2 : g32(s + Y_H);
+    p32(p, f);
+    p32(p + 4, 1);
+    p32(p + 8, g32(s + Y_USE));
+    p32(p + 12, g32(s + Y_POOL));
+    p32(p + 16, g32(s + Y_USE) == 0 ? form_row(f, g32(s + Y_W)) * rows_n : 0);
+    p32(p + 20, 0);
+    p32(p + 24, g32(s + Y_W));
+    p32(p + 28, g32(s + Y_H));
+  }
+  fn level_of(t_n: u32, level: u32) -> u32 {
+    var s: u32 = g32(t_n + X_FIRST);
+    for i: u32 in 0..12 { if i < level && s != 0 { s = g32(s + Y_NEXT); } }
+    return level < 12 ? s : 0;
+  }
+
+  // ----- dots carried between the program's memory and the video memory ---------------------------------------------
+
+  reg cy_on: u2;               // 1 in, 2 out, 3 from one part of the video memory to another
+  reg cy_form: u32;
+  reg cy_p: u32;               // the first row in the program's memory, and from a row to the next
+  reg cy_p_next: u32;
+  reg cy_v: u32;               // the same in the video memory
+  reg cy_v_next: u32;
+  reg cy_from: u32;            // and there, where they come from
+  reg cy_from_next: u32;
+  reg cy_x0: u32;              // where the first dot of a row is
+  reg cy_w: u32;
+  reg cy_h: u32;
+  reg cy_x: u32;
+  reg cy_y: u32;
+  proc carry_dots() {
+    if cy_y == cy_h { cy_on = 0; return; }
+    let n: u32 = min(cy_w - cy_x, 64);
+    let v: u32 = cy_v + cy_y * cy_v_next + cy_x;
+    if cy_on == 3 {
+      let from: u32 = cy_from + cy_y * cy_from_next + cy_x;
+      for i: u32 in 0..64 { if i < n { video[v + i] = video[from + i]; } }
+    } else if squares(cy_form) == 1 {
+      let p: u32 = cy_p + (cy_y >> 2) * cy_p_next;
+      for i: u32 in 0..64 { if i < n { let x: u32 = cy_x0 + cy_x + i; video[v + i] = dxt_dot(p + (x >> 2) * (form_size(cy_form) << 1), ((cy_y & 3) << 2) | (x & 3)); } }
+    } else {
+      let p: u32 = cy_p + cy_y * cy_p_next;
+      let bits: u32 = form_size(cy_form);
+      if cy_on == 1 {
+        for i: u32 in 0..64 {
+          if i < n {
+            let x: u32 = cy_x0 + cy_x + i;
+            let d: u32 = dot(p, 0, bits, x, 0);
+            video[v + i] = cy_form == 21 ? d : (cy_form == 22 ? d | 0xFF000000 : (is_deep(cy_form) == 1 ? depth_in(d) : dot_in(cy_form, d)));
+          }
+        }
+      } else {
+        for i: u32 in 0..64 {
+          if i < n {
+            let c: u32 = video[v + i];
+            put_dot(p, 0, bits, cy_x0 + cy_x + i, 0, cy_form < 23 ? c : (is_deep(cy_form) == 1 ? depth_out(c) : dot_out(cy_form, c)));
+          }
+        }
+      }
+    }
+    if cy_x + n == cy_w { cy_x = 0; cy_y = cy_y + 1; } else { cy_x = cy_x + n; }
+  }
+  // Parts of a colour with fewer bits as one of 255, to the nearest.
+  fn from_5(v: u32) -> u32 { return ((v & 31) * 527 + 23) >> 6; }
+  fn from_6(v: u32) -> u32 { return ((v & 63) * 259 + 33) >> 6; }
+  fn from_3(v: u32) -> u32 { return ((v & 7) * 583 + 8) >> 4; }
+  fn to_most(v: u32, most: u32) -> u32 { return ((v & 255) * most + 127) / 255; }
+  fn dot_in(form: u32, d: u32) -> u32 {
+    match form {
+      23 => { return 0xFF000000 | (from_5(d >> 11) << 16) | (from_6(d >> 5) << 8) | from_5(d); }
+      24 | 25 => { return (form == 24 || d[15] == 1 ? 0xFF000000 : 0) | (from_5(d >> 10) << 16) | (from_5(d >> 5) << 8) | from_5(d); }
+      26 | 30 => { return (form == 30 ? 0xFF000000 : ((d >> 12) & 15) * 0x11000000) | (((d >> 8) & 15) * 0x110000) | (((d >> 4) & 15) * 0x1100) | ((d & 15) * 17); }
+      27 | 29 => { return (form == 27 ? 0xFF000000 : (d >> 8) << 24) | (from_3(d >> 5) << 16) | (from_3(d >> 2) << 8) | ((d & 3) * 85); }
+      28 => { return d << 24; }
+      50 => { return 0xFF000000 | (d * 0x010101); }
+      51 => { return ((d >> 8) << 24) | ((d & 255) * 0x010101); }
+      52 => { return ((d >> 4) * 0x11000000) | ((d & 15) * 0x111111); }
+      _ => { return 0xFF000000 | d; }
+    }
+  }
+  fn dot_out(form: u32, c: u32) -> u32 {
+    let r8_: u32 = (c >> 16) & 255;
+    let g8_: u32 = (c >> 8) & 255;
+    let b8_: u32 = c & 255;
+    let a8_: u32 = c >> 24;
+    match form {
+      23 => { return (to_most(r8_, 31) << 11) | (to_most(g8_, 63) << 5) | to_most(b8_, 31); }
+      24 | 25 => { return (form == 24 || a8_ < 128 ? 0 : 0x8000) | (to_most(r8_, 31) << 10) | (to_most(g8_, 31) << 5) | to_most(b8_, 31); }
+      26 | 30 => { return (to_most(a8_, 15) << 12) | (to_most(r8_, 15) << 8) | (to_most(g8_, 15) << 4) | to_most(b8_, 15); }
+      27 | 29 => { return (form == 27 ? 0 : a8_ << 8) | (to_most(r8_, 7) << 5) | (to_most(g8_, 7) << 2) | to_most(b8_, 3); }
+      28 => { return a8_; }
+      50 => { return r8_; }
+      51 => { return (a8_ << 8) | r8_; }
+      52 => { return (to_most(a8_, 15) << 4) | to_most(r8_, 15); }
+      _ => { return c; }
+    }
+  }
+  fn depth_in(d: u32) -> u32 { return cy_form == 75 ? (d << 24) | (d >> 8) : (form_size(cy_form) == 16 ? (d << 8) | (d >> 8) : d >> 8); }
+  fn depth_out(c: u32) -> u32 { return cy_form == 75 ? (c << 8) | (c >> 24) : (form_size(cy_form) == 16 ? (c >> 8) & 0xFFFF : c << 8); }
+  // Dot i of the 16 whose colours lie together at p: two colours and, for each dot, which of these two and of two between it has.
+  fn dxt_dot(p: u32, i: u32) -> u32 {
+    let one: u1 = cy_form == DXT1;
+    let q: u32 = one == 1 ? p : p + 8;
+    let two: u32 = g32(q);
+    let a: u32 = dot_in(23, two & 0xFFFF);
+    let b: u32 = dot_in(23, two >> 16);
+    let which: u32 = (g32(q + 4) >> (i << 1)) & 3;
+    var c: u32 = which == 0 ? a : b;
+    if which > 1 {
+      if one == 1 && (two & 0xFFFF) <= (two >> 16) {
+        if which == 3 { return 0; }
+        c = 0;
+        for j: u32 in 0..3 { c = c | ((((a >> (j << 3)) & 255) + ((b >> (j << 3)) & 255)) >> 1 << (j << 3)); }
+      } else {
+        let n: u32 = which == 2 ? 2 : 1;
+        c = 0;
+        for j: u32 in 0..3 { c = c | (((((a >> (j << 3)) & 255) * n + ((b >> (j << 3)) & 255) * (3 - n) + 1) / 3) << (j << 3)); }
+      }
+    }
+    c = c & 0xFFFFFF;
+    if one == 1 { return c | 0xFF000000; }
+    if cy_form == DXT2 || cy_form == DXT3 { return c | (((g32(p + ((i >> 3) << 2)) >> ((i & 7) << 2)) & 15) * 0x11000000); }
+    let a0: u32 = g8(p);
+    let a1: u32 = g8(p + 1);
+    let code: u32 = ((cat(g32(p + 4), g32(p)) >> (16 + i * 3))[31:0]) & 7;
+    var al: u32 = code == 0 ? a0 : a1;
+    if code > 1 {
+      if a0 > a1 { al = (a0 * (8 - code) + a1 * (code - 1) + 3) / 7; }
+      else if code > 5 { al = code == 6 ? 0 : 255; }
+      else { al = (a0 * (6 - code) + a1 * (code - 1) + 2) / 5; }
+    }
+    return c | (al << 24);
+  }
+
+  // The dots of a surface, or of a part of it, come to be in the program's memory, where the program can change them until it unlocks it.
+  proc lock_surface(s: u32, to: u32, p: u32, how: u32) {
+    if step == 1 { give(0); return; }
+    if s == 0 || to == 0 || g32(s + Y_STATE)[0] == 1 { if to != 0 { p32(to, 0); p32(to + 4, 0); } give(D3_WRONG); return; }
+    let f: u32 = g32(s + Y_FORM);
+    let l: u32 = p == 0 ? 0 : g32(p);
+    let u: u32 = p == 0 ? 0 : g32(p + 4);
+    let w: u32 = p == 0 ? g32(s + Y_W) : g32(p + 8) - l;
+    let h: u32 = p == 0 ? g32(s + Y_H) : g32(p + 12) - u;
+    if w == 0 || h == 0 || l + w > g32(s + Y_W) || u + h > g32(s + Y_H) || w[31] == 1 || h[31] == 1 { p32(to, 0); p32(to + 4, 0); give(D3_WRONG); return; }
+    let next_n: u32 = form_row(f, g32(s + Y_W));
+    let squared: u1 = squares(f);
+    if squared == 1 {
+      // Dots in squares stay as the program wrote them, since they cannot be had back from what they were made to.
+      if g32(s + Y_BLOCK) == 0 {
+        take_block(next_n * ((g32(s + Y_H) + 3) >> 2));
+        if got == 0 { give(0x8007000E); return; }
+        p32(s + Y_BLOCK, got);
+      }
+      p32(to + 4, g32(s + Y_BLOCK) + (u >> 2) * next_n + (l >> 2) * (form_size(f) << 1));
+    } else {
+      take_block(next_n * h);
+      if got == 0 { give(0x8007000E); return; }
+      p32(s + Y_BLOCK, got);
+      p32(to + 4, got + l * (form_size(f) >> 3));
+    }
+    p32(to, next_n);
+    p32(s + Y_PLACE, l | (u << 16));
+    p32(s + Y_SIZE, w | (h << 16));
+    p32(s + Y_STATE, (g32(s + Y_STATE) & 4) | 1 | (how[4] == 1 ? 2 : 0));
+    step = 1;
+    if squared == 1 { return; }
+    if g32(s + Y_STATE)[2] == 1 && how[13] == 0 { begin_carry(s, 2); } else { fill(got, 0, next_n * h); }
+  }
+  proc begin_carry(s: u32, on: u2) {           // of the part of surface s that is locked
+    let l: u32 = g32(s + Y_PLACE) & 0xFFFF;
+    let u: u32 = g32(s + Y_PLACE) >> 16;
+    cy_on = on;
+    cy_form = g32(s + Y_FORM);
+    cy_p_next = form_row(cy_form, g32(s + Y_W));
+    cy_p = g32(s + Y_BLOCK) + (squares(cy_form) == 1 ? (u >> 2) * cy_p_next : 0);
+    cy_v_next = g32(s + Y_W);
+    cy_v = g32(s + Y_AT) + u * cy_v_next + l;
+    cy_x0 = l;
+    cy_w = g32(s + Y_SIZE) & 0xFFFF;
+    cy_h = g32(s + Y_SIZE) >> 16;
+    cy_x = 0;
+    cy_y = 0;
+  }
+  proc unlock_surface(s: u32) {
+    if s == 0 { give(D3_WRONG); return; }
+    let state_n: u32 = g32(s + Y_STATE);
+    if state_n[0] == 0 { give(s == 0 || g32(s + Y_IN) == 0 ? D3_WRONG : 0); return; }
+    if step == 0 && state_n[1] == 0 { step = 1; begin_carry(s, 1); return; }
+    p32(s + Y_STATE, state_n[1] == 0 ? 4 : state_n & 4);
+    if squares(g32(s + Y_FORM)) == 0 { free_block_at(g32(s + Y_BLOCK)); p32(s + Y_BLOCK, 0); }
+    give(0);
+  }
+  // w by h dots at x, y of surface `from` go to surface `to`, at x_to, y_to.
+  proc copy_dots(from: u32, x: u32, y: u32, to: u32, x_to: u32, y_to: u32, w: u32, h: u32) {
+    cy_on = 3;
+    cy_from_next = g32(from + Y_W);
+    cy_from = g32(from + Y_AT) + y * cy_from_next + x;
+    cy_v_next = g32(to + Y_W);
+    cy_v = g32(to + Y_AT) + y_to * cy_v_next + x_to;
+    cy_w = w;
+    cy_h = h;
+    cy_x = 0;
+    cy_y = 0;
+    p32(to + Y_STATE, g32(to + Y_STATE) | 4);
+  }
+
+  // ----- calls ------------------------------------------------------------------------------------------------------
+
+  proc direct3d_call() {
+    if call < D3Device_TestCooperativeLevel { d3_call(); }
+    else if call < D3Device_SetTransform { d3_device_call(); }
+    else if call < D3Device_DrawPrimitive { d3_state_call(); }
+    else if call < D3Texture_GetDevice { d3_draw_call(); }
+    else { d3_object_call(); }
+  }
+  // What GetDeviceCaps tells (D3DCAPS8).
+  const D3_CAPS: u32[53] = [
+    1, 0, 0x20000, 0x30080000, 0x20, 0x80000001, 1, 0x0009AEF0, 0xAF6, 0x00316199, 0xFF, 0x1FFF, 0x1FFF, 0xFF, 0x00084208, 0x4405, 0x03030300, 0, 0, 0x1F, 0, 0x1F,
+    2048, 2048, 0, 8192, 2048, 1, 0x501502F9, 0xC6000000, 0xC6000000, 0x46000000, 0x46000000, 0, 0xFF, 8, 0x039EFFFF, 2, 2, 0x3B, 8, 6, 0, 0, ONE_32,
+    0xFFFFF, 0xFFFFF, 1, 255, 0xFFFE0000, 0, 0xFFFF0000, 0
+  ];
+  proc tell_card(p: u32) { for i: u32 in 0..53 { p32(p + (i << 2), D3_CAPS[i]); } give(0); }
+  const D3_FORMS: u8[2] = [23, 22];            // of the pictures of the screen, with 16 and with 32 bits
+  fn screen_form() -> u32 { return o[(SCREEN << 3) + B_BITS][7:0] == 16 ? 23 : 22; }
+  proc tell_mode(p: u32) {
+    p32(p, screen_w);
+    p32(p + 4, screen_h);
+    p32(p + 8, 60);
+    p32(p + 12, screen_form());
+    give(0);
+  }
+  proc d3_call() {
+    if call < D3_RegisterSoftwareDevice {
+      if call == Direct3DCreate8 { make_com(C_DIRECT3D); give(got); } else { give(0x80004005); }
+      return;
+    }
+    // Device 0 of kind 1 is the only one.
+    let bad: u1 = call >= D3_CheckDeviceType && call <= D3_GetDeviceCaps && (arg(1) != 0 || arg(2) != 1);
+    if bad == 1 { give(arg(1) != 0 || arg(2) == 0 || arg(2) > 3 ? D3_WRONG : D3_NOT_HERE); return; }
+    match call {
+      D3_GetAdapterCount => { give(1); }
+      D3_GetAdapterIdentifier => {
+        let p: u32 = arg(3);
+        for i: u32 in 0..267 { p32(p + (i << 2), 0); }
+        tn[0] = 0;
+        add_words(0, W_COMPUTER);
+        store_text(0, p, 512, 0);
+        store_text(0, p + 512, 512, 0);
+        give(0);
+      }
+      D3_GetAdapterModeCount => { give(arg(1) == 0 ? SIZES * 2 : 0); }
+      D3_EnumAdapterModes => {
+        let n: u32 = arg(2);
+        if arg(1) != 0 || n >= SIZES * 2 { give(D3_WRONG); return; }
+        p32(arg(3), zext(SIZE_W[n >> 1], 32));
+        p32(arg(3) + 4, zext(SIZE_H[n >> 1], 32));
+        p32(arg(3) + 8, 60);
+        p32(arg(3) + 12, zext(D3_FORMS[n & 1], 32));
+        give(0);
+      }
+      D3_GetAdapterDisplayMode => { if arg(1) != 0 { give(D3_WRONG); return; } tell_mode(arg(2)); }
+      D3_CheckDeviceType => {
+        let screen_n: u32 = arg(3);
+        let back_n: u32 = arg(4);
+        let same: u1 = screen_n == back_n || (screen_n == 22 && back_n == 21);
+        give((screen_n == 22 || screen_n == 23) && same == 1 ? 0 : D3_NOT_HERE);
+      }
+      D3_CheckDeviceFormat => {
+        let use_n: u32 = arg(4);
+        let kind: u32 = arg(5);
+        let f: u32 = arg(6);
+        var good: u1 = 0;
+        if use_n[1] == 1 { good = kind == 1 && is_deep(f) == 1 && form_size(f) != 0; }
+        else if use_n[0] == 1 { good = (kind == 1 || kind == 3) && picture_form(f) == 1; }
+        else { good = kind == 1 ? form_size(f) != 0 && is_deep(f) == 0 : kind == 3 && texture_form(f) == 1; }
+        give(good == 1 ? 0 : (use_n[1] == 1 && is_deep(f) == 0 ? D3_WRONG : D3_NOT_HERE));
+      }
+      D3_CheckDeviceMultiSampleType => { give(arg(5) == 0 ? 0 : D3_NOT_HERE); }
+      D3_CheckDepthStencilMatch => { give(picture_form(arg(4)) == 1 && is_deep(arg(5)) == 1 ? 0 : D3_NOT_HERE); }
+      D3_GetDeviceCaps => { tell_card(arg(3)); }
+      D3_GetAdapterMonitor => { give(arg(1) == 0 ? 0x10001 : 0); }
+      D3_CreateDevice => { create_device(); }
+      _ => { give(0); }
+    }
+  }
+  proc create_device() {
+    if step == 1 { p32(arg(6), k[0]); give(0); return; }
+    if arg(1) != 0 || arg(5) == 0 || arg(6) == 0 { give(D3_WRONG); return; }
+    p32(arg(6), 0);
+    if arg(2) != 1 { give(D3_NOT_HERE); return; }
+    make_com(C_D3DEVICE);
+    k[0] = got;
+    if got == 0 { give(0x8007000E); return; }
+    p32(got + C_A, arg(0));
+    d3_window = arg(3);
+    d3_scene = 0;
+    d3_how = arg(4);
+    d3_record = 0;
+    begin_pictures(arg(5));
+    if got != 0 { free_block_at(k[0]); give(got); return; }
+    d3_device = k[0];
+    step = 1;
+  }
+  // The pictures that D3DPRESENT_PARAMETERS at p asks for, and the state that a device begins with. got: 0, or what is wrong.
+  proc begin_pictures(p: u32) {
+    let windowed: u1 = g32(p + 28) != 0;
+    let w_n: u32 = g32(p + 24) != 0 ? g32(p + 24) : d3_window;
+    let i: u32 = win_of(w_n);
+    var w: u32 = g32(p);
+    var h: u32 = g32(p + 4);
+    var f: u32 = g32(p + 8);
+    if windowed == 1 { if i == 0 { got = D3_WRONG; return; } if w == 0 { w = max(w_cw[i], 1); } if h == 0 { h = max(w_ch[i], 1); } }
+    else if size_known(w, h) == 0 || (f != 21 && f != 22 && f != 23) { got = D3_WRONG; return; }
+    if f == 0 { f = screen_form(); }
+    if picture_form(f) == 0 || g32(p + 20) == 0 || g32(p + 20) > 4 || g32(p + 16) != 0 { got = D3_WRONG; return; }
+    d3_window = w_n;
+    make_surface(w, h, f, 1, 0);
+    if got == 0 { got = D3_NO_ROOM; return; }
+    let b: u32 = got;
+    p32(b + C_REFS, 0);
+    let deep: u32 = g32(p + 36);
+    if g32(p + 32) != 0 {
+      if is_deep(deep) == 0 || form_size(deep) == 0 { drop_surface(b); got = D3_WRONG; return; }
+      make_surface(w, h, deep, 2, 0);
+      if got == 0 { drop_surface(b); got = D3_NO_ROOM; return; }
+      d3_deep = got;
+    }
+    d3_back = b;
+    d3_target = b;
+    p32(p, w);
+    p32(p + 4, h);
+    p32(p + 8, f);
+    if g32(p + 12) == 0 { p32(p + 12, 1); }
+    d3_waits = windowed == 1 ? g32(p + 20) == 4 : g32(p + 48) != 0x80000000;
+    if windowed == 0 {
+      d3_whole = 1;
+      dd_window = i;
+      set_mode(w, h, f == 23 ? 16 : 32);
+      screen_all = 1;
+      cover_screen();
+    } else if d3_whole == 1 {
+      d3_whole = 0;
+      set_mode(DESKTOP_W, DESKTOP_H, 32);
+      screen_all = 0;
+      place_windows();
+    }
+    begin_states();
+    got = 0;
+  }
+  const DIRECT3D_PICTURE: u32 = 27;    // the object that is the picture which is shown
+  proc as_object(s: u32) {
+    let q: u32 = DIRECT3D_PICTURE << 3;
+    o_kind[DIRECT3D_PICTURE] = O_BITMAP;
+    o[q + B_AT] = g32(s + Y_AT);
+    o[q + B_W] = g32(s + Y_W);
+    o[q + B_H] = g32(s + Y_H);
+    o[q + B_PITCH] = g32(s + Y_W);
+    o[q + B_BITS] = 32 | IN_VIDEO;
+  }
+  // The picture is shown: a part of it, or all, in a part of a window or all of it.
+  proc present_picture(part_place: u32, to: u32, window: u32) {
+    as_object(d3_back);
+    let i: u32 = win_of(window == 0 ? d3_window : window);
+    draw_window(i, 0, object_handle(14));
+    if d3_whole == 1 { clip_all(0, 0, screen_w, screen_h); dcs[dc + D_X] = 0; dcs[dc + D_Y] = 0; }
+    let l: u32 = part_place == 0 ? 0 : g32(part_place);
+    let u: u32 = part_place == 0 ? 0 : g32(part_place + 4);
+    let w: u32 = part_place == 0 ? g32(d3_back + Y_W) : g32(part_place + 8) - l;
+    let h: u32 = part_place == 0 ? g32(d3_back + Y_H) : g32(part_place + 12) - u;
+    let x: u32 = to == 0 ? 0 : g32(to);
+    let y: u32 = to == 0 ? 0 : g32(to + 4);
+    let wide_: u32 = to == 0 ? (d3_whole == 1 ? screen_w : w_cw[i]) : g32(to + 8) - x;
+    let tall_: u32 = to == 0 ? (d3_whole == 1 ? screen_h : w_ch[i]) : g32(to + 12) - y;
+    if w == 0 || h == 0 || wide_ == 0 || tall_ == 0 { return; }
+    add_job(SRCCOPY | (1 << J_FROM), SCREEN, dc_v(D_X) + x, dc_v(D_Y) + y, wide_, tall_, 0);
+    job_more(DIRECT3D_PICTURE, l, u, w, h, 0);
+  }
+
+  proc d3_device_call() {
+    match call {
+      D3Device_GetAvailableTextureMem => { give(VIDEO_FREE); }
+      D3Device_GetDirect3D => { let d: u32 = g32(arg(0) + C_A); keep_object(d); p32(arg(1), d); give(0); }
+      D3Device_GetDeviceCaps => { tell_card(arg(1)); }
+      D3Device_GetDisplayMode => { tell_mode(arg(1)); }
+      D3Device_GetCreationParameters => { p32(arg(1), 0); p32(arg(1) + 4, 1); p32(arg(1) + 8, d3_window); p32(arg(1) + 12, d3_how); give(0); }
+      D3Device_ShowCursor => { give(0); }
+      D3Device_CreateAdditionalSwapChain => { p32(arg(2), 0); give(D3_WRONG); }
+      D3Device_CreateVolumeTexture => { p32(arg(8), 0); give(D3_WRONG); }
+      D3Device_CreateCubeTexture => { p32(arg(6), 0); give(D3_WRONG); }
+      D3Device_BeginScene => { give(d3_scene == 1 ? D3_WRONG : 0); d3_scene = 1; }
+      D3Device_EndScene => { give(d3_scene == 0 ? D3_WRONG : 0); d3_scene = 0; }
+      D3Device_Reset => {
+        for i: u32 in 0..D_N { if (i >= D_TEXTURES && i < D_TEXTURES + 8) || i == D_CORNERS || i == D_NUMBERS { leave_object(d3[i]); d3[i] = 0; } }
+        drop_pictures();
+        begin_pictures(arg(1));
+        give(got);
+      }
+      D3Device_Present => {
+        if step == 0 {
+          step = 1;
+          present_picture(arg(1), arg(2), arg(3));
+        } else if step == 1 && d3_waits == 1 {
+          th_n[thread] = pictures_n;
+          wait(FOR_RETRACE, NEVER, 2);
+        } else { give(0); }
+      }
+      D3Device_GetBackBuffer => { if arg(1) != 0 { give(D3_WRONG); return; } keep_object(d3_back); p32(arg(3), d3_back); give(0); }
+      D3Device_GetRasterStatus => { p32(arg(1), view_t < 3000 ? 1 : 0); p32(arg(1) + 4, (view_t * (screen_h + 40)) / PICTURE_TICKS); give(0); }
+      D3Device_GetGammaRamp => { for i: u32 in 0..768 { p16(arg(1) + (i << 1), (i & 255) * 257); } give(0); }
+      D3Device_CreateTexture => { create_texture(); }
+      D3Device_CreateVertexBuffer | D3Device_CreateIndexBuffer => {
+        let to: u32 = arg(5);
+        p32(to, 0);
+        let numbers: u1 = call == D3Device_CreateIndexBuffer;
+        if arg(1) == 0 || (numbers == 1 && arg(3) != 101 && arg(3) != 102) { give(D3_WRONG); return; }
+        make_com(numbers == 1 ? C_D3NUMBERS : C_D3CORNERS);
+        let c: u32 = got;
+        if c != 0 { take_block(arg(1)); }
+        if got == 0 { if c != 0 { free_block_at(c); } give(0x8007000E); return; }
+        p32(c + Z_AT, got);
+        p32(c + Z_SIZE, arg(1));
+        p32(c + Z_USE, arg(2));
+        p32(c + Z_FORM, arg(3));
+        p32(c + Z_POOL, arg(4));
+        p32(to, c);
+        give(0);
+      }
+      D3Device_CreateRenderTarget | D3Device_CreateDepthStencilSurface | D3Device_CreateImageSurface => {
+        let to: u32 = arg(call == D3Device_CreateRenderTarget ? 6 : (call == D3Device_CreateImageSurface ? 4 : 5));
+        let f: u32 = arg(3);
+        let good: u1 = call == D3Device_CreateRenderTarget ? picture_form(f) : (call == D3Device_CreateImageSurface ? form_size(f) != 0 && is_deep(f) == 0 : is_deep(f) == 1 && form_size(f) != 0);
+        p32(to, 0);
+        if good == 0 || arg(1) == 0 || arg(2) == 0 || arg(1) > 4096 || arg(2) > 4096 { give(D3_WRONG); return; }
+        make_surface(arg(1), arg(2), f, call == D3Device_CreateRenderTarget ? 1 : (call == D3Device_CreateImageSurface ? 0 : 2), call == D3Device_CreateImageSurface ? 2 : 0);
+        p32(to, got);
+        give(got == 0 ? D3_NO_ROOM : 0);
+      }
+      D3Device_CopyRects => {
+        let from: u32 = arg(1);
+        let to: u32 = arg(4);
+        let n: u32 = arg(2) == 0 ? 1 : arg(3);
+        if from == 0 || to == 0 || g32(from + Y_FORM) != g32(to + Y_FORM) { give(D3_WRONG); return; }
+        if k[0] == n { give(0); return; }
+        let r_: u32 = arg(2) == 0 ? 0 : arg(2) + (k[0] << 4);
+        let l: u32 = r_ == 0 ? 0 : g32(r_);
+        let u: u32 = r_ == 0 ? 0 : g32(r_ + 4);
+        let w: u32 = r_ == 0 ? g32(from + Y_W) : g32(r_ + 8) - l;
+        let h: u32 = r_ == 0 ? g32(from + Y_H) : g32(r_ + 12) - u;
+        let x: u32 = arg(5) == 0 ? l : g32(arg(5) + (k[0] << 3));
+        let y: u32 = arg(5) == 0 ? u : g32(arg(5) + (k[0] << 3) + 4);
+        k[0] = k[0] + 1;
+        if in_picture(from, l, u, w, h) == 0 || in_picture(to, x, y, w, h) == 0 { give(D3_WRONG); return; }
+        copy_dots(from, l, u, to, x, y, w, h);
+        if squares(g32(from + Y_FORM)) == 1 && g32(from + Y_BLOCK) != 0 { copy_squares(from, to); }
+      }
+      D3Device_UpdateTexture => {
+        // The levels of the first that are as large as those of the second.
+        if step == 0 { step = 1; k[0] = g32(arg(1) + X_FIRST); k[1] = g32(arg(2) + X_FIRST); }
+        for i: u32 in 0..12 { if k[0] != 0 && k[1] != 0 { if g32(k[0] + Y_W) > g32(k[1] + Y_W) || g32(k[0] + Y_H) > g32(k[1] + Y_H) { k[0] = g32(k[0] + Y_NEXT); } } }
+        if k[0] == 0 || k[1] == 0 { give(0); return; }
+        copy_dots(k[0], 0, 0, k[1], 0, 0, g32(k[1] + Y_W), g32(k[1] + Y_H));
+        if squares(g32(k[0] + Y_FORM)) == 1 && g32(k[0] + Y_BLOCK) != 0 { copy_squares(k[0], k[1]); }
+        k[0] = g32(k[0] + Y_NEXT);
+        k[1] = g32(k[1] + Y_NEXT);
+      }
+      D3Device_GetFrontBuffer => {
+        if arg(1) == 0 { give(D3_WRONG); return; }
+        as_object(arg(1));
+        p32(arg(1) + Y_STATE, g32(arg(1) + Y_STATE) | 4);
+        clip_all(0, 0, g32(arg(1) + Y_W), g32(arg(1) + Y_H));
+        clip_key = 0;
+        add_job(SRCCOPY | (1 << J_FROM), DIRECT3D_PICTURE, 0, 0, min(screen_w, g32(arg(1) + Y_W)), min(screen_h, g32(arg(1) + Y_H)), 0);
+        job_more(SCREEN, 0, 0, min(screen_w, g32(arg(1) + Y_W)), min(screen_h, g32(arg(1) + Y_H)), 0);
+        give(0);
+      }
+      D3Device_SetRenderTarget => {
+        let deep: u32 = arg(2);
+        if deep != 0 && g32(deep + Y_USE)[1] == 0 { give(D3_WRONG); return; }
+        if arg(1) != 0 {
+          if g32(arg(1) + Y_USE)[0] == 0 { give(D3_WRONG); return; }
+          let before: u32 = d3_target;
+          d3_target = arg(1);
+          if d3_target != d3_back { keep_object(texture_of(d3_target)); }
+          if before != d3_back { leave_object(texture_of(before)); }
+          d3[D_VIEW] = 0;
+          d3[D_VIEW + 1] = 0;
+          d3[D_VIEW + 2] = g32(d3_target + Y_W);
+          d3[D_VIEW + 3] = g32(d3_target + Y_H);
+          d3[D_VIEW + 4] = 0;
+          d3[D_VIEW + 5] = ONE_32;
+        }
+        let before_n: u32 = d3_deep;
+        d3_deep = 0;
+        keep_object(deep);
+        leave_object(before_n);
+        d3_deep = deep;
+        d3_stale = 1;
+        give(0);
+      }
+      D3Device_GetRenderTarget => { keep_object(texture_of(d3_target)); p32(arg(1), d3_target); give(0); }
+      D3Device_GetDepthStencilSurface => { keep_object(d3_deep); p32(arg(1), d3_deep); give(d3_deep == 0 ? 0x88760866 : 0); }
+      D3Device_Clear => { clear_pictures(); }
+      _ => { give(0); }
+    }
+  }
+  const VIDEO_FREE: u32 = 2 << VIDEO_BITS;     // what a program is told that there is room for
+  fn texture_of(s: u32) -> u32 { return s != 0 && g32(s + Y_IN) != 0 ? g32(s + Y_IN) : s; }
+  fn in_picture(s: u32, l: u32, u: u32, w: u32, h: u32) -> u1 {
+    let sw: u32 = g32(s + Y_W);
+    let sh: u32 = g32(s + Y_H);
+    return w != 0 && h != 0 && l < sw && u < sh && w <= sw - l && h <= sh - u;
+  }
+  // What the program wrote as squares goes with the dots that it was made to.
+  proc copy_squares(from: u32, to: u32) {
+    let n: u32 = form_row(g32(to + Y_FORM), g32(to + Y_W)) * ((g32(to + Y_H) + 3) >> 2);
+    if g32(to + Y_BLOCK) == 0 { take_block(n); if got == 0 { return; } p32(to + Y_BLOCK, got); }
+    carry(MOVE, g32(to + Y_BLOCK), g32(from + Y_BLOCK), n);
+  }
+  proc create_texture() {
+    let to: u32 = arg(7);
+    let w: u32 = arg(1);
+    let h: u32 = arg(2);
+    let use_n: u32 = arg(4);
+    let f: u32 = arg(5);
+    p32(to, 0);
+    if w == 0 || h == 0 || w > 2048 || h > 2048 || (use_n[0] == 1 ? picture_form(f) : texture_form(f)) == 0 || (squares(f) == 1 && ((w | h) & 3) != 0) || use_n[1] == 1 { give(D3_WRONG); return; }
+    make_com(C_D3TEXTURE);
+    let c: u32 = got;
+    if c == 0 { give(0x8007000E); return; }
+    var n: u32 = arg(3) == 0 ? 12 : min(arg(3), 12);
+    var lw: u32 = w;
+    var lh: u32 = h;
+    var before: u32 = 0;
+    var count: u32 = 0;
+    for i: u32 in 0..12 {
+      if i < n {
+        make_surface(lw, lh, f, use_n[0] == 1 ? 1 : 0, arg(6));
+        if got == 0 { p32(c + C_REFS, 0); drop_direct3d(c, C_D3TEXTURE); give(D3_NO_ROOM); return; }
+        p32(got + Y_IN, c);
+        p32(before == 0 ? c + X_FIRST : before + Y_NEXT, got);
+        before = got;
+        count = count + 1;
+        if lw == 1 && lh == 1 { n = 0; }
+        lw = max(lw >> 1, 1);
+        lh = max(lh >> 1, 1);
+      }
+    }
+    p32(c + X_LEVELS, count);
+    p32(c + X_FORM, f);
+    p32(c + X_USE, use_n);
+    p32(c + X_POOL, arg(6));
+    p32(to, c);
+    give(0);
+  }
+  proc clear_pictures() {
+    let n: u32 = arg(1);
+    let rects: u32 = arg(2);
+    let what: u32 = arg(3);
+    if (n != 0 && rects == 0) || k[0] == max(n, 1) { give(0); return; }
+    if (what & 6) != 0 && d3_deep == 0 { give(D3_WRONG); return; }
+    tell_card_state();
+    d3_stale = 1;
+    if n != 0 {
+      let r_: u32 = rects + (k[0] << 4);
+      ra_l = smax(ra_l, g32(r_));
+      ra_t = smax(ra_t, g32(r_ + 4));
+      ra_r = smin(ra_r, g32(r_ + 8));
+      ra_b = smin(ra_b, g32(r_ + 12));
+    }
+    k[0] = k[0] + 1;
+    ra_mask = NEVER;
+    cw_colour = held_as(arg(4) | (no_alpha(g32(d3_target + Y_FORM)) == 1 ? 0xFF000000 : 0));
+    let stencils: u1 = d3_deep != 0 && (g32(d3_deep + Y_FORM) == 75 || g32(d3_deep + Y_FORM) == 79 || g32(d3_deep + Y_FORM) == 73);
+    cw_deep = ((arg(6) & 255) << 24) | depth_24(f32_part(arg(5)));
+    cw_deep_mask = (what[1] == 1 ? 0xFFFFFF : 0) | (what[2] == 1 && stencils == 1 ? 0xFF000000 : 0);
+    begin_fill(cat(cw_deep_mask != 0, what[0]));
+  }
+  fn depth_24(v: u32) -> u32 { return f64_add(f64_mul(f64_from_f32(v), 0x416FFFFFE0000000), 0x4338000000000000)[31:0]; }
+
+  // ----- textures, surfaces and blocks as objects -------------------------------------------------------------------
+
+  proc d3_object_call() {
+    let c: u32 = arg(0);
+    match call {
+      D3Texture_GetDevice | D3Surface_GetDevice | D3Buffer_GetDevice => { keep_object(d3_device); p32(arg(1), d3_device); give(0); }
+      D3Texture_SetPriority => { let v: u32 = g32(c + X_RANK); p32(c + X_RANK, arg(1)); give(v); }
+      D3Texture_GetPriority => { give(g32(c + X_RANK)); }
+      D3Buffer_SetPriority => { let v: u32 = g32(c + Z_RANK); p32(c + Z_RANK, arg(1)); give(v); }
+      D3Buffer_GetPriority => { give(g32(c + Z_RANK)); }
+      D3Texture_GetPrivateData | D3Surface_GetPrivateData | D3Buffer_GetPrivateData | D3Texture_FreePrivateData | D3Surface_FreePrivateData | D3Buffer_FreePrivateData => { give(0x88760866); }
+      D3Texture_GetType => { give(3); }
+      D3Texture_SetLOD => { let v: u32 = g32(c + X_LOD); p32(c + X_LOD, min(arg(1), g32(c + X_LEVELS) - 1)); d3_stale = 1; give(v); }
+      D3Texture_GetLOD => { give(g32(c + X_LOD)); }
+      D3Texture_GetLevelCount => { give(g32(c + X_LEVELS)); }
+      D3Texture_GetLevelDesc => { let s: u32 = level_of(c, arg(1)); if s == 0 { give(D3_WRONG); return; } tell_surface(s, arg(2)); p32(arg(2) + 8, g32(c + X_USE)); give(0); }
+      D3Texture_GetSurfaceLevel => { let s: u32 = level_of(c, arg(1)); p32(arg(2), s); if s == 0 { give(D3_WRONG); return; } keep_object(c); give(0); }
+      D3Texture_LockRect => { lock_surface(level_of(c, arg(1)), arg(2), arg(3), arg(4)); }
+      D3Texture_UnlockRect => { unlock_surface(level_of(c, arg(1))); }
+      D3Surface_GetContainer => {
+        let to: u32 = g32(c + Y_IN) != 0 ? g32(c + Y_IN) : d3_device;
+        keep_object(to);
+        p32(arg(2), to);
+        give(0);
+      }
+      D3Surface_GetDesc => { tell_surface(c, arg(1)); give(0); }
+      D3Surface_LockRect => { lock_surface(c, arg(1), arg(2), arg(3)); }
+      D3Surface_UnlockRect => { unlock_surface(c); }
+      D3Buffer_GetType => { give(g32(c + C_KIND) == C_D3CORNERS ? 6 : 7); }
+      D3Buffer_Lock => { p32(arg(3), g32(c + Z_AT) + arg(1)); give(0); }
+      D3Buffer_GetDesc => {
+        let corners: u1 = g32(c + C_KIND) == C_D3CORNERS;
+        p32(arg(1), corners == 1 ? 100 : g32(c + Z_FORM));
+        p32(arg(1) + 4, corners == 1 ? 6 : 7);
+        p32(arg(1) + 8, g32(c + Z_USE));
+        p32(arg(1) + 12, g32(c + Z_POOL));
+        p32(arg(1) + 16, g32(c + Z_SIZE));
+        if corners == 1 { p32(arg(1) + 20, g32(c + Z_FORM)); }
+        give(0);
+      }
+      _ => { give(0); }
+    }
+  }
+}

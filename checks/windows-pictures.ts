@@ -1,7 +1,7 @@
-// OpenGL on the PC with Windows (machines/windows-pc) against Microsoft's Windows, whose own renderer draws the pictures of the
-// programs of windows-gl-cases.ts. TOLD (windows-gl-results.ts) has everything that they told on Microsoft's Windows Server 2022,
-// where test/windows-original.ts runs them and requires the same bytes. OpenGL lets renderers differ in the last bits of a colour
-// and in single dots along an edge, so a case passes here when
+// OpenGL and Direct3D on the PC with Windows (machines/windows-pc) against Microsoft's Windows, whose own renderers draw the pictures
+// of the programs of windows-gl-cases.ts and windows-d3d-cases.ts. windows-gl-results.ts and windows-d3d-results.ts have everything
+// that they told on Microsoft's Windows Server 2022, where test/windows-original.ts runs them and requires the same bytes. Renderers
+// may differ in the last bits of a colour and in single dots along an edge, so a case passes here when
 // - of the dots of its picture that Microsoft's renderer drew (that are not of the picture's commonest colour), or that UGM drew
 //   and Microsoft's did not, no more than 1 in 100 differ by more than 2 of 255 in their red, green or blue;
 // - of the other numbers of one byte, no more than 1 in 100 differ by more than 2;
@@ -12,9 +12,11 @@
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { inflate } from './formats.ts';
 import { program } from './windows-cases.ts';
+import { DIRECT3D } from './windows-d3d-cases.ts';
+import { TOLD as DIRECT3D_TOLD } from './windows-d3d-results.ts';
 import { OPENGL } from './windows-gl-cases.ts';
-import { TOLD } from './windows-gl-results.ts';
-import type { Case, Near, Program } from './windows-program.ts';
+import { TOLD as OPENGL_TOLD } from './windows-gl-results.ts';
+import type { Case, Near, Program, Sheet } from './windows-program.ts';
 import { windows } from './windows-recorded.ts';
 
 const PART = 2;
@@ -41,8 +43,8 @@ export const lines = (deflated: Uint8Array): string[] => {
   const text = btoa(Array.from(deflated, (b) => String.fromCharCode(b)).join(''));
   return Array.from({ length: Math.ceil(text.length / LINE) }, (_, i) => text.slice(i * LINE, (i + 1) * LINE));
 };
-export const toldOnWindows = async (p: Program, sheet: string): Promise<Uint8Array> =>
-  restored(p, await inflate(Uint8Array.from(atob(TOLD[sheet].join('')), (c) => c.charCodeAt(0)), 'deflate-raw'));
+export const toldOnWindows = async (p: Program, kept: string[]): Promise<Uint8Array> =>
+  restored(p, await inflate(Uint8Array.from(atob(kept.join('')), (c) => c.charCodeAt(0)), 'deflate-raw'));
 
 // How a case's bytes differ by more than they may; null when they do not.
 export function difference(c: Case, got: Uint8Array, told: Uint8Array): string | null {
@@ -79,21 +81,24 @@ export function difference(c: Case, got: Uint8Array, told: Uint8Array): string |
   return null;
 }
 
-export const windowsOpengl: Check = {
-  id: 'windows-opengl',
+const pictures = (id: string, sheets: Sheet[], kept: Record<string, string[]>): Check => ({
+  id,
   machine: 'windows-pc',
   async run(env: CheckEnv): Promise<CheckResult> {
     const { run, known } = await windows(env);
     const items: ItemResult[] = [];
-    for (const sheet of OPENGL) {
+    for (const sheet of sheets) {
       const p = program(sheet, known);
       const got = run(p);
-      const told = await toldOnWindows(p, sheet.name);
+      const told = await toldOnWindows(p, kept[sheet.name]);
       for (const c of p.cases) {
         const failure = c.to > Math.min(got.length, told.length) ? 'the program did not get there' : difference(c, got, told);
         items.push({ id: `${sheet.name}: ${c.name}`, passed: failure === null ? 1 : 0, total: 1, failures: failure === null ? [] : [failure] });
       }
     }
-    return { check: this.id, unit: 'case', items };
+    return { check: id, unit: 'case', items };
   },
-};
+});
+
+export const windowsOpengl = pictures('windows-opengl', OPENGL, OPENGL_TOLD);
+export const windowsDirect3d = pictures('windows-direct3d', DIRECT3D, DIRECT3D_TOLD);

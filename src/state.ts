@@ -11,6 +11,7 @@ import type { Design } from './ir.ts';
 import { BLOCK } from './content.ts';
 import type { Executor } from './executor.ts';
 import { sha256 } from './sha256.ts';
+import { allZero } from './zeros.ts';
 
 const MAGIC = new TextEncoder().encode('UGM state 0\n');
 
@@ -60,6 +61,7 @@ export function encodeState(m: Executor): Uint8Array {
     u32(e.size);
     if (e.kind === 2 && e.width <= 32) {
       eachBlock(m, e, (cells, at) => {
+        if (allZero(cells)) return;
         const to = n + at * bytes;
         // Each element fits in `bytes` bytes, so converting it to a narrower array keeps its value.
         if (bytes === 1) out.set(cells, to);
@@ -88,8 +90,15 @@ export function encodeState(m: Executor): Uint8Array {
 type Cells = Uint32Array | Uint8Array;
 const isCells = (v: bigint[] | Cells): v is Cells => !Array.isArray(v);
 function writeCells(m: Executor, slot: number, cells: Cells): void {
-  if (cells instanceof Uint32Array) m.writeMemory(slot, cells);
-  else for (let at = 0; at < cells.length; at += BLOCK) m.writeMemory(slot, Uint32Array.from(cells.subarray(at, at + BLOCK)), at);
+  for (let at = 0; at < cells.length; at += BLOCK) {
+    const block = cells.subarray(at, at + BLOCK);
+    if (allZero(block)) {
+      const now = cells32.subarray(0, block.length);
+      m.copyMemory(slot, now, at);
+      if (allZero(now)) continue;
+    }
+    m.writeMemory(slot, block instanceof Uint32Array ? block : Uint32Array.from(block), at);
+  }
 }
 
 // Reads an encoded state, checking that it has exactly the layout of the Design: each slot's values, a memory of at

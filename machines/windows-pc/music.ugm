@@ -1,0 +1,576 @@
+// Music: the notes of MIDI files, which a module plays (machines/midi-module), and DirectMusic, whose objects play waves and such files.
+// A wave or a file that is played (a segment) has one of the voices of audio.ugm. The way that it takes to the speakers (an audio
+// path) has one too, which makes no sound: its loudness and side, which a program sets as those of a buffer of DirectSound, count
+// for all that goes that way.
+//
+// Of DirectMusic, what is left out is what it composes: styles, chords, scripts and the files of its own forms, its tools, tracks and
+// messages between them, collections of instruments, and effects.
+
+extend windows_pc {
+  // ----- MIDI files -------------------------------------------------------------------------------------------------
+
+  const TUNES: u32 = 8;                // each has the port of the module with its number, and the last port is what midiOut… plays on
+  const TRACKS: u32 = 64;
+  mem port_l: u17[TUNES + 1];
+  mem port_r: u17[TUNES + 1];
+  mem told_notes: u32[256];
+  reg told_to: u8;
+  reg notes_l: u32;
+  reg notes_r: u32;
+  reg notes_next: u1;
+  inst synth: midi_module(PORTS = TUNES + 1, NOTES = 48, said = told_notes, said_to = told_to, port_l = port_l, port_r = port_r, task = notes_next, left = notes_l, right = notes_r);
+  proc say(port: u32, m: u32) { told_notes[told_to] = (port << 24) | (m & 0xFFFFFF); told_to = told_to + 1; }
+
+  mem tu_on: u1[TUNES];
+  mem tu_voice: u32[TUNES];
+  mem tu_file: u32[TUNES];             // where the file's bytes are
+  mem tu_end: u32[TUNES];
+  mem tu_tracks: u32[TUNES];
+  mem tu_left: u32[TUNES];             // how many tracks go on
+  mem tu_from: u32[TUNES];             // where it begins: what comes before is not heard, but its instruments and loudness count
+  mem tu_now: u64[TUNES];              // in the file's units of time, times 2^32
+  mem tu_per: u64[TUNES];              // what is added to it 44,100 times in a second
+  mem tu_beat: u32[TUNES];             // the length of a quarter note, in millionths of a second
+  mem tt_at: u32[TUNES * TRACKS];      // of each track: its next event, or 0 when it has ended,
+  mem tt_due: u32[TUNES * TRACKS];     // when that comes, and the kind of the one before
+  mem tt_kind: u8[TUNES * TRACKS];
+  mem tu_moments: u32[TUNES];          // how much of it was played, in parts of a second of which it has 44,100
+  mem tu_until: u32[TUNES];            // up to there it is passed over at once, without its notes
+  mem tu_next: u32[TUNES];             // when the next event of those tracks comes that were looked at
+  mem tu_measured: u1[TUNES];          // it is only passed over, to find its length
+  mem tu_pace: u32[TUNES];             // 65536: as fast as the file says
+  reg tu_i: u32;                       // the tune and the track that are looked at next
+  reg tt_i: u32;
+  reg tunes_n: u32;                    // how many tunes play
+  reg tempo_part: u32 = 65536;         // how fast all of them are played: 65536 as they say
+
+  fn be16(p: u32) -> u32 { return (g8(p) << 8) | g8(p + 1); }
+  fn be32(p: u32) -> u32 { return (be16(p) << 16) | be16(p + 2); }
+  // A number of 7 bits in each byte, all but the last of which have the highest bit: its value, and how many bytes it has.
+  fn sevens(p: u32) -> u32 {
+    var v: u32 = 0;
+    var more: u1 = 1;
+    for i: u32 in 0..4 { if more == 1 { let b: u32 = g8(p + i); v = (v << 7) | (b & 127); more = b[7]; } }
+    return v;
+  }
+  fn sevens_n(p: u32) -> u32 { return g8(p)[7] == 0 ? 1 : (g8(p + 1)[7] == 0 ? 2 : (g8(p + 2)[7] == 0 ? 3 : 4)); }
+  // The event at p, which follows one of the kind `before`: its kind, where its own bytes are, and what follows it. A kind of 0xFF is
+  // a mark of the file, whose number is `mark`; of 0xF0 a message that only one maker's device understands.
+  reg ev_kind: u8;
+  reg ev_at: u32;
+  reg ev_mark: u32;
+  reg ev_n: u32;
+  reg ev_next: u32;
+  proc read_event(p: u32, before: u8) {
+    let b: u8 = g8(p)[7:0];
+    ev_kind = b[7] == 1 ? b : before;
+    let a: u32 = b[7] == 1 ? p + 1 : p;
+    ev_at = a;
+    ev_n = 0;
+    if ev_kind[7:4] == 15 {
+      let q: u32 = ev_kind == 0xFF ? a + 1 : a;
+      ev_mark = g8(a);
+      ev_n = sevens(q);
+      ev_at = q + sevens_n(q);
+      ev_next = ev_at + ev_n;
+    } else { ev_next = a + (ev_kind[7:5] == 6 ? 1 : 2); }      // a choice of an instrument or a pressure have one byte
+  }
+  // How many bytes of the file from p on lie before its first track, and how many units a quarter note has (0: they are parts of a second).
+  fn song_head(p: u32) -> u32 { return 8 + be32(p + 4); }
+  fn song_units(p: u32) -> u32 { return be16(p + 12); }
+  proc song_speed(n: u32) {
+    let d: u32 = song_units(tu_file[n]);
+    // Units in a second, times 2^16; and then in one of 44,100 parts of it, times 2^32.
+    let a_second: u64 = d[15] == 1 ? zext((256 - (d >> 8)) * (d & 255), 64) << 16 : ((zext(d, 64) * 1000000) << 16) / zext(max(tu_beat[n], 1), 64);
+    tu_per[n] = (((a_second * zext(tempo_part, 64)) / 44100) * zext(tu_pace[n], 64)) >> 16;
+    if tu_per[n] == 0 { tu_per[n] = 1; }
+  }
+  proc rewind_song(n: u32, from: u32) {
+    say(n, 0xFF0000);
+    let p: u32 = tu_file[n];
+    var a: u32 = p + song_head(p);
+    var tracks: u32 = 0;
+    for i: u32 in 0..TRACKS {
+      if a + 8 <= tu_end[n] && tracks < be16(p + 10) {
+        if be32(a) == 0x4D54726B {
+          let t_at: u32 = a + 8;
+          tt_due[n * TRACKS + tracks] = sevens(t_at);
+          tt_at[n * TRACKS + tracks] = t_at + sevens_n(t_at);
+          tt_kind[n * TRACKS + tracks] = 0;
+          tracks = tracks + 1;
+        }
+        a = a + 8 + be32(a + 4);
+      }
+    }
+    tu_tracks[n] = tracks;
+    tu_left[n] = tracks;
+    tu_from[n] = from;
+    tu_now[n] = zext(from, 64) << 32;
+    tu_moments[n] = 0;
+    tu_until[n] = 0;
+    tu_next[n] = NEVER;
+    tu_beat[n] = 500000;
+    song_speed(n);
+  }
+  proc begin_song(v: u32, p: u32, n: u32, from: u32) { // got: the number of the tune, or TUNES
+    got = TUNES;
+    for i: u32 in 0..TUNES { if got == TUNES && tu_on[i] == 0 { got = i; } }
+    if got == TUNES { return; }
+    let i: u32 = got;
+    tu_on[i] = 1;
+    tunes_n = tunes_n + 1;
+    tu_voice[i] = v;
+    tu_file[i] = p;
+    tu_end[i] = p + n;
+    tu_measured[i] = 0;
+    tu_pace[i] = 65536;
+    rewind_song(i, from);
+  }
+  proc end_song(n: u32) {
+    if tu_on[n] == 0 { return; }
+    tu_on[n] = 0;
+    tunes_n = tunes_n - 1;
+    say(n, 0xFF0000);
+  }
+  proc song_moment() { for i: u32 in 0..TUNES { if tu_on[i] == 1 && so_paused[tu_voice[i]] == 0 && passed_over(i) == 0 { tu_now[i] = tu_now[i] + tu_per[i]; tu_moments[i] = tu_moments[i] + 1; } } }
+  fn passed_over(n: u32) -> u1 { return tu_moments[n] < tu_until[n]; }
+  // It goes on to the next event, or to where it is heard again.
+  proc pass_over(n: u32) {
+    let left: u32 = tu_until[n] - tu_moments[n];
+    let some: u64 = ((zext(tu_next[n], 64) << 32) - tu_now[n]) / tu_per[n] + 1;
+    let by: u32 = some >= zext(left, 64) ? left : some[31:0];
+    tu_now[n] = tu_now[n] + tu_per[n] * zext(by, 64);
+    tu_moments[n] = tu_moments[n] + by;
+  }
+  // One track is looked at in a tick, and one of its events is played when it is due.
+  proc song_tick() {
+    let n: u32 = tu_i;
+    if tu_on[n] == 0 || tt_i >= tu_tracks[n] {
+      tt_i = 0;
+      tu_i = (tu_i + 1) % TUNES;
+      if tu_on[n] == 0 { return; }
+      if tu_left[n] == 0 { if tu_measured[n] == 1 { end_song(n); } else { voice_ends(tu_voice[n]); } }
+      else if passed_over(n) == 1 && tu_next[n] > tu_now[n][63:32] { pass_over(n); }
+      tu_next[n] = NEVER;
+      return;
+    }
+    let i: u32 = n * TRACKS + tt_i;
+    let p: u32 = tt_at[i];
+    if p == 0 || tt_due[i] > tu_now[n][63:32] || (so_paused[tu_voice[n]] == 1 && passed_over(n) == 0) { if p != 0 { tu_next[n] = min(tu_next[n], tt_due[i]); } tt_i = tt_i + 1; return; }
+    read_event(p, tt_kind[i]);
+    if ev_kind[7:4] != 15 {
+      tt_kind[i] = ev_kind;
+      if tu_measured[n] == 0 && (ev_kind[7:4] != 9 || (tt_due[i] >= tu_from[n] && passed_over(n) == 0)) { say(n, zext(cat(ev_kind, g8(ev_at)[7:0], ev_next - ev_at == 1 ? 8'd0 : g8(ev_at + 1)[7:0]), 32)); }
+    } else if ev_kind == 0xFF && ev_mark == 0x51 {
+      tu_beat[n] = be32(ev_at) >> 8;
+      song_speed(n);
+    }
+    if (ev_kind == 0xFF && ev_mark == 0x2F) || ev_next >= tu_end[n] {
+      tt_at[i] = 0;
+      tu_left[n] = tu_left[n] - 1;
+    } else {
+      tt_due[i] = tt_due[i] + sevens(ev_next);
+      tt_at[i] = ev_next + sevens_n(ev_next);
+    }
+  }
+  // The length of a file of n bytes at p, in its units: a piece in each tick, until song_from is 0. song_n: the length.
+  reg song_from: u32;
+  reg song_to: u32;
+  reg song_at: u32;
+  reg song_t: u32;
+  reg song_kind: u8;
+  reg song_n: u32;
+  proc begin_length(p: u32, n: u32) { song_from = p + song_head(p); song_to = p + n; song_at = 0; song_n = 0; }
+  proc length_step() {
+    for i: u32 in 0..32 {
+      if song_from != 0 {
+        if song_at == 0 {
+          if song_from + 8 >= song_to { song_from = 0; } else { song_at = song_from + 8; song_t = 0; song_kind = 0; }
+        } else {
+          song_t = song_t + sevens(song_at);
+          read_event(song_at + sevens_n(song_at), song_kind);
+          if ev_kind[7:4] != 15 { song_kind = ev_kind; }
+          song_at = ev_next;
+          if (ev_kind == 0xFF && ev_mark == 0x2F) || ev_next >= song_to || ev_next >= song_from + 8 + be32(song_from + 4) {
+            song_n = max(song_n, song_t);
+            song_from = song_from + 8 + be32(song_from + 4);
+            song_at = 0;
+          }
+        }
+      }
+    }
+  }
+
+  // ----- the objects of DirectMusic ---------------------------------------------------------------------------------
+
+  const M_NOT_FOUND: u32 = 0x88781161; // DMUS_E_NOT_FOUND
+  const M_NOT_READ: u32 = 0x88781133;  // DMUS_E_CANNOTREAD
+  // The words of a segment: C_A where its bytes are, which it may share with others (free_shared),
+  const SEG_KIND: u32 = 16;              // 1: a wave, 2: a MIDI file
+  const SEG_AT: u32 = 20;                // the wave's samples or the file, and how many bytes
+  const SEG_BYTES: u32 = 24;
+  const SEG_FORM: u32 = 28;              // the form of the samples
+  const SEG_LENGTH: u32 = 32;            // in units of which a quarter note has 768; two quarter notes are a second of a wave
+  const SEG_REPEATS: u32 = 36;
+  const SEG_START: u32 = 40;
+  const SEG_LOOP: u32 = 44;
+  const SEG_LOOP_END: u32 = 48;
+  const SEG_RESOLUTION: u32 = 52;
+  // of a state, which tells of one playing of a segment: C_A the voice,
+  const STA_SEGMENT: u32 = 16;
+  const STA_BEGAN: u32 = 20;
+  // of a path: C_A the voice,
+  const WAY_KIND: u32 = 16;
+  const WAY_BUFFER: u32 = 20;            // the buffer that stands for it, once one was asked for
+  // and of a performance:
+  const PLR_PATH: u32 = 16;              // the path that is taken when none is named
+  reg music_db: u32;                   // how loud everything is
+  reg music_folder: u32;               // where the loader looks for files: a text, or 0
+
+  fn music_now() -> u32 { return (zext(ms, 64) * 1536 / 1000)[31:0]; }
+  proc make_path_of(kind: u32) {       // got
+    take_voice();
+    if got == VOICES { got = 0; return; }
+    let v: u32 = got;
+    so_two[v] = 1;
+    so_deep[v] = 1;
+    so_at[v] = 0;
+    so_n[v] = 0;
+    so_caps[v] = 0xE0;
+    voice_rate(v, 22050);
+    make_com(C_MPATH);
+    p32(got + C_A, v);
+    p32(got + WAY_KIND, kind);
+  }
+  // What plays with voice v ends.
+  proc end_playing(v: u32) {
+    if so_of[v] == 0 { return; }
+    let s: u32 = so_of[v];
+    so_of[v] = 0;
+    so_state[v] = 0;
+    so_on[v] = 0;
+    leave_feed(v);
+    if so_tune[v] != 0 { end_song(zext(so_tune[v], 32) - 1); so_tune[v] = 0; }
+    so_used[v] = 0;
+    list_voices();
+    leave_music(s);
+  }
+  // Those that play segment s, with state t, by path voice b, or (all 0 and NEVER) all.
+  proc end_music(s: u32, t_at: u32, b: u32, first: u1) {
+    for v: u32 in 0..VOICES {
+      if so_of[v] != 0 && (s == 0 || so_of[v] == s) && (t_at == 0 || so_state[v] == t_at) && (b == NEVER || so_bus[v] == b) && (first == 0 || so_first[v] == 1) { end_playing(v); }
+    }
+  }
+  proc leave_music(c: u32) {
+    if c == 0 { return; }
+    let n: u32 = g32(c + C_REFS) - 1;
+    p32(c + C_REFS, n);
+    if n == 0 { free_shared(g32(c + C_A)); free_block_at(c); }
+  }
+  proc drop_music(c: u32, kind: u32) {
+    match kind {
+      C_MSEGMENT => { free_shared(g32(c + C_A)); }
+      C_MSTATE => { for v: u32 in 0..VOICES { if so_state[v] == c { so_state[v] = 0; } } leave_music(g32(c + STA_SEGMENT)); }
+      C_MOBJECT => { leave_music(g32(c + C_A)); }
+      C_MPATH => {
+        end_music(0, 0, g32(c + C_A), 0);
+        if g32(c + WAY_BUFFER) != 0 { free_block_at(g32(c + WAY_BUFFER)); }
+        so_used[g32(c + C_A)] = 0;
+      }
+      C_MPLAYER => { end_music(0, 0, NEVER, 0); }
+      _ => {}
+    }
+    free_block_at(c);
+  }
+  // The segment begins to be heard. pp: where the program wants an object that tells of it, or 0.
+  proc play_segment(s: u32, way: u32, first: u1, pp: u32) {
+    p32_if(pp, 0);
+    if s == 0 { give(E_PARAMETER); return; }
+    if g32(s + C_KIND) != C_MSEGMENT { give(M_NOT_FOUND); return; }
+    if first == 1 { end_music(0, 0, NEVER, 1); }
+    take_voice();
+    if got == VOICES { give(0x8007000E); return; }
+    let v: u32 = got;
+    let start: u32 = g32(s + SEG_START);
+    so_at[v] = g32(s + SEG_AT);
+    so_n[v] = g32(s + SEG_BYTES);
+    so_bus[v] = way == 0 ? NEVER : g32(way + C_A);
+    so_first[v] = first;
+    so_turns[v] = g32(s + SEG_REPEATS);
+    if g32(s + SEG_KIND) == 2 {
+      begin_song(v, so_at[v], so_n[v], ((zext(start, 64) * zext(song_units(so_at[v]) & 0x7FFF, 64)) / 768)[31:0]);
+      if got == TUNES { so_used[v] = 0; give(0x8007000E); return; }
+      so_tune[v] = (got + 1)[3:0];
+    } else {
+      put_wave(v, g32(s + SEG_FORM), so_at[v], so_n[v], ((zext(start, 64) * zext(g32(g32(s + SEG_FORM) + 4), 64)) / 1536)[31:0]);
+      if got == 0 { so_used[v] = 0; give(M_NOT_READ); return; }
+      so_on[v] = 1;
+      list_voices();
+    }
+    so_of[v] = s;
+    keep_object(s);
+    voice_volume(v);
+    if pp != 0 {
+      make_com(C_MSTATE);
+      p32(got + C_A, v);
+      p32(got + STA_SEGMENT, s);
+      p32(got + STA_BEGAN, music_now());
+      keep_object(s);
+      so_state[v] = got;
+      p32(pp, got);
+    }
+    give(0);
+  }
+  fn plays(s: u32, t_at: u32) -> u1 {
+    for v: u32 in 0..VOICES { if so_of[v] != 0 && (s == 0 || so_of[v] == s) && (t_at == 0 || so_state[v] == t_at) { return 1; } }
+    return 0;
+  }
+  proc path_object(b_path: u32, stage: u32, id: u32, pp: u32) {
+    if stage == 0x6000 && (id == 0x279AFA85 || id == 0x6825A449 || id == 0) {
+      if g32(b_path + WAY_BUFFER) == 0 {
+        make_com(C_SOUND);
+        p32(got + C_A, g32(b_path + C_A));
+        p32(b_path + WAY_BUFFER, got);
+      }
+      let b: u32 = g32(b_path + WAY_BUFFER);
+      keep_object(b);
+      p32(pp, b);
+      give(0);
+    } else { p32(pp, 0); give(M_NOT_FOUND); }
+  }
+
+  // A segment is made of a file: of its bytes in memory, or of a file on the disk.
+  // k[0]: the block with its bytes, and k[1] how many they are; k[2]: the segment.
+  proc read_segment(pp: u32) {
+    match step {
+      1 => {
+        take_block(f_size[k[3]] + 16);
+        if got == 0 { give(0x8007000E); return; }
+        k[0] = got + 16;
+        k[1] = f_size[k[3]];
+        step = 2;
+        carry(READ, k[0], f_at[k[3]], k[1]);
+      }
+      2 => {
+        p32(k[0] - 16, 1);
+        make_com(C_MSEGMENT);
+        let s: u32 = got;
+        k[2] = s;
+        p32(s + C_A, k[0]);
+        p32(s + SEG_RESOLUTION, 1);
+        read_riff(k[0], k[0] + k[1]);
+        let form: u32 = riff_form;
+        p32(s + SEG_FORM, form);
+        p32(s + SEG_AT, riff_at);
+        p32(s + SEG_BYTES, riff_n);
+        if riff_notes == 1 {
+          p32(s + SEG_KIND, 2);
+          begin_length(riff_at, riff_n);
+          step = 3;
+          return;
+        }
+        if form == 0 { drop_music(s, C_MSEGMENT); give(M_NOT_READ); return; }
+        if form_tag(form) != TAG_PLAIN && is_packed(form_tag(form)) == 0 { drop_music(s, C_MSEGMENT); give(M_NOT_READ); return; }
+        p32(s + SEG_KIND, 1);
+        p32(s + SEG_LENGTH, ((zext(g32(s + SEG_BYTES), 64) * 1536) / zext(max(g32(form + 8), 1), 64))[31:0]);
+        p32(pp, s);
+        give(0);
+      }
+      _ => {
+        if song_from != 0 { length_step(); return; }
+        p32(k[2] + SEG_LENGTH, ((zext(song_n, 64) * 768) / zext(max(song_units(g32(k[2] + SEG_AT)) & 0x7FFF, 1), 64))[31:0]);
+        p32(pp, k[2]);
+        give(0);
+      }
+    }
+  }
+  proc read_named() {                  // the file whose name is text 0
+    make_path(0);
+    let f: u32 = find_path(path_n);
+    if f == FILES_N { give(M_NOT_FOUND); return; }
+    k[3] = f;
+    step = 1;
+    bring(f);
+  }
+
+  proc loader_call() {
+    let p: u32 = arg(1);
+    match call {
+      MLoad_GetObject => {
+        if step != 0 { read_segment(arg(3)); return; }
+        p32(arg(3), 0);
+        let has: u32 = g32(p + 4);
+        if has[10] == 1 {
+          k[1] = g32(p + 832);
+          take_block(k[1] + 16);
+          if got == 0 { give(0x8007000E); return; }
+          k[0] = got + 16;
+          step = 2;
+          carry(MOVE, k[0], g32(p + 840), k[1]);
+        } else if has[4] == 1 || has[5] == 1 {
+          load_text(0, p + 312, 1);
+          if has[5] == 0 && music_folder != 0 && t[1] != 58 {
+            load_text(1, p + 312, 1);
+            load_text(0, music_folder, 1);
+            add_char(0, 92);
+            for i: u32 in 0..TEXT { if i < tn[1] { add_char(0, t[1024 + i]); } }
+          }
+          read_named();
+        } else { give(M_NOT_FOUND); }
+      }
+      MLoad_LoadObjectFromFile => {
+        if step != 0 { read_segment(arg(4)); return; }
+        p32(arg(4), 0);
+        load_text(0, arg(3), 1);
+        read_named();
+      }
+      MLoad_SetSearchDirectory => {
+        if music_folder != 0 { free_block_at(music_folder); music_folder = 0; }
+        if arg(2) == 0 { give(0); return; }
+        take_block(520);
+        music_folder = got;
+        load_text(0, arg(2), 1);
+        store_text(0, got, 260, 1);
+        give(0);
+      }
+      MLoad_EnumObject => { give(1); }
+      _ => { give(0); }
+    }
+  }
+  proc segment_call() {
+    let s: u32 = arg(0);
+    match call {
+      MSeg_GetLength => { p32(arg(1), g32(s + SEG_LENGTH)); give(0); }
+      MSeg_SetLength => { p32(s + SEG_LENGTH, arg(1)); give(0); }
+      MSeg_GetRepeats => { p32(arg(1), g32(s + SEG_REPEATS)); give(0); }
+      MSeg_SetRepeats => { p32(s + SEG_REPEATS, arg(1)); give(0); }
+      MSeg_GetDefaultResolution => { p32(arg(1), g32(s + SEG_RESOLUTION)); give(0); }
+      MSeg_SetDefaultResolution => { p32(s + SEG_RESOLUTION, arg(1)); give(0); }
+      MSeg_GetStartPoint => { p32(arg(1), g32(s + SEG_START)); give(0); }
+      MSeg_SetStartPoint => { if arg(1) != 0 && arg(1) >= g32(s + SEG_LENGTH) { give(0x88781202); return; } p32(s + SEG_START, arg(1)); give(0); }
+      MSeg_GetLoopPoints => { p32(arg(1), g32(s + SEG_LOOP)); p32(arg(2), g32(s + SEG_LOOP_END)); give(0); }
+      MSeg_SetLoopPoints => { p32(s + SEG_LOOP, arg(1)); p32(s + SEG_LOOP_END, arg(2)); give(0); }
+      MSeg_Clone => {
+        make_com(C_MSEGMENT);
+        if got == 0 { give(0x8007000E); return; }
+        for i: u32 in 3..(C_BYTES >> 2) { p32(got + (i << 2), g32(s + (i << 2))); }
+        let a: u32 = g32(s + C_A) - 16;
+        p32(a, g32(a) + 1);
+        p32(arg(3), got);
+        give(0);
+      }
+      MSeg_Download | MSeg_Unload | MSeg_SetParam | MSeg_AddNotificationType | MSeg_RemoveNotificationType | MSeg_SetPChannelsUsed | MSeg_SetTrackConfig => { give(0); }
+      MSeg_GetTrack | MSeg_GetParam | MSeg_GetGraph => { give(M_NOT_FOUND); }
+      _ => { give(E_NOT_HERE); }
+    }
+  }
+  proc state_call() {
+    let v: u32 = g32(arg(0) + C_A) & (VOICES - 1);
+    let s: u32 = g32(arg(0) + STA_SEGMENT);
+    let on: u1 = so_state[v] == arg(0);
+    match call {
+      MState_GetRepeats => { p32(arg(1), on == 1 ? so_turns[v] : 0); give(0); }
+      MState_GetSegment => { keep_object(s); p32(arg(1), s); give(0); }
+      MState_GetStartTime => { p32(arg(1), g32(arg(0) + STA_BEGAN)); give(0); }
+      MState_GetSeek => {
+        p32(arg(1), on == 0 ? 0 : (so_tune[v] != 0 ? ((zext(tu_now[zext(so_tune[v], 32) - 1][63:32], 64) * 768) / zext(max(song_units(g32(s + SEG_AT)) & 0x7FFF, 1), 64))[31:0]
+          : ((zext(moments_heard(v), 64) * 1536) / zext(max(so_rate[v], 1), 64))[31:0]));
+        give(0);
+      }
+      MState_GetStartPoint => { p32(arg(1), g32(s + SEG_START)); give(0); }
+      MState_GetObjectInPath => { p32(arg(7), 0); give(M_NOT_FOUND); }
+      _ => { give(0); }
+    }
+  }
+  proc player_call() {
+    let c: u32 = arg(0);
+    match call {
+      MPerf_Init | MPerf_InitAudio => {
+        if arg(1) != 0 { if g32(arg(1)) == 0 { make_com(C_MUSIC); p32(arg(1), got); } }
+        if call == MPerf_InitAudio {
+          if arg(2) != 0 { if g32(arg(2)) == 0 { make_com(C_DSOUND); p32(arg(2), got); } }
+          if arg(4) != 0 { make_path_of(arg(4)); p32(c + PLR_PATH, got); }
+        }
+        give(0);
+      }
+      MPerf_CloseDown => {
+        end_music(0, 0, NEVER, 0);
+        let way: u32 = g32(c + PLR_PATH);
+        p32(c + PLR_PATH, 0);
+        if way != 0 { p32(way + C_REFS, g32(way + C_REFS) - 1); if g32(way + C_REFS) == 0 { drop_music(way, C_MPATH); } }
+        give(0);
+      }
+      MPerf_PlaySegment => { play_segment(arg(1), g32(c + PLR_PATH), arg(2)[7:7] == 0, arg(5)); }
+      MPerf_PlaySegmentEx => { play_segment(arg(1), arg(9) != 0 ? arg(9) : g32(c + PLR_PATH), arg(4)[7:7] == 0, arg(7)); }
+      MPerf_Stop => { end_music(arg(1), arg(2), NEVER, 0); give(0); }
+      MPerf_StopEx => {
+        let what: u32 = arg(1);
+        let is_a: u32 = what == 0 ? 0 : g32(what + C_KIND);
+        if is_a == C_MPATH { end_music(0, 0, g32(what + C_A), 0); }
+        else { end_music(is_a == C_MSEGMENT ? what : 0, is_a == C_MSTATE ? what : 0, NEVER, 0); }
+        give(0);
+      }
+      MPerf_IsPlaying => { if arg(1) == 0 && arg(2) == 0 { give(0x80004003); return; } give(plays(arg(1), arg(2)) == 1 ? 0 : 1); }
+      MPerf_GetTime => { if arg(1) != 0 { p64(arg(1), zext(ms, 64) * 10000); } p32_if(arg(2), music_now()); give(0); }
+      MPerf_GetLatencyTime | MPerf_GetQueueTime => { p64(arg(1), zext(ms, 64) * 10000); give(0); }
+      MPerf_MusicToReferenceTime => { p64(arg(2), (zext(arg(1), 64) * 10000000) / 1536); give(0); }
+      MPerf_ReferenceToMusicTime => { p32(arg(3), ((cat(arg(2), arg(1)) * 1536) / 10000000)[31:0]); give(0); }
+      MPerf_GetResolvedTime => { p64(arg(3), cat(arg(2), arg(1))); give(0); }
+      MPerf_GetPrepareTime => { p32(arg(1), 1000); give(0); }
+      MPerf_GetBumperLength => { p32(arg(1), 50); give(0); }
+      MPerf_SetGlobalParam => {
+        match g32(arg(1)) {
+          0xD2AC28B1 => { music_db = g32(arg(2)); for v: u32 in 0..VOICES { if so_of[v] != 0 { voice_volume(v); } } }
+          0xD2AC28B0 => { tempo_part = f32_floor16(g32(arg(2))); for i: u32 in 0..TUNES { if tu_on[i] == 1 { song_speed(i); } } }
+          _ => {}
+        }
+        give(0);
+      }
+      MPerf_GetGlobalParam => {
+        match g32(arg(1)) {
+          0xD2AC28B1 => { p32(arg(2), music_db); give(0); }
+          0xD2AC28B0 => { p32(arg(2), f32_div(f32_from_u32(tempo_part), 0x47800000)); give(0); }
+          _ => { give(M_NOT_FOUND); }
+        }
+      }
+      MPerf_CreateStandardAudioPath | MPerf_CreateAudioPath => {
+        let pp: u32 = arg(call == MPerf_CreateAudioPath ? 3 : 4);
+        p32(pp, 0);
+        make_path_of(call == MPerf_CreateAudioPath ? 8 : arg(1));
+        if got == 0 { give(0x8007000E); return; }
+        p32(pp, got);
+        give(0);
+      }
+      MPerf_SetDefaultAudioPath => { keep_object(arg(1)); p32(c + PLR_PATH, arg(1)); give(0); }
+      MPerf_GetDefaultAudioPath => { let way: u32 = g32(c + PLR_PATH); p32(arg(1), way); keep_object(way); give(way == 0 ? M_NOT_FOUND : 0); }
+      MPerf_GetSegmentState => {
+        p32(arg(1), 0);
+        for v: u32 in 0..VOICES { if so_of[v] != 0 && so_first[v] == 1 && so_state[v] != 0 && g32(arg(1)) == 0 { keep_object(so_state[v]); p32(arg(1), so_state[v]); } }
+        give(g32(arg(1)) == 0 ? M_NOT_FOUND : 0);
+      }
+      MPerf_SetPrepareTime | MPerf_SetBumperLength | MPerf_SetGraph | MPerf_SetNotificationHandle | MPerf_AddNotificationType | MPerf_RemoveNotificationType | MPerf_AddPort | MPerf_RemovePort
+        | MPerf_AssignPChannelBlock | MPerf_AssignPChannel | MPerf_Invalidate | MPerf_SetParam | MPerf_AdjustTime => { give(0); }
+      MPerf_GetNotificationPMsg => { p32(arg(1), 0); give(1); }
+      _ => { give(E_NOT_HERE); }
+    }
+  }
+  proc music_call() {
+    if call < MPerf_Init { loader_call(); }
+    else if call < MSeg_GetLength { player_call(); }
+    else if call < MState_GetRepeats { segment_call(); }
+    else if call < MPath_GetObjectInPath { state_call(); }
+    else {
+      match call {
+        MPath_GetObjectInPath => { path_object(arg(0), arg(2), g32(arg(6)), arg(7)); }
+        MPath_Activate => { give(0); }
+        MPath_SetVolume => { let v: u32 = g32(arg(0) + C_A) & (VOICES - 1); so_more[v] = arg(1); voice_volume(v); give(0); }
+        MPath_ConvertPChannel => { p32(arg(2), arg(1)); give(0); }
+        MObj_GetDescriptor => { p32(arg(1) + 4, 0); give(0); }
+        MObj_SetDescriptor => { give(0); }
+        Music_EnumPort => { give(1); }
+        Music_SetDirectSound | Music_Activate | Music_SetMasterClock | Music_SetExternalMasterClock => { give(0); }
+        _ => { give(E_NOT_HERE); }
+      }
+    }
+  }
+}

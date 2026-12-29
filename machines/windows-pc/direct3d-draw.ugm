@@ -1,0 +1,632 @@
+// What a program tells Direct3D of how it draws, and the shapes that it draws so (direct3d.ugm).
+
+extend windows_pc {
+  // ----- the state --------------------------------------------------------------------------------------------------
+
+  // All that a program can set, a word each: what a block of states keeps too.
+  const D_STATES: u32 = 0;             // the render states, by their numbers
+  const D_STAGES: u32 = 256;           // the states of 8 stages of textures, 32 for each
+  const D_MATRICES: u32 = 512;         // the matrices, row by row: 0 for the view, 1 the projection, 2 to 9 textures, 10 to 13 worlds
+  const D_VIEW: u32 = 736;             // the viewport
+  const D_MATERIAL: u32 = 742;
+  const D_LIGHTS: u32 = 760;           // 16 lights of 26 words
+  const D_LIGHT_ON: u32 = 1176;        // whether each is on
+  const D_PLANES: u32 = 1192;          // 6 planes that cut
+  const D_TEXTURES: u32 = 1216;        // the textures of the stages
+  const D_CORNERS: u32 = 1224;         // the block of corners, the bytes from one to the next, the block of numbers, and what is added to these
+  const D_STRIDE: u32 = 1225;
+  const D_NUMBERS: u32 = 1226;
+  const D_BASE: u32 = 1227;
+  const D_CORNER: u32 = 1228;          // what a corner has (its FVF)
+  const D_PALETTE: u32 = 1229;
+  const D_N: u32 = 1230;
+  const D3_LIGHTS: u32 = 16;
+  mem d3: u32[D_N];
+  reg d3_stale: u1;                    // raster.ugm was not told yet of a change
+  reg d3_record: u1;                   // what the program sets goes to a block of states too
+  mem d3_told: u32[D_N];
+  mem d3_has: u1[D_N];
+
+  fn rs(i: u32) -> u32 { return d3[i]; }
+  fn stage_state(t_n: u32, i: u32) -> u32 { return d3[D_STAGES + (t_n << 5) + i]; }
+  proc put_state(i: u32, v: u32) {
+    if d3_record == 1 { d3_told[i] = v; d3_has[i] = 1; }
+    if (i >= D_TEXTURES && i < D_TEXTURES + 8) || i == D_CORNERS || i == D_NUMBERS {
+      let before: u32 = d3[i];
+      keep_object(v);
+      d3[i] = v;
+      leave_object(before);
+    } else { d3[i] = v; }
+    d3_stale = 1;
+  }
+
+  // The states that a device begins with and that are not 0: a number, and what it is.
+  const FIRST_N: u32 = 42;
+  const FIRST_STATE: u8[FIRST_N] = [8, 9, 14, 16, 19, 20, 22, 23, 25, 37, 38, 53, 54, 55, 56, 58, 59, 60, 136, 137, 141, 142, 145, 146, 154, 158, 161, 162, 164, 166, 168, 171, 172, 173, 0; 8];
+  const FIRST_VALUE: u32[FIRST_N] = [
+    3, 2, 1, 1, 2, 1, 3, 4, 8, ONE_32, ONE_32, 1, 1, 1, 8, NEVER, NEVER, NEVER, 1, 1, 1, 1, 1, 2, ONE_32, ONE_32, 1, NEVER, ONE_32, 0x42800000, 15, 1, 3, 1, 0; 8
+  ];
+  const FIRST_STAGE: u8[32] = [0, 1, 2, 1, 1, 2, 1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0];
+  proc begin_states() {
+    for i: u32 in 0..D_N { d3[i] = 0; }
+    for i: u32 in 0..FIRST_N { if FIRST_STATE[i] != 0 { d3[zext(FIRST_STATE[i], 32)] = FIRST_VALUE[i]; } }
+    d3[7] = zext(d3_deep != 0, 32);
+    for i: u32 in 0..256 { d3[D_STAGES + i] = zext(FIRST_STAGE[i & 31], 32); }
+    d3[D_STAGES + 1] = 4;
+    d3[D_STAGES + 4] = 2;
+    for i: u32 in 0..8 { d3[D_STAGES + (i << 5) + 11] = i; }
+    for i: u32 in 0..224 { d3[D_MATRICES + i] = (i & 15) % 5 == 0 ? ONE_32 : 0; }
+    d3[D_VIEW + 2] = g32(d3_target + Y_W);
+    d3[D_VIEW + 3] = g32(d3_target + Y_H);
+    d3[D_VIEW + 5] = ONE_32;
+    d3_stale = 1;
+  }
+  fn matrix_at(n: u32) -> u32 {                // where the matrix that a program calls n is, or NEVER
+    if n == 2 || n == 3 { return D_MATRICES + ((n - 2) << 4); }
+    if n >= 16 && n < 24 { return D_MATRICES + ((n - 14) << 4); }
+    return n >= 256 && n < 260 ? D_MATRICES + ((n - 246) << 4) : NEVER;
+  }
+  // Whether a block of states of a kind has word i: 1 has all, 2 those of dots and 3 those of corners.
+  fn block_has(kind: u32, i: u32) -> u1 {
+    if kind == 1 { return 1; }
+    if i < D_STAGES {
+      let corners: u1 = i == 22 || i == 28 || i == 29 || (i >= 34 && i <= 38) || i == 48 || (i >= 136 && i < 168 && i != 161 && i != 162) || i > 171;
+      return i == 9 || (i >= 36 && i <= 38) || (corners == 1) == (kind == 3);
+    }
+    if i < D_MATRICES { return ((i & 31) == 11 || (i & 31) == 24) || kind == 2; }
+    if kind == 3 { return (i >= D_LIGHT_ON && i < D_PLANES) || (i >= D_LIGHTS && i < D_LIGHT_ON) || i == D_CORNER; }
+    return 0;
+  }
+
+  proc put_words(to: u32, from: u32, n: u32) { for i: u32 in 0..32 { if i < n { put_state(to + i, g32(from + (i << 2))); } } }
+  proc tell_state(from: u32, to: u32, n: u32) { for i: u32 in 0..32 { if i < n { p32(to + (i << 2), d3[from + i]); } } }
+  proc d3_state_call() {
+    let a: u32 = arg(1);
+    let b: u32 = arg(2);
+    match call {
+      D3Device_SetTransform => { if matrix_at(a) == NEVER { give(0); return; } put_words(matrix_at(a), b, 16); give(0); }
+      D3Device_GetTransform => { if matrix_at(a) == NEVER { give(D3_WRONG); return; } tell_state(matrix_at(a), b, 16); give(0); }
+      D3Device_MultiplyTransform => {
+        let m: u32 = matrix_at(a);
+        if m == NEVER { give(0); return; }
+        for i: u32 in 0..16 { mt[i] = d3[m + i]; }
+        for i: u32 in 0..4 {
+          let p: u32 = b + (i << 4);
+          for j: u32 in 0..4 { put_state(m + (i << 2) + j, dot4(g32(p), g32(p + 4), g32(p + 8), g32(p + 12), mt[j], mt[4 + j], mt[8 + j], mt[12 + j])); }
+        }
+        give(0);
+      }
+      D3Device_SetViewport => {
+        if in_picture(d3_target, g32(a), g32(a + 4), g32(a + 8), g32(a + 12)) == 0 { give(D3_WRONG); return; }
+        put_words(D_VIEW, a, 6);
+        give(0);
+      }
+      D3Device_GetViewport => { tell_state(D_VIEW, a, 6); give(0); }
+      D3Device_SetMaterial => { put_words(D_MATERIAL, a, 17); give(0); }
+      D3Device_GetMaterial => { tell_state(D_MATERIAL, a, 17); give(0); }
+      D3Device_SetLight => { if a < D3_LIGHTS { put_words(D_LIGHTS + a * 26, b, 26); } give(g32(b) == 0 || g32(b) > 3 ? D3_WRONG : 0); }
+      D3Device_GetLight => { if a >= D3_LIGHTS { give(D3_WRONG); return; } if d3[D_LIGHTS + a * 26] == 0 { give(D3_WRONG); return; } tell_state(D_LIGHTS + a * 26, b, 26); give(0); }
+      D3Device_LightEnable => {
+        if a < D3_LIGHTS {
+          // A light that was not described yet shines white along z.
+          if b != 0 && d3[D_LIGHTS + a * 26] == 0 { put_state(D_LIGHTS + a * 26, 3); for i: u32 in 1..4 { put_state(D_LIGHTS + a * 26 + i, ONE_32); } put_state(D_LIGHTS + a * 26 + 18, ONE_32); }
+          put_state(D_LIGHT_ON + a, zext(b != 0, 32));
+        }
+        give(0);
+      }
+      D3Device_GetLightEnable => { if a >= D3_LIGHTS { give(D3_WRONG); return; } if d3[D_LIGHTS + a * 26] == 0 { give(D3_WRONG); return; } p32(b, d3[D_LIGHT_ON + a]); give(0); }
+      D3Device_SetClipPlane => { if a > 5 { give(D3_WRONG); return; } put_words(D_PLANES + (a << 2), b, 4); give(0); }
+      D3Device_GetClipPlane => { if a > 5 { give(D3_WRONG); return; } tell_state(D_PLANES + (a << 2), b, 4); give(0); }
+      D3Device_SetRenderState => { if a < 256 { put_state(a, b); } give(0); }
+      D3Device_GetRenderState => { if a > 255 { give(D3_WRONG); return; } p32(b, d3[a]); give(0); }
+      D3Device_SetTextureStageState => { if a < 8 && b < 32 { put_state(D_STAGES + (a << 5) + b, arg(3)); } give(0); }
+      D3Device_GetTextureStageState => { if a > 7 || b > 31 { give(D3_WRONG); return; } p32(arg(3), stage_state(a, b)); give(0); }
+      D3Device_SetTexture => { if a > 7 { give(D3_WRONG); return; } put_state(D_TEXTURES + a, b); give(0); }
+      D3Device_GetTexture => { if a > 7 { give(D3_WRONG); return; } let t_n: u32 = d3[D_TEXTURES + a]; keep_object(t_n); p32(b, t_n); give(0); }
+      D3Device_BeginStateBlock => { if d3_record == 1 { give(D3_WRONG); return; } d3_record = 1; for i: u32 in 0..D_N { d3_has[i] = 0; } give(0); }
+      D3Device_EndStateBlock | D3Device_CreateStateBlock => {
+        // A block has what it keeps, and then which words these are.
+        let made: u1 = call == D3Device_CreateStateBlock;
+        if d3_record == made || (made == 1 && (a == 0 || a > 3)) { give(D3_WRONG); return; }
+        d3_record = 0;
+        take_block(D_N << 3);
+        if got == 0 { give(0x8007000E); return; }
+        for i: u32 in 0..D_N {
+          p32(got + (i << 2), made == 1 ? d3[i] : d3_told[i]);
+          p32(got + ((D_N + i) << 2), zext(made == 1 ? block_has(a, i) : d3_has[i], 32));
+        }
+        p32(made == 1 ? b : a, got);
+        give(0);
+      }
+      D3Device_ApplyStateBlock => {
+        if is_block(a) == 0 || d3_record == 1 { give(D3_WRONG); return; }
+        for i: u32 in 0..D_N { if g32(a + ((D_N + i) << 2)) == 1 { put_state(i, g32(a + (i << 2))); } }
+        give(0);
+      }
+      D3Device_CaptureStateBlock => {
+        if is_block(a) == 0 || d3_record == 1 { give(D3_WRONG); return; }
+        for i: u32 in 0..D_N { if g32(a + ((D_N + i) << 2)) == 1 { p32(a + (i << 2), d3[i]); } }
+        give(0);
+      }
+      D3Device_DeleteStateBlock => { if is_block(a) == 0 { give(D3_WRONG); return; } free_block_at(a); give(0); }
+      D3Device_GetClipStatus => { p32(a, 0); p32(a + 4, 0xFFFFFFFF); give(0); }
+      D3Device_ValidateDevice => { p32(a, 1); give(0); }
+      D3Device_GetInfo => { give(1); }
+      D3Device_SetCurrentTexturePalette => { put_state(D_PALETTE, a); give(0); }
+      D3Device_GetCurrentTexturePalette => { p32(a, d3[D_PALETTE]); give(0); }
+      D3Device_GetPaletteEntries => { give(D3_WRONG); }
+      _ => { give(0); }
+    }
+  }
+
+  // ----- raster.ugm is told of it -----------------------------------------------------------------------------------
+
+  // Where the picture is, and the part of it that the viewport is.
+  proc tell_card_state() {
+    let s: u32 = d3_target;
+    ra_colours = g32(s + Y_AT);
+    ra_pitch = g32(s + Y_W);
+    ra_form = g32(s + Y_FORM) > 22 && g32(s + Y_FORM) < 27 ? g32(s + Y_FORM) : 0;
+    ra_depths = d3_deep == 0 ? NEVER : g32(d3_deep + Y_AT);
+    ra_deep_pitch = d3_deep == 0 ? 0 : g32(d3_deep + Y_W);
+    ra_l = d3[D_VIEW];
+    ra_t = d3[D_VIEW + 1];
+    ra_r = d3[D_VIEW] + d3[D_VIEW + 2];
+    ra_b = d3[D_VIEW + 1] + d3[D_VIEW + 3];
+    gl_stale = 1;
+    mx_stale = 1;
+  }
+  reg rs_lit: u1;
+  reg rs_gloss: u1;                    // the second colour, by which something glosses, is added
+  mem lt: u32[D3_LIGHTS * 6];          // where each light is before the eye, and which way it shines
+  mem st_from: u32[2];                 // of each texture: what gives the places in it: a pair of numbers of the corners, or with 0x10000 more another way
+  mem st_turn: u32[2];                 // how many numbers its matrix makes, with 256 when the last divides the others; 0: it is not used
+  proc tell_direct3d() {
+    d3_stale = 0;
+    tell_card_state();
+    by_direct3d = 1;
+    near_zero = 1;
+    let clear_n: u1 = no_alpha(g32(d3_target + Y_FORM));
+    ra_height = g32(d3_target + Y_H);
+    let w_mask: u32 = rs(168);
+    ra_mask = (w_mask[0] == 1 ? 0xFF0000 : 0) | (w_mask[1] == 1 ? 0xFF00 : 0) | (w_mask[2] == 1 ? 0xFF : 0) | (w_mask[3] == 1 ? 0xFF000000 : 0);
+    // Without room for alphas, a texture that is drawn on keeps being solid.
+    if clear_n == 1 && g32(d3_target + Y_IN) != 0 { ra_mask = ra_mask & 0xFFFFFF; } else if (ra_mask & 0xFFFFFF) == 0xFFFFFF && clear_n == 1 { ra_mask = NEVER; }
+    z_on = rs(7) != 0 && ra_depths != NEVER;
+    z_way = rs(23)[3:0];
+    z_write = rs(14) != 0;
+    let deep_form: u32 = d3_deep == 0 ? 0 : g32(d3_deep + Y_FORM);
+    st_on = rs(52) != 0 && (deep_form == 75 || deep_form == 79 || deep_form == 73);
+    st_way = rs(56)[3:0];
+    st_ref = rs(57)[7:0];
+    st_mask = rs(58)[7:0];
+    st_write = rs(59)[7:0];
+    st_fail = rs(53)[3:0];
+    st_deep = rs(54)[3:0];
+    st_pass = rs(55)[3:0];
+    al_on = rs(15) != 0;
+    al_way = rs(25)[3:0];
+    al_ref = rs(24)[7:0];
+    bl_on = rs(27) != 0;
+    bl_from = rs(19)[4:0];
+    bl_to = rs(20)[4:0];
+    if bl_from == 12 { bl_from = 5; bl_to = 6; } else if bl_from == 13 { bl_from = 6; bl_to = 5; }
+    bl_op = rs(171)[2:0];
+    bl_solid = clear_n == 1 ? 0xFF000000 : 0;
+    if bl_on == 1 && bl_from == 2 && bl_to == 1 && bl_op == 1 { bl_on = 0; }
+    lo_on = 0;
+    ra_flat = rs(9) == 1;
+    ra_offset = rs(47) != 0;
+    of_slope = 0;
+    of_units = f32_mul(f32_from_u32(rs(47)), 0xC3800000);
+    dash_on = rs(10) != 0;
+    dash_bits = rs(10)[31:16];
+    dash_each = max(rs(10) & 0xFFFF, 1);
+    weave_on = 0;
+    ln_width = ONE_32;
+    ln_smooth = 0;
+    pt_size = ONE_32;
+    pt_smooth = 0;
+    ra_keyed = 0;
+    sd_cull = rs(22)[1:0];
+    sd_fill = rs(8)[1:0];
+    // The middle of a dot has whole numbers for its place.
+    vp_w = f32_mul(f32_from_u32(d3[D_VIEW + 2]), HALF_32);
+    vp_h = f32_mul(f32_from_u32(d3[D_VIEW + 3]), HALF_32);
+    vp_x = f32_add(f32_add(f32_from_u32(d3[D_VIEW]), vp_w), HALF_32);
+    vp_y = f32_add(f32_add(f32_from_u32(d3[D_VIEW + 1]), vp_h), HALF_32);
+    vp_near = d3[D_VIEW + 4];
+    vp_deep = f32_sub(d3[D_VIEW + 5], d3[D_VIEW + 4]);
+    fg_on = rs(28) != 0;
+    fg_by_dot = rs(28) != 0 && rs(35) != 0;
+    let way: u32 = rs(35) != 0 ? rs(35) : rs(140);
+    fog_way = way == 1 ? 0x800 : (way == 2 ? 0x801 : 0x2601);
+    fog_from = rs(36);
+    fog_to = rs(37);
+    fog_thick = rs(38);
+    let c: u32 = rs(34);
+    fg_fine = (zext(c[23:16], 64) << 40) | (zext(c[15:8], 64) << 24) | (zext(c[7:0], 64) << 8);
+    rs_lit = rs(137) != 0;
+    rs_gloss = rs(29) != 0;
+    sc_on = rs_gloss;
+    tell_stages();
+    tell_places();
+  }
+  // Whether what a stage does with colours (1) or alphas (4) asks for its texture.
+  fn asks(t_n: u32) -> u1 {
+    let op: u32 = stage_state(t_n, 1);
+    return op != 1 && ((op != 3 && (stage_state(t_n, 2) & 15) == 2) || (op != 2 && (stage_state(t_n, 3) & 15) == 2) || op == 13 || op == 15 || op == 22 || op == 23 || (op > 24 && (stage_state(t_n, 26) & 15) == 2));
+  }
+  // The two stages of textures.
+  proc tell_stages() {
+    tx_n = 0;
+    for t_n: u32 in 0..2 {
+      let q: u32 = t_n * TU;
+      let x: u32 = d3[D_TEXTURES + t_n];
+      // A stage whose colour asks for a texture and has none ends them all. (For its alpha, no texture is one that is solid.)
+      if tx_n == t_n && stage_state(t_n, 1) != 1 && (x != 0 || asks(t_n) == 0) {
+        tx_n = t_n + 1;
+        tu[q + T_ON] = x == 0 ? 2 : 1;
+        tu[q + T_OP] = stage_state(t_n, 1);
+        tu[q + T_A1] = stage_state(t_n, 2);
+        tu[q + T_A2] = stage_state(t_n, 3);
+        tu[q + T_OP_A] = stage_state(t_n, 4);
+        tu[q + T_A1_A] = stage_state(t_n, 5);
+        tu[q + T_A2_A] = stage_state(t_n, 6);
+        tu[q + T_A0] = stage_state(t_n, 26);
+        tu[q + T_A0_A] = stage_state(t_n, 27);
+        tu[q + T_FACTOR] = rs(60);
+        tu[q + T_WRAP_U] = min(stage_state(t_n, 13), 4);
+        tu[q + T_WRAP_V] = min(stage_state(t_n, 14), 4);
+        tu[q + T_BORDER] = stage_state(t_n, 15);
+        tu[q + T_MAG] = zext(stage_state(t_n, 16) > 1, 32);
+        tu[q + T_MIN] = zext(stage_state(t_n, 17) > 1, 32);
+        tu[q + T_MIP] = min(stage_state(t_n, 18), 2);
+        tu[q + T_BIAS] = stage_state(t_n, 19);
+        st_from[t_n] = stage_state(t_n, 11);
+        st_turn[t_n] = stage_state(t_n, 24);
+        if x != 0 {
+          var s: u32 = level_of(x, min(max(g32(x + X_LOD), stage_state(t_n, 20)), g32(x + X_LEVELS) - 1));
+          var n: u32 = 0;
+          for l: u32 in 0..12 {
+            if s != 0 {
+              tl_at[(t_n << 4) + l] = g32(s + Y_AT);
+              tl_w[(t_n << 4) + l] = g32(s + Y_W);
+              tl_h[(t_n << 4) + l] = g32(s + Y_H);
+              n = l + 1;
+              s = g32(s + Y_NEXT);
+            }
+          }
+          tu[q + T_LEVELS] = n;
+        }
+      }
+    }
+  }
+  // The matrices, and where lights and the planes that cut are before the eye.
+  proc tell_places() {
+    let v: u32 = mx_at(0);
+    let p: u32 = mx_at(1);
+    for i: u32 in 0..16 {
+      mxs[v + i] = d3[D_MATRICES + i];
+      mxs[p + i] = d3[D_MATRICES + 16 + i];
+      mby[i] = d3[D_MATRICES + 160 + i];
+    }
+    nd_planes = rs(152) & 63;
+    if nd_planes != 0 {
+      join_matrices();
+      for i: u32 in 0..6 {
+        let q: u32 = D_PLANES + (i << 2);
+        let x: u32 = dot3(d3[q], d3[q + 1], d3[q + 2], nm[0], nm[3], nm[6]);
+        let y: u32 = dot3(d3[q], d3[q + 1], d3[q + 2], nm[1], nm[4], nm[7]);
+        let z: u32 = dot3(d3[q], d3[q + 1], d3[q + 2], nm[2], nm[5], nm[8]);
+        gs[G_CLIP + (i << 2)] = x;
+        gs[G_CLIP + (i << 2) + 1] = y;
+        gs[G_CLIP + (i << 2) + 2] = z;
+        gs[G_CLIP + (i << 2) + 3] = f32_sub(d3[q + 3], dot3(x, y, z, mxs[v + 12], mxs[v + 13], mxs[v + 14]));
+      }
+    }
+    if rs_lit == 1 {
+      for i: u32 in 0..D3_LIGHTS {
+        if d3[D_LIGHT_ON + i] == 1 {
+          let q: u32 = D_LIGHTS + i * 26 + 13;
+          for j: u32 in 0..3 {
+            lt[i * 6 + j] = dot4(mxs[v + j], mxs[v + 4 + j], mxs[v + 8 + j], mxs[v + 12 + j], d3[q], d3[q + 1], d3[q + 2], ONE_32);
+            lt[i * 6 + 3 + j] = dot3(mxs[v + j], mxs[v + 4 + j], mxs[v + 8 + j], d3[q + 3], d3[q + 4], d3[q + 5]);
+          }
+          let l: u32 = f32_sqrt(dot3(lt[i * 6 + 3], lt[i * 6 + 4], lt[i * 6 + 5], lt[i * 6 + 3], lt[i * 6 + 4], lt[i * 6 + 5]));
+          if l[30:0] != 0 { for j: u32 in 3..6 { lt[i * 6 + j] = f32_div(lt[i * 6 + j], l); } }
+        }
+      }
+    }
+    times_mb(v);
+    join_matrices();
+    mx_stale = 1;
+    nd_eye = nd_planes != 0 || rs_lit == 1 || fg_on == 1 || (tx_n > 0 && st_from[0] > 0xFFFF) || (tx_n > 1 && st_from[1] > 0xFFFF);
+    // Fog that depends on each dot goes by the depth, or by how far something is when the projection makes it smaller with that.
+    fog_by_w = d3[D_MATRICES + 16 + 3][30:0] != 0 || d3[D_MATRICES + 16 + 7][30:0] != 0 || d3[D_MATRICES + 16 + 11][30:0] != 0 || d3[D_MATRICES + 16 + 15] != ONE_32;
+  }
+  reg fog_by_w: u1;
+
+  // ----- shapes that are drawn --------------------------------------------------------------------------------------
+
+  reg dw_on: u1;
+  reg dw_kind: u32;            // 1 points, 2 lines, 3 lines joined, 4 triangles, 5 triangles each of which has the last edge of the one before, or
+  reg dw_n: u32;               //   (6) all of which have the first corner; how many corners, and the next
+  reg dw_i: u32;
+  reg dw_at: u32;              // where corner 0 is, and from one to the next
+  reg dw_stride: u32;
+  reg dw_numbers: u32;         // where the numbers of the corners are, or 0, and how many bytes each has
+  reg dw_size: u32;
+  reg dw_form: u32;            // what a corner has
+  reg placed: u1;              // corners have their places in the picture already
+  reg fo_normal: u32;          // where in a corner: its normal, its colours, and its places in textures; NEVER: it has none
+  reg fo_colour: u32;
+  reg fo_second: u32;
+  mem fo_places: u32[8];
+  mem fo_many: u32[8];         // and how many numbers these have
+  const PLACE_N: u8[8] = [0, 12, 16, 16, 20, 24, 28, 32];
+  const PAIR_N: u8[4] = [2, 3, 4, 1];
+  proc draw_corners(kind: u32, n: u32, at_n: u32, stride: u32, numbers: u32, size: u32) {
+    if kind == 0 || kind > 6 { give(D3_WRONG); return; }
+    let f: u32 = d3[D_CORNER];
+    if n == 0 { give(0); return; }
+    if at_n == 0 || d3_target == 0 || (f & 14) == 0 { give(D3_WRONG); return; }
+    if d3_stale == 1 || by_direct3d == 0 { tell_direct3d(); }
+    dw_kind = kind;
+    dw_n = kind == 1 ? n : (kind == 2 ? n << 1 : (kind == 3 ? n + 1 : (kind == 4 ? n * 3 : n + 2)));
+    dw_i = 0;
+    dw_at = at_n;
+    dw_stride = stride;
+    dw_numbers = numbers;
+    dw_size = size;
+    dw_form = f;
+    placed = (f & 14) == 4;
+    var p: u32 = zext(PLACE_N[(f >> 1) & 7], 32);
+    fo_normal = f[4] == 1 ? p : NEVER;
+    if f[4] == 1 { p = p + 12; }
+    if f[5] == 1 { p = p + 4; }
+    fo_colour = f[6] == 1 ? p : NEVER;
+    if f[6] == 1 { p = p + 4; }
+    fo_second = f[7] == 1 ? p : NEVER;
+    if f[7] == 1 { p = p + 4; }
+    for i: u32 in 0..8 {
+      let many: u32 = zext(PAIR_N[(f >> (16 + (i << 1))) & 3], 32);
+      fo_places[i] = i < ((f >> 8) & 15) ? p : NEVER;
+      fo_many[i] = many;
+      p = p + (many << 2);
+    }
+    dash_n = 0;
+    dw_on = 1;
+    step = 9;
+  }
+  proc d3_draw_call() {
+    if step == 9 { give(0); return; }
+    match call {
+      D3Device_DrawPrimitive => {
+        let c: u32 = d3[D_CORNERS];
+        if c == 0 { give(D3_WRONG); return; }
+        draw_corners(arg(1), arg(3), g32(c + Z_AT) + arg(2) * d3[D_STRIDE], d3[D_STRIDE], 0, 0);
+      }
+      D3Device_DrawIndexedPrimitive => {
+        let c: u32 = d3[D_CORNERS];
+        let e: u32 = d3[D_NUMBERS];
+        if c == 0 || e == 0 { give(D3_WRONG); return; }
+        let size: u32 = g32(e + Z_FORM) == 101 ? 2 : 4;
+        draw_corners(arg(1), arg(5), g32(c + Z_AT) + d3[D_BASE] * d3[D_STRIDE], d3[D_STRIDE], g32(e + Z_AT) + arg(4) * size, size);
+      }
+      D3Device_DrawPrimitiveUP => { drop_source(); draw_corners(arg(1), arg(2), arg(3), arg(4), 0, 0); }
+      D3Device_DrawIndexedPrimitiveUP => { drop_source(); put_state(D_NUMBERS, 0); draw_corners(arg(1), arg(4), arg(7), arg(8), arg(5), arg(6) == 101 ? 2 : 4); }
+      D3Device_SetVertexShader => { if arg(1)[0] == 1 || arg(1) == 0 { give(D3_WRONG); return; } put_state(D_CORNER, arg(1)); give(0); }
+      D3Device_GetVertexShader => { p32(arg(1), d3[D_CORNER]); give(0); }
+      D3Device_SetStreamSource => { if arg(1) != 0 { give(arg(1) > 15 ? D3_WRONG : 0); return; } put_state(D_CORNERS, arg(2)); put_state(D_STRIDE, arg(3)); give(0); }
+      D3Device_GetStreamSource => {
+        let c: u32 = arg(1) == 0 ? d3[D_CORNERS] : 0;
+        keep_object(c);
+        p32(arg(2), c);
+        p32(arg(3), arg(1) == 0 ? d3[D_STRIDE] : 0);
+        give(0);
+      }
+      D3Device_SetIndices => { put_state(D_NUMBERS, arg(1)); put_state(D_BASE, arg(2)); give(0); }
+      D3Device_GetIndices => { keep_object(d3[D_NUMBERS]); p32(arg(1), d3[D_NUMBERS]); p32(arg(2), d3[D_BASE]); give(0); }
+      D3Device_SetPixelShader => { give(arg(1) == 0 ? 0 : D3_WRONG); }
+      D3Device_GetPixelShader => { p32(arg(1), 0); give(0); }
+      D3Device_CreateVertexShader => { p32(arg(3), 0); give(D3_WRONG); }
+      D3Device_CreatePixelShader => { p32(arg(2), 0); give(D3_WRONG); }
+      _ => { give(D3_WRONG); }
+    }
+  }
+  proc drop_source() { put_state(D_CORNERS, 0); put_state(D_STRIDE, 0); }
+  // The next corner comes, and the shape that it ends is drawn.
+  fn dw_place(i: u32) -> u32 { return dw_kind == 2 || dw_kind == 3 ? i & 1 : (dw_kind == 6 ? (i == 0 ? 0 : 1 + (i & 1)) : (dw_kind == 1 ? 0 : i % 3)); }
+  proc next_corner() {
+    let i: u32 = dw_i;
+    if i == dw_n { dw_on = 0; return; }
+    dw_i = i + 1;
+    let s: u32 = dw_place(i);
+    let n: u32 = dw_numbers == 0 ? i : (dw_size == 2 ? g16(dw_numbers + (i << 1)) : g32(dw_numbers + (i << 2)));
+    direct3d_corner(dw_at + n * dw_stride, s);
+    match dw_kind {
+      1 => { new_shape(1, 1, s, s, s, s, s, 0); }
+      2 => { if i[0] == 1 { dash_n = 0; new_shape(2, 2, 0, 1, 1, 1, 0, 15); } }
+      3 => { if i != 0 { new_shape(2, 2, dw_place(i - 1), s, s, s, dw_place(i - 1), 15); } }
+      4 => { if s == 2 { new_shape(3, 3, 0, 1, 2, 2, 0, 15); } }
+      5 => { if i > 1 { if i[0] == 0 { new_shape(3, 3, dw_place(i - 2), dw_place(i - 1), s, s, dw_place(i - 2), 15); } else { new_shape(3, 3, dw_place(i - 2), s, dw_place(i - 1), s, dw_place(i - 2), 15); } } }
+      _ => { if i > 1 { new_shape(3, 3, 0, dw_place(i - 1), s, s, dw_place(i - 1), 15); } }
+    }
+  }
+  fn part_f(c: u32, i: u32) -> u32 { return f32_mul(f32_from_u32((c >> ((i == 3 ? 3 : 2 - i) << 3)) & 255), 0x3B808081); }    // red, green, blue, alpha of 0xAARRGGBB
+  proc direct3d_corner(p: u32, s: u32) {
+    let v: u32 = s * VW;
+    let x: u32 = g32(p);
+    let y: u32 = g32(p + 4);
+    let z: u32 = g32(p + 8);
+    let c1: u32 = fo_colour == NEVER ? NEVER : g32(p + fo_colour);
+    let c2: u32 = fo_second == NEVER ? 0 : g32(p + fo_second);
+    gv[v + V_EDGE] = 1;
+    gv[v + V_FOG] = ONE_32;
+    gv[v + V_CODE] = 0;
+    nrx = 0;
+    nry = 0;
+    nz = 0;
+    if placed == 1 {
+      let rw_: u32 = g32(p + 12);
+      gv[v + V_PX] = f32_add(x, HALF_32);
+      gv[v + V_PY] = f32_add(y, HALF_32);
+      gv[v + V_PZ] = f32_part(z);
+      gv[v + V_RW] = rw_[30:0] == 0 ? ONE_32 : rw_;
+    } else {
+      for i: u32 in 0..4 { gv[v + i] = dot4(mvp[i], mvp[4 + i], mvp[8 + i], mvp[12 + i], x, y, z, ONE_32); }
+      if nd_eye == 1 {
+        let m: u32 = mx_at(0);
+        for i: u32 in 0..4 { gv[v + V_EYE + i] = dot4(mxs[m + i], mxs[m + 4 + i], mxs[m + 8 + i], mxs[m + 12 + i], x, y, z, ONE_32); }
+        if fo_normal != NEVER {
+          let ax: u32 = g32(p + fo_normal);
+          let ay: u32 = g32(p + fo_normal + 4);
+          let az: u32 = g32(p + fo_normal + 8);
+          nrx = dot3(nm[0], nm[3], nm[6], ax, ay, az);
+          nry = dot3(nm[1], nm[4], nm[7], ax, ay, az);
+          nz = dot3(nm[2], nm[5], nm[8], ax, ay, az);
+          if rs(143) != 0 {
+            let l: u32 = f32_sqrt(dot3(nrx, nry, nz, nrx, nry, nz));
+            if l[30:0] != 0 { nrx = f32_div(nrx, l); nry = f32_div(nry, l); nz = f32_div(nz, l); }
+          }
+        }
+      }
+    }
+    if rs_lit == 1 && placed == 0 { light_direct3d(v, c1, c2); }
+    else {
+      for i: u32 in 0..4 { gv[v + V_COLOUR + i] = part_f(c1, i); }
+      for i: u32 in 0..3 { gv[v + V_SECOND + i] = part_f(c2, i); }
+    }
+    for t_n: u32 in 0..2 { if t_n < tx_n { place_direct3d(p, v, t_n, t_n == 0 ? V_TEX : V_TEX2); } }
+    if fg_on == 1 {
+      if fg_by_dot == 1 {
+        let w: u32 = placed == 1 ? f32_div(ONE_32, gv[v + V_RW]) : gv[v + 3];
+        gv[v + V_FOG] = fog_by_w == 1 ? w : (placed == 1 ? z : f32_add(vp_near, f32_mul(vp_deep, f32_div(gv[v + 2], w))));
+      } else if placed == 1 || rs(140) == 0 { gv[v + V_FOG] = f32_mul(f32_from_u32(c2 >> 24), 0x3B808081); }
+      else {
+        let ex: u32 = gv[v + V_EYE];
+        let ey: u32 = gv[v + V_EYE + 1];
+        let ez: u32 = gv[v + V_EYE + 2];
+        gv[v + V_FOG] = fog_left(rs(48) != 0 ? f32_sqrt(dot3(ex, ey, ez, ex, ey, ez)) : ez & 0x7FFFFFFF);
+      }
+    }
+    if placed == 0 { gv[v + V_CODE] = code_of(v); }
+  }
+  // The place of a corner in the texture of a stage.
+  proc place_direct3d(p: u32, v: u32, t_n: u32, to: u32) {
+    let from: u32 = st_from[t_n];
+    var a: u32 = 0;
+    var b: u32 = 0;
+    var c: u32 = 0;
+    var d: u32 = 0;
+    if from < 0x10000 {
+      let q: u32 = fo_places[from & 7];
+      if q != NEVER {
+        let many: u32 = fo_many[from & 7];
+        // After the last of the numbers comes 1.
+        a = g32(p + q);
+        b = many > 1 ? g32(p + q + 4) : ONE_32;
+        c = many > 2 ? g32(p + q + 8) : (many == 2 ? ONE_32 : 0);
+        d = many > 3 ? g32(p + q + 12) : (many == 3 ? ONE_32 : 0);
+      }
+    } else if placed == 0 {
+      d = ONE_32;
+      if from[17:16] == 2 { a = gv[v + V_EYE]; b = gv[v + V_EYE + 1]; c = gv[v + V_EYE + 2]; }
+      else if from[17:16] == 1 { a = nrx; b = nry; c = nz; }
+      else {
+        // The direction in which a mirror throws the eye's look back.
+        let l: u32 = f32_sqrt(dot3(gv[v + V_EYE], gv[v + V_EYE + 1], gv[v + V_EYE + 2], gv[v + V_EYE], gv[v + V_EYE + 1], gv[v + V_EYE + 2]));
+        let ux: u32 = f32_div(gv[v + V_EYE], l);
+        let uy: u32 = f32_div(gv[v + V_EYE + 1], l);
+        let uz: u32 = f32_div(gv[v + V_EYE + 2], l);
+        let twice: u32 = f32_mul(0x40000000, dot3(nrx, nry, nz, ux, uy, uz));
+        a = f32_sub(ux, f32_mul(twice, nrx));
+        b = f32_sub(uy, f32_mul(twice, nry));
+        c = f32_sub(uz, f32_mul(twice, nz));
+      }
+    }
+    let moved: u32 = st_turn[t_n];
+    if (moved & 7) != 0 && placed == 0 {
+      let m: u32 = D_MATRICES + ((2 + t_n) << 4);
+      let a0: u32 = a;
+      let b0: u32 = b;
+      let c0: u32 = c;
+      a = dot4(d3[m], d3[m + 4], d3[m + 8], d3[m + 12], a0, b0, c0, d);
+      b = dot4(d3[m + 1], d3[m + 5], d3[m + 9], d3[m + 13], a0, b0, c0, d);
+      c = dot4(d3[m + 2], d3[m + 6], d3[m + 10], d3[m + 14], a0, b0, c0, d);
+      d = dot4(d3[m + 3], d3[m + 7], d3[m + 11], d3[m + 15], a0, b0, c0, d);
+    }
+    gv[v + to] = a;
+    gv[v + to + 1] = b;
+    gv[v + to + 2] = c;
+    gv[v + to + 3] = moved[8] == 1 ? ((moved & 7) == 4 ? d : ((moved & 7) == 2 ? b : c)) : ONE_32;
+  }
+  // The colours that lights give a corner whose own colours are c1 and c2.
+  fn colour_from(way: u32, c1: u32, c2: u32, material: u32, i: u32) -> u32 {
+    if rs(141) != 0 && way == 1 && fo_colour != NEVER { return part_f(c1, i); }
+    if rs(141) != 0 && way == 2 && fo_second != NEVER { return part_f(c2, i); }
+    return d3[D_MATERIAL + material + i];
+  }
+  proc light_direct3d(v: u32, c1: u32, c2: u32) {
+    for i: u32 in 0..8 { lc[i] = 0; }
+    mem_ambient(1);
+    for l: u32 in 0..D3_LIGHTS { if d3[D_LIGHT_ON + l] == 1 { shine(v, l); } }
+    for i: u32 in 0..3 {
+      let own_a: u32 = colour_from(rs(147), c1, c2, 4, i);
+      let own_d: u32 = colour_from(rs(145), c1, c2, 0, i);
+      let own_e: u32 = colour_from(rs(148), c1, c2, 12, i);
+      gv[v + V_COLOUR + i] = f32_part(f32_add(f32_add(own_e, f32_mul(own_a, la[i])), f32_mul(own_d, lc[i])));
+      gv[v + V_SECOND + i] = f32_part(f32_mul(colour_from(rs(146), c1, c2, 8, i), lc[4 + i]));
+    }
+    gv[v + V_COLOUR + 3] = f32_part(colour_from(rs(145), c1, c2, 0, 3));
+  }
+  mem la: u32[3];                      // the light that comes from all sides
+  proc mem_ambient(on: u1) { for i: u32 in 0..3 { la[i] = on == 1 ? part_f(rs(139), i) : 0; } }
+  proc shine(v: u32, l: u32) {
+    let q: u32 = D_LIGHTS + l * 26;
+    let kind: u32 = d3[q];
+    var x: u32 = f32_neg(lt[l * 6 + 3]);
+    var y: u32 = f32_neg(lt[l * 6 + 4]);
+    var z: u32 = f32_neg(lt[l * 6 + 5]);
+    let ex: u32 = gv[v + V_EYE];
+    let ey: u32 = gv[v + V_EYE + 1];
+    let ez: u32 = gv[v + V_EYE + 2];
+    var much: u32 = ONE_32;
+    if kind != 3 {
+      x = f32_sub(lt[l * 6], ex);
+      y = f32_sub(lt[l * 6 + 1], ey);
+      z = f32_sub(lt[l * 6 + 2], ez);
+      let far: u32 = f32_sqrt(dot3(x, y, z, x, y, z));
+      if f32_lt(d3[q + 19], far) == 1 { return; }
+      if far[30:0] != 0 { x = f32_div(x, far); y = f32_div(y, far); z = f32_div(z, far); }
+      much = f32_div(ONE_32, f32_add(d3[q + 21], f32_mul(far, f32_add(d3[q + 22], f32_mul(far, d3[q + 23])))));
+      if kind == 2 {
+        // All of it within one cone, nothing beyond another.
+        let along: u32 = f32_neg(dot3(x, y, z, lt[l * 6 + 3], lt[l * 6 + 4], lt[l * 6 + 5]));
+        let inner: u32 = f32_from_f64(f64_cos(f64_from_f32(f32_mul(d3[q + 24], HALF_32))));
+        let outer: u32 = f32_from_f64(f64_cos(f64_from_f32(f32_mul(d3[q + 25], HALF_32))));
+        if f32_lt(outer, along) == 0 { return; }
+        if f32_lt(inner, along) == 0 { let part_n: u32 = f32_div(f32_sub(along, outer), f32_sub(inner, outer)); much = f32_mul(much, d3[q + 20] == ONE_32 ? part_n : f32_pow(part_n, d3[q + 20])); }
+      }
+    }
+    for i: u32 in 0..3 { la[i] = f32_add(la[i], f32_mul(much, d3[q + 9 + i])); }
+    let nl: u32 = dot3(nrx, nry, nz, x, y, z);
+    if f32_lt(0, nl) == 0 { return; }
+    for i: u32 in 0..3 { lc[i] = f32_add(lc[i], f32_mul(much, f32_mul(nl, d3[q + 1 + i]))); }
+    if rs_gloss == 0 { return; }
+    var hx: u32 = x;
+    var hy: u32 = y;
+    var hz: u32 = f32_sub(z, ONE_32);
+    if rs(142) != 0 {
+      let el: u32 = f32_sqrt(dot3(ex, ey, ez, ex, ey, ez));
+      hx = f32_sub(x, f32_div(ex, el));
+      hy = f32_sub(y, f32_div(ey, el));
+      hz = f32_sub(z, f32_div(ez, el));
+    }
+    let nh: u32 = f32_div(dot3(nrx, nry, nz, hx, hy, hz), f32_sqrt(dot3(hx, hy, hz, hx, hy, hz)));
+    if f32_lt(0, nh) == 0 { return; }
+    let gloss: u32 = f32_mul(much, f32_pow(nh, d3[D_MATERIAL + 16]));
+    for i: u32 in 0..3 { lc[4 + i] = f32_add(lc[4 + i], f32_mul(gloss, d3[q + 5 + i])); }
+  }
+}

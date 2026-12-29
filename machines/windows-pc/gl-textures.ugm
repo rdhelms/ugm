@@ -717,6 +717,8 @@ extend windows_pc {
     pt_smooth = gs[G_POINT_SMOOTH][0];
     near_zero = 0;
     by_direct3d = 0;
+    ra_form = 0;
+    placed = 0;
     let two: u32 = 0x3F000000;
     // Windows' OpenGL makes the view smaller by 1/256 of a dot at each edge.
     let half_w: u32 = f32_mul(f32_from_i32(gs[G_VIEWPORT + 2]), two);
@@ -732,6 +734,10 @@ extend windows_pc {
     fg_by_dot = gs[G_HINTS + 4] == 0x1102;
     tx_nicest = gs[G_HINTS] == 0x1102;
     fg_on = gs[G_FOG][0] & (fg_by_dot == 1 || gl_texture != 0);
+    fog_way = gs[G_FOG_MODE];
+    fog_from = gs[G_FOG_START];
+    fog_to = gs[G_FOG_END];
+    fog_thick = gs[G_FOG_DENSITY];
     fg_fine = 0;
     for i: u32 in 0..3 { fg_fine = fg_fine | (zext(f32_int(f32_mul(f32_part(gs[G_FOG_COLOR + i]), 0x477F0000)), 64) << ((2 - i) << 4)); }
   }
@@ -841,6 +847,7 @@ extend windows_pc {
     if got == NEVER { return; }
     ra_colours = got;
     ra_pitch = w;
+    ra_deep_pitch = w;
     if gl_depths != 0 { take_video(w * h); ra_depths = got; }
     gl_wide = w;
     gl_tall = h;

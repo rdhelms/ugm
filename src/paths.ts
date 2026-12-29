@@ -226,6 +226,7 @@ export class Recorder {
   private acts: Act[] = [];
   private readonly learned: Node[] = []; // the nodes that tests have shown to be constants, in order
   private step = 0;
+  private readonly slices = new Map<number, Node>(); // the bits taken of values computed from two others, by value, lowest bit and width
 
   constructor(host: PathHost, from: Source) {
     this.host = host;
@@ -363,20 +364,14 @@ export class Recorder {
           if (lo + n + w <= a.w) return this.slice(a.a!, lo + n, w);
         }
         break;
-      case 'add': case 'sub': case 'mul':
-        if (lo === 0) return this.bin(a.op, this.slice(a.a!, 0, w), this.slice(a.b!, 0, w));
-        break;
-      case 'and': case 'or': case 'xor': {
-        const x = this.slice(a.a!, lo, w);
-        const y = this.slice(a.b!, lo, w);
-        if (isC(x) || isC(y) || (x.op !== 'slice' && y.op !== 'slice') || w === 1) return this.bin(a.op, x, y);
-        break;
-      }
-      case 'mux': {
-        const x = this.slice(a.b!, lo, w);
-        const y = this.slice(a.c!, lo, w);
-        if (isC(x) || isC(y) || this.same(x, y)) return this.mux(a.a!, x, y);
-        break;
+      case 'add': case 'sub': case 'mul': case 'and': case 'or': case 'xor': case 'mux': {
+        // Kept, as a value that many others are computed from, each from two of them, would be come to in very many ways.
+        const key = (a.id * 64 + lo) * 65 + w;
+        const kept = this.slices.get(key);
+        if (kept) return this.now(kept);
+        const x = this.sliceOfTwo(a, lo, w) ?? this.node('slice', w, v, can, a, null, null, lo);
+        this.slices.set(key, x);
+        return x;
       }
       case 'load':
         // Whole elements of a load of several.
@@ -384,6 +379,19 @@ export class Recorder {
         break;
     }
     return this.node('slice', w, v, can, a, null, null, lo);
+  }
+
+  // The same of a value computed from two, when it is computed from bits of these; or null.
+  private sliceOfTwo(a: Node, lo: number, w: number): Node | null {
+    if (a.op === 'mux') {
+      const x = this.slice(a.b!, lo, w);
+      const y = this.slice(a.c!, lo, w);
+      return isC(x) || isC(y) || this.same(x, y) ? this.mux(a.a!, x, y) : null;
+    }
+    if (a.op === 'add' || a.op === 'sub' || a.op === 'mul') return lo === 0 ? this.bin(a.op, this.slice(a.a!, 0, w), this.slice(a.b!, 0, w)) : null;
+    const x = this.slice(a.a!, lo, w);
+    const y = this.slice(a.b!, lo, w);
+    return isC(x) || isC(y) || (x.op !== 'slice' && y.op !== 'slice') || w === 1 ? this.bin(a.op as I.BinOp, x, y) : null;
   }
 
   private same(x: Node, y: Node): boolean {

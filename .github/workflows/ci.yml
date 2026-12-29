@@ -460,7 +460,7 @@ jobs:
       - *corpus-upload
 
   # The programs that machines/windows-pc is compared with Microsoft's Windows by, on that Windows: what they tell there is
-  # still what checks/windows-results.ts and checks/windows-gl-results.ts have.
+  # still what checks/windows-results.ts, windows-gl-results.ts and windows-d3d-results.ts have.
   windows:
     needs: checked
     if: needs.checked.outputs.run == '' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')

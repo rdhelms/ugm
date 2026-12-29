@@ -1,0 +1,233 @@
+// A sound module that plays what it is told in MIDI (MIDI 1.0), with the instruments of General MIDI. Its notes are made as the
+// sound chips of cards and phones made theirs: one sine wave shifts the phase of another one (frequency modulation). No maker's
+// module is described: the sound of each instrument is UGM's own.
+
+const MIDI_QUARTER: u16[256] = [ // sin((k + 0.5) / 1024 of a turn), times 32767
+  101, 302, 503, 704, 905, 1106, 1307, 1507, 1708, 1909, 2110, 2310, 2511, 2711, 2911, 3112,
+  3312, 3512, 3712, 3911, 4111, 4310, 4509, 4708, 4907, 5106, 5305, 5503, 5701, 5899, 6096, 6294,
+  6491, 6688, 6885, 7081, 7277, 7473, 7669, 7864, 8059, 8254, 8448, 8642, 8836, 9030, 9223, 9416,
+  9608, 9800, 9992, 10183, 10374, 10564, 10754, 10944, 11133, 11322, 11511, 11699, 11886, 12074, 12260, 12446,
+  12632, 12817, 13002, 13187, 13370, 13554, 13736, 13919, 14101, 14282, 14462, 14643, 14822, 15001, 15180, 15358,
+  15535, 15712, 15888, 16063, 16238, 16413, 16586, 16759, 16932, 17104, 17275, 17445, 17615, 17784, 17953, 18121,
+  18288, 18454, 18620, 18785, 18950, 19113, 19276, 19438, 19600, 19761, 19921, 20080, 20238, 20396, 20553, 20709,
+  20865, 21019, 21173, 21326, 21479, 21630, 21781, 21930, 22079, 22227, 22375, 22521, 22667, 22812, 22956, 23099,
+  23241, 23382, 23522, 23662, 23801, 23938, 24075, 24211, 24346, 24480, 24613, 24746, 24877, 25007, 25137, 25265,
+  25393, 25519, 25645, 25770, 25893, 26016, 26138, 26259, 26378, 26497, 26615, 26732, 26848, 26962, 27076, 27189,
+  27300, 27411, 27521, 27629, 27737, 27843, 27949, 28053, 28157, 28259, 28360, 28460, 28560, 28658, 28755, 28850,
+  28945, 29039, 29131, 29223, 29313, 29403, 29491, 29578, 29664, 29749, 29832, 29915, 29997, 30077, 30156, 30234,
+  30311, 30387, 30462, 30535, 30607, 30679, 30749, 30818, 30885, 30952, 31017, 31082, 31145, 31206, 31267, 31327,
+  31385, 31442, 31498, 31553, 31607, 31659, 31710, 31760, 31809, 31857, 31903, 31949, 31993, 32036, 32077, 32118,
+  32157, 32195, 32232, 32267, 32302, 32335, 32367, 32397, 32427, 32455, 32482, 32508, 32533, 32556, 32578, 32599,
+  32619, 32637, 32655, 32671, 32685, 32699, 32711, 32722, 32732, 32741, 32748, 32755, 32759, 32763, 32766, 32767,
+];
+const MIDI_STEPS: u32[12] = [ // how far a wave of the notes 116 to 127 turns in a sample at 44,100 Hz: 2^32 is once around
+  647154683, 685636503, 726406571, 769600953, 815363807, 863847862,
+  915214929, 969636441, 1027294024, 1088380105, 1153098554, 1221665363,
+];
+// How each family of eight instruments of General MIDI sounds, and then the drums: how many turns the second wave makes in one of the first, in
+// halves; how much it shifts it; how fast that fades (2^this samples to a third; 31: it does not); how many samples the note takes to begin,
+// divided by 16; how fast it fades; and how fast it ends.
+const MIDI_VOICES: u8[120] = [
+  2, 60, 13, 1, 15, 11,    7, 40, 12, 1, 14, 12,    4, 24, 31, 4, 31, 9,     6, 50, 11, 1, 14, 11,
+  1, 70, 13, 1, 15, 10,    2, 40, 31, 160, 31, 12,  2, 34, 31, 100, 31, 12,  2, 90, 31, 40, 31, 10,
+  4, 60, 31, 30, 31, 10,   4, 14, 31, 50, 31, 10,   4, 80, 31, 2, 31, 9,     2, 50, 31, 220, 31, 13,
+  3, 60, 14, 60, 16, 12,   6, 60, 12, 1, 14, 11,    7, 70, 11, 1, 12, 11,    5, 120, 13, 20, 14, 12,
+  1, 0, 12, 1, 12, 11,     3, 120, 11, 1, 11, 10,   5, 200, 13, 1, 9, 9,     5, 200, 14, 1, 13, 13
+];
+
+component midi_module(PORTS: u32 = 1, NOTES: u32 = 32, PIECE: u32 = 4) { // it makes PIECE of its NOTES notes in a tick
+  const CHANNELS: u32 = PORTS * 16;
+  // What it is told waits here: a message is the port that it comes to (31..24), its first byte (23..16) and the two others. Whoever
+  // writes one at said_to counts that on. 0xFF, a reset, ends the notes of a port and gives its channels what they begin with.
+  mem said: u32[256];
+  reg said_to: u8;
+  mem port_l: u17[PORTS];        // how loud each port is on the left and on the right: 65536 is as loud as can be
+  mem port_r: u17[PORTS];
+  reg task: u1;                  // 1 is written to have the next of 44,100 samples in a second made, and is 0 again when it is there:
+  reg left: u32;
+  reg right: u32;
+
+  reg said_from: u8;
+  mem c_voice: u7[CHANNELS];
+  mem c_loud: u7[CHANNELS];
+  mem c_more: u7[CHANNELS];      // the expression, which is another loudness
+  mem c_side: u7[CHANNELS];      // 0: left, 64: the middle, 127: right
+  mem c_bend: u14[CHANNELS];
+  mem c_reach: u7[CHANNELS];     // by how many half tones the pitch can be bent
+  mem c_asked: u14[CHANNELS];    // the parameter that data entry is for; 0 is that number of half tones
+  mem c_held: u1[CHANNELS];      // by the pedal
+
+  mem n_channel: u12[NOTES];
+  mem n_note: u7[NOTES];
+  mem n_on: u2[NOTES];           // 0: silent, 1: held, 2: held by the pedal alone, 3: it ends
+  mem n_kind: u8[NOTES];         // its place in MIDI_VOICES
+  mem n_loud: u16[NOTES];
+  mem n_age: u32[NOTES];
+  mem n_phase: u32[NOTES];
+  mem n_second: u32[NOTES];
+  mem n_step: u32[NOTES];
+  mem n_level: u32[NOTES];       // up to 2^28
+  mem n_shift: u32[NOTES];       // the same, of the second wave
+  reg turn: u32;
+  reg sum_l: u32;
+  reg sum_r: u32;
+  reg noise: u32;
+
+  fn wave(phase: u32) -> u32 {
+    let k: u10 = phase[31:22];
+    let v: u32 = zext(MIDI_QUARTER[k[8] == 1 ? ~k[7:0] : k[7:0]], 32);
+    return k[9] == 1 ? 0 - v : v;
+  }
+  fn step_of(note: u32) -> u32 { let n: u32 = note + 4; return n > 131 ? MIDI_STEPS[11] : MIDI_STEPS[n % 12] >> (10 - n / 12)[4:0]; }
+  fn pitch(note: u7, c: u32) -> u32 {
+    // In 256 parts of a half tone.
+    let p: u32 = (zext(note, 32) << 8) + sar(zext(c_reach[c], 32) * (zext(c_bend[c], 32) - 8192), 5);
+    if p[31] == 1 { return step_of(0); }
+    let here: u32 = step_of(p >> 8);
+    return here + ((step_of((p >> 8) + 1) - here) >> 8) * (p & 255);
+  }
+  proc end_note(k: u32, held: u1) { n_on[k] = held == 1 ? 2 : 3; }
+  proc begin_note(c: u32, note: u7, hard: u7) {
+    // A place that is silent, or else the one where least is heard, of those that end first.
+    var best: u32 = 0;
+    var least_heard: u32 = 0xFFFFFFFF;
+    for i: u32 in 0..NOTES {
+      let much: u32 = n_on[i] == 0 ? 0 : (n_on[i] == 3 ? n_level[i] : n_level[i] | 0x40000000);
+      if much < least_heard { least_heard = much; best = i; }
+    }
+    var kind: u32 = zext(c_voice[c][6:3], 32);
+    var step: u32 = pitch(note, c);
+    if c[3:0] == 9 {
+      match note {
+        35 | 36 => { kind = 16; step = step_of(38); }
+        41 | 43 | 45 | 47 | 48 | 50 | 60 | 61 | 62 | 63 | 64 => { kind = 16; step = step_of(zext(note, 32) + 4); }
+        37 | 38 | 39 | 40 => { kind = 17; step = step_of(55); }
+        42 | 44 | 54 | 69 | 70 => { kind = 18; }
+        46 | 49 | 51 | 52 | 53 | 55 | 57 | 59 => { kind = 19; }
+        _ => { kind = 14; step = step_of(zext(note, 32) + 12); }
+      }
+    }
+    n_channel[best] = c[11:0];
+    n_note[best] = note;
+    n_on[best] = 1;
+    n_kind[best] = (kind * 6)[7:0];
+    n_loud[best] = zext(hard, 16) * zext(hard, 16);
+    n_age[best] = 0;
+    n_phase[best] = 0;
+    n_second[best] = 0;
+    n_step[best] = step;
+    n_level[best] = 0;
+    n_shift[best] = 0x10000000;
+  }
+  proc bent(c: u32) { for i: u32 in 0..NOTES { if n_on[i] != 0 && n_channel[i] == c[11:0] && c[3:0] != 9 { n_step[i] = pitch(n_note[i], c); } } }
+  proc control(c: u32, a: u7, b: u7) {
+    match a {
+      6 => { if c_asked[c] == 0 { c_reach[c] = b; bent(c); } }
+      7 => { c_loud[c] = b; }
+      10 => { c_side[c] = b; }
+      11 => { c_more[c] = b; }
+      64 => {
+        c_held[c] = b[6];
+        if b[6] == 0 { for i: u32 in 0..NOTES { if n_on[i] == 2 && n_channel[i] == c[11:0] { end_note(i, 0); } } }
+      }
+      98 | 99 => { c_asked[c] = 0x3FFF; }
+      100 => { c_asked[c][6:0] = b; }
+      101 => { c_asked[c][13:7] = b; }
+      120 | 123 => { for i: u32 in 0..NOTES { if n_on[i] != 0 && n_channel[i] == c[11:0] { end_note(i, 0); } } }
+      121 => { c_more[c] = 127; c_bend[c] = 8192; c_held[c] = 0; c_asked[c] = 0x3FFF; }
+      _ => { }
+    }
+  }
+  proc reset(port: u32) {
+    for i: u32 in 0..NOTES { if n_on[i] != 0 && n_channel[i][11:4] == port[7:0] { end_note(i, 0); } }
+    for i: u32 in 0..16 {
+      let c: u32 = (port << 4) + i;
+      c_voice[c] = 0;
+      c_loud[c] = 100;
+      c_more[c] = 127;
+      c_side[c] = 64;
+      c_bend[c] = 8192;
+      c_reach[c] = 2;
+      c_asked[c] = 0x3FFF;
+      c_held[c] = 0;
+    }
+  }
+  proc message(m: u32) {
+    let c: u32 = zext(cat(m[31:24], m[19:16]), 32);
+    let a: u7 = m[14:8];
+    let b: u7 = m[6:0];
+    match m[23:20] {
+      8 | 9 => {
+        if m[23:20] == 9 && b != 0 { begin_note(c, a, b); }
+        else { for i: u32 in 0..NOTES { if n_on[i] == 1 && n_channel[i] == c[11:0] && n_note[i] == a { end_note(i, c_held[c]); } } }
+      }
+      11 => { control(c, a, b); }
+      12 => { c_voice[c] = a; }
+      14 => { c_bend[c] = cat(b, a); bent(c); }
+      15 => { if m[19:16] == 15 { reset(zext(m[31:24], 32)); } }
+      _ => { }
+    }
+  }
+
+  // One sample of note k, added to the sums.
+  proc sound_note(k: u32) {
+    if n_on[k] == 0 { return; }
+    let v: u32 = zext(n_kind[k], 32);
+    let c: u32 = zext(n_channel[k], 32);
+    let age: u32 = n_age[k];
+    n_age[k] = age + 1;
+    var level: u32 = n_level[k];
+    if n_on[k] == 3 {
+      level = level - (level >> MIDI_VOICES[v + 5][4:0]) - 1;
+      if level < 0x8000 || level[31] == 1 { n_on[k] = 0; return; }
+    } else if age < zext(MIDI_VOICES[v + 3], 32) << 4 {
+      level = level + 0x1000000 / zext(MIDI_VOICES[v + 3], 32);
+      if level > 0x10000000 { level = 0x10000000; }
+    } else {
+      level = level - (level >> MIDI_VOICES[v + 4][4:0]);
+      if level < 0x8000 { n_on[k] = 0; return; }
+    }
+    n_level[k] = level;
+    var o: u32 = 0;
+    if v >= 108 {
+      // Noise without its low parts.
+      let hiss: u32 = sext(noise[15:0], 32);
+      o = sar(hiss - n_shift[k], 1);
+      n_shift[k] = hiss;
+    } else {
+      let shift: u32 = n_shift[k];
+      n_shift[k] = shift - (shift >> MIDI_VOICES[v + 2][4:0]);
+      let by: u32 = sar(wave(n_second[k]), 6) * sar(shift, 18) * zext(MIDI_VOICES[v + 1], 32);
+      o = wave(n_phase[k] + (by << 4));
+      if v == 102 { o = sar(o, 1) + sar(sext(noise[15:0], 32), 1); }
+      n_phase[k] = n_phase[k] + n_step[k];
+      n_second[k] = n_second[k] + (n_step[k] >> 1) * zext(MIDI_VOICES[v], 32);
+      if v == 96 { n_step[k] = n_step[k] - (n_step[k] >> 12); }
+    }
+    // Times how loud the note, its channel and its port are, each up to 2^14.
+    let much: u32 = ((zext(n_loud[k], 32) * zext(c_loud[c], 32)) >> 7) * zext(c_more[c], 32) >> 7;
+    let side: u32 = zext(c_side[c], 32);
+    let port: u32 = c >> 4;
+    let now: u32 = sar(o * (level >> 13), 15);
+    sum_l = sum_l + sar(now * ((much * ((side > 64 ? 127 - side : 63) * (zext(port_l[port], 32) >> 2) / 63)) >> 14), 15);
+    sum_r = sum_r + sar(now * ((much * ((side < 64 ? side : 64) * (zext(port_r[port], 32) >> 2) >> 6)) >> 14), 15);
+  }
+
+  tick {
+    for i: u32 in 0..64 {
+      if said_from != said_to { message(said[said_from]); said_from = said_from + 1; }
+    }
+    if task == 1 {
+      noise = noise == 0 ? 0x1234567 : cat(noise[30:0], noise[31] ^ noise[21] ^ noise[1] ^ noise[0]);
+      for i: u32 in 0..PIECE { sound_note(turn + i); }
+      if turn + PIECE >= NOTES {
+        turn = 0;
+        left = sum_l;
+        right = sum_r;
+        sum_l = 0;
+        sum_r = 0;
+        task = 0;
+      } else { turn = turn + PIECE; }
+    }
+  }
+}

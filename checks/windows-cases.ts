@@ -2,6 +2,7 @@
 // windows-program.ts, whose calls are written here or made at random from fixed sequences.
 
 import { LIBRARY } from './windows-library-cases.ts';
+import { SOUND } from './windows-sound-cases.ts';
 import { chance, halves, joined, noise, Program, wide, words, type Argument, type Chance, type Sheet, type There } from './windows-program.ts';
 
 const signed = (v: number): number => v >>> 0;
@@ -1206,7 +1207,7 @@ const more: Sheet = {
 };
 
 export const SHEETS: Sheet[] = [
-  ...[1, 2, 3, 4].map(drawing), ...[1, 2, 3, 4].map(copying), regions, places, palettes, texts, files, memory, windows, messages, controls, pictures, hooks, languages, lists, more, ...LIBRARY,
+  ...[1, 2, 3, 4].map(drawing), ...[1, 2, 3, 4].map(copying), regions, places, palettes, texts, files, memory, windows, messages, controls, pictures, hooks, languages, lists, more, ...LIBRARY, ...SOUND,
 ];
 export function program(sheet: Sheet, libraries: Map<string, string>): Program {
   const p = new Program(libraries);
