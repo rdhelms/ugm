@@ -1,7 +1,7 @@
 // What the library asks of the machine itself: %name(...), with up to eight arguments. The names stand in names.ugm.
 
 extend javascript {
-  in time: u64;                   // milliseconds since 1970, a binary64
+  in time: u64;                   // milliseconds since 1970, a binary64; programs see whole ones
   in steps_time: u64;             // milliseconds since the start, a binary64
   // The text that the embedder gives, in UTF-8: %given makes a string of a part of it.
   const GIVEN: u32 = 4194304;
@@ -70,7 +70,7 @@ extend javascript {
       Q_keep => { kept[x[5:0]] = y; }
       Q_wake_up => { set(a, obj(global_object)); }
       Q_ask => { asked = x[7:0]; ask_at = base + 1; asked_n = n - 1; ask_to = a; doing = ASK; }
-      Q_now => { set(a, x == TRUE ? steps_time : time); }
+      Q_now => { set(a, x == TRUE ? steps_time : f64_whole(time, 1)); }
       Q_new_symbol => {                                                                 // (description, type)
         room(4);
         if short == 1 { no_room(); return; }
@@ -96,7 +96,7 @@ extend javascript {
   }
   proc begin_compile_value(v: u64, a: u32, kind: u3) {
     flatten(v[31:0]);
-    begin_compile(flat, a, kind, 0);
+    begin_compile(flat, a, kind, kind == 5 ? eval_strict : 0);
   }
   proc look_own(a: u32, p: u32, k: u64, what: u32) {
     to_key(k);

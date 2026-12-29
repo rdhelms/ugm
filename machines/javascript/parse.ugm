@@ -282,15 +282,6 @@ extend javascript {
     v_first[h] = var_n;
     var_now = var_n;
   }
-  // The scope that a `var` belongs to.
-  fn var_scope(from: u32) -> u32 {
-    var s: u32 = from;
-    for i: u32 in 0..SCOPES {
-      if sc_kind[s] == S_FUNCTION || sc_kind[s] == S_PROGRAM { return s; }
-      s = sc_parent[s];
-    }
-    return s;
-  }
   reg odd_function: u1;           // the function that is declared is async or a generator
   proc declare(name: u32, kind: u8) {
     if name == A_eval || name == A_arguments {
@@ -301,15 +292,14 @@ extend javascript {
       // No block between may have the name.
       var s: u32 = scope;
       for i: u32 in 0..SCOPES {
-        if sc_kind[s] == S_FUNCTION || sc_kind[s] == S_PROGRAM {
-          find_var(s, name);
+        find_var(s, name);
+        if (sc_kind[s] == S_FUNCTION || sc_kind[s] == S_PROGRAM) && (var_now != 0 || lets_out(s) == 0) {
           if var_now == 0 { add_var(s, name, V_VAR); }
           else if v_kind[var_now - 1] >= V_LET && v_kind[var_now - 1] <= V_CLASS { mistake(M_TWICE); }
           else if v_kind[var_now - 1] == V_IMPORT || (v_kind[var_now - 1] == V_FUNCTION && fn_now == module_fn) { mistake(M_TWICE); }
           if exporting == 1 && s == module_scope { add_export(name, name); }
           return;
         }
-        find_var(s, name);
         if var_now != 0 && v_kind[var_now - 1] != V_CATCH { mistake(M_TWICE); return; }
         s = sc_parent[s];
       }
@@ -799,7 +789,7 @@ extend javascript {
           advance();
           if tok != T_NAME || tok_atom != A_target || tok_odd == 1 { mistake(M_TOKEN); return; }
           advance();
-          if fn_marks[own_function(fn_now)] & OF_PROGRAM != 0 || own_function(fn_now) == module_fn { mistake(M_TOKEN); }
+          if fn_marks[own_function(fn_now)] & OF_PROGRAM != 0 || (module_fn != 0 && own_function(fn_now) == module_fn) { mistake(M_TOKEN); }
           name_node(A_new_target);
           leave();
           return;
@@ -2160,7 +2150,7 @@ extend javascript {
     var s: u32 = sc_parent[scope];
     for i: u32 in 0..SCOPES {
       find_var(s, name);
-      if sc_kind[s] == S_FUNCTION || sc_kind[s] == S_PROGRAM {
+      if (sc_kind[s] == S_FUNCTION || sc_kind[s] == S_PROGRAM) && (var_now != 0 || lets_out(s) == 0) {
         if var_now == 0 { add_var(s, name, V_VAR); }
         else if v_kind[var_now - 1] >= V_LET && v_kind[var_now - 1] <= V_CLASS { return; }
         else if v_kind[var_now - 1] == V_PARAM { return; }
@@ -2587,7 +2577,7 @@ extend javascript {
         let g: u32 = sc_fn[s];
         if name == A_arguments && k == S_FUNCTION && fn_how[g] & HOW_FIELDS != 0 { mistake(M_NAME); return; }
         if var_now != 0 && n_op[n] & BY_VAR != 0 && ((v_kind[var_now - 1] >= V_LET && v_kind[var_now - 1] <= V_CLASS) || (k == S_BLOCK && v_kind[var_now - 1] == V_FUNCTION)) { mistake(M_TWICE); return; }
-        if var_now == 0 && k == S_FUNCTION && fn_marks[g] & ARROW == 0 && g != module_fn {
+        if var_now == 0 && k == S_FUNCTION && fn_marks[g] & ARROW == 0 && g != module_fn && g != 0 {
           // What each function that is no arrow function has.
           if name == A_this || name == A_new_target || name == A_super || name == A_super_call { add_var(s, name, V_OWN); if name == A_this { mark_this(g); } }
           if name == A_arguments { add_var(s, name, V_OWN); fn_marks[g] = fn_marks[g] | HAS_ARGUMENTS; }
@@ -2618,6 +2608,40 @@ extend javascript {
         return;
       }
       s = sc_parent[s];
+    }
+  }
+  // If node n is the name `eval`: what is called there may use every variable that can be seen, so all are held in rows.
+  proc show_to_eval(n: u32) {
+    if n == 0 || n_a[n] != A_eval || n_b[n] != 0 || n_op[n] & DECLARES != 0 { return; }
+    let f: u32 = sc_fn[n_c[n]];
+    var s: u32 = n_c[n];
+    for i: u32 in 0..SCOPES {
+      let g: u32 = sc_fn[s];
+      if sc_kind[s] == S_PROGRAM { return; }
+      if sc_kind[s] == S_FUNCTION && fn_marks[g] & ARROW == 0 && g != module_fn && g != 0 {
+        find_var(s, A_this);
+        if var_now == 0 { add_var(s, A_this, V_OWN); mark_this(g); }
+        find_var(s, A_new_target);
+        if var_now == 0 { add_var(s, A_new_target, V_OWN); }
+        find_var(s, A_arguments);
+        if var_now == 0 && fn_how[g] & HOW_FIELDS == 0 { add_var(s, A_arguments, V_OWN); fn_marks[g] = fn_marks[g] | HAS_ARGUMENTS; }
+        find_var(s, A_super);
+        if var_now == 0 && fn_marks[g] & METHOD != 0 { add_var(s, A_super, V_OWN); }
+        find_var(s, A_super_call);
+        if var_now == 0 && fn_marks[g] & (DERIVED | OF_CLASS) == (DERIVED | OF_CLASS) { add_var(s, A_super_call, V_OWN); }
+      }
+      show_vars(sc_vars[s], fn_marks[g] & DERIVED != 0 ? 1 : 0);
+      if g != f { pass_through(f, g); }
+      s = sc_parent[s];
+    }
+  }
+  proc show_vars(newest: u32, derived: u1) {
+    var v: u32 = newest;
+    for i: u32 in 0..VARS {
+      if v == 0 { return; }
+      v_held[v - 1] = 1;
+      if (v_kind[v - 1] >= V_LET && v_kind[v - 1] <= V_CLASS) || (derived == 1 && v_name[v - 1] == A_this) { v_hole[v - 1] = 1; }
+      v = v_next[v - 1];
     }
   }
   // The functions from f on up to g need the variables around them.
