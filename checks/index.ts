@@ -295,6 +295,12 @@ import { jaguarTestCard } from './jaguar-test-card.ts';
 import { sega32xAres } from './sega-32x-ares.ts';
 import { sega32xTestCard } from './sega-32x-test-card.ts';
 import { sh2Ares } from './sh2-ares.ts';
+import { saturnProgramsYmir } from './saturn-programs-ymir.ts';
+import { saturnScuYmir } from './saturn-scu-ymir.ts';
+import { saturnTestCard } from './saturn-test-card.ts';
+import { saturnVdp1Ymir } from './saturn-vdp1-ymir.ts';
+import { saturnVdp2Ymir } from './saturn-vdp2-ymir.ts';
+import { scspYmir } from './scsp-ymir.ts';
 import { rdpAres } from './rdp-ares.ts';
 import { n64Ares } from './n64-ares.ts';
 import { n64PictureAres } from './n64-picture-ares.ts';
@@ -374,6 +380,7 @@ export const CHECKS: Check[] = [
   genesisAres, segaCdAres,
   jaguarRiscMame, jaguarTomMame, jaguarBoard, jaguarTestCard,
   sh2Ares, sega32xAres, sega32xTestCard,
+  saturnVdp1Ymir, saturnVdp2Ymir, saturnScuYmir, scspYmir, saturnProgramsYmir, saturnTestCard,
   vr4300Ares, rspAres, rdpAres, n64Ares, n64PictureAres, n64TestCard, n64ProgramsVerdicts, n64ProgramsAres,
   genesisHomebrew,
   mos6502Acid800, anticAcid800, gtiaAcid800, pokeyAcid800, mos6520Acid800, atari8bitAcid800, atari8bitTestCard, atari5200Acid5200,

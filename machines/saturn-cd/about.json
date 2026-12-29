@@ -1,0 +1,37 @@
+{
+  "machine": "saturn-cd",
+  "name": "Sega Saturn CD block",
+  "summary": "The Saturn's disc drive with its own processor, which reads the disc into 200 blocks of memory, sorts the blocks by filters, and finds files in the disc's directories.",
+  "partOf": [
+    "Sega Saturn"
+  ],
+  "parts": {
+    "saturn_cd": {
+      "name": "CD block",
+      "about": "Carries out the console's commands: reading, sorting and handing over sectors, finding files, and playing the disc's sound.",
+      "members": {
+        "disc": "Disc",
+        "bytes": "The sector at hand",
+        "blocks": "The 200 blocks"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's saturn_cd_hle.cpp",
+      "url": "https://github.com/mamedev/mame/blob/db1f1600b9f2db23099e29b72fa7540ab2d85038/src/mame/sega/saturn_cd_hle.cpp",
+      "revision": "db1f1600b9f2db23099e29b72fa7540ab2d85038",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:R. Belmont, Angelo Salese",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "libyaul, its files on the CD block",
+      "url": "https://github.com/yaul-org/libyaul/tree/e509124d99ac36bda2ea4149b817cecd19068277",
+      "revision": "e509124d99ac36bda2ea4149b817cecd19068277",
+      "licence": "MIT",
+      "notice": "Copyright (c) 2012-2023 Israel Jacquez <mrkotfw@gmail.com>",
+      "licenceText": "licences/libyaul-MIT.txt"
+    }
+  ]
+}

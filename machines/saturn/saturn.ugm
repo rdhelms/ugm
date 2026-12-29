@@ -1,0 +1,332 @@
+// The Sega Saturn: two Hitachi SH-2, VDP1 and VDP2 for the picture, a 68000 and the SCSP for the sound, the SCU, the SMPC and the CD block, with
+// two pads. JAPAN and PAL are the consoles of Japan and Europe; without them it is that of North America. EXTRA_RAM plugs in the
+// cartridge of 4 MiB of memory that some games ask for.
+//
+// One tick is one clock of the sound processor, 1/256 of a sample of the sound. The other chips run on a clock of their own, which the SMPC
+// changes: a tick of theirs (`slow`) is 8 clocks of 28.63636 MHz, or of 26.8741 MHz (Europe: 28.4375 and 26.6875).
+//
+// Memory, as the main processors see it:
+//   00000000  start-up ROM, 512 KiB             05A00000  the sound's memory, 512 KiB
+//   00100000  SMPC                              05B00000  SCSP
+//   00180000  backup memory, 32 KiB             05C00000  VDP1
+//   00200000  1 MiB                             05E00000  VDP2
+//   01000000  a write tells the second processor     05FE0000  SCU
+//   01800000  and here the first                06000000  1 MiB
+//   02000000  the cartridge
+//   05800000  CD block
+// The two RAMs of 1 MiB are read and written by the processors and the SCU at once; for anything else one of them is answered in a tick.
+//
+// Sources: MAME's files on the Saturn's cartridges and SMPC (BSD-3-Clause), and libyaul (MIT) for the addresses.
+// Evidence: the claims in claims.json.
+//
+// Not described: cartridges with a ROM or with more backup memory, the MPEG card, and the time that one processor waits for the other at anything but the RAM.
+
+component saturn(JAPAN: u1 = 0, PAL: u1 = 0, EXTRA_RAM: u1 = 0) {
+  in keys_1: u13;           // 1: held. Bits 12..0: right, left, down, up, Start, A, C, B, R, X, Y, Z, L
+  in keys_2: u13;
+  in now: u40;
+
+  inst board: saturn_board(REGION = JAPAN ? 1 : PAL ? 12 : 4, PAL = PAL, EXTRA_RAM = EXTRA_RAM);
+
+  host clock main(ticks = 11289600);
+  host time clock(input = now);
+  host video screen(memory = board.vdp2.picture, width = 704, height = 512, frame = board.frame, shown_width = board.vdp2.columns,
+    shown_height = board.vdp2.rows, pixel_shape = [board.across, board.down]);
+  host audio speaker(samples = 44100, seconds = 1, strobe = board.step, channels = [board.voices.left, board.voices.right]);
+  host media bios(memory = board.rom);
+  host media disc(memory = board.cd.bytes, length = board.cd.disc.length, at = board.cd.disc_from, fetch = board.fetch, optional = 1, removable = 1);
+  host save backup(memory = board.backup);
+  host save settings(memory = board.smpc.kept);
+  host pad player_1(input = keys_1, up = 9, down = 10, left = 11, right = 12, buttons = [7, 5, 6, 3, 2, 1, 0, 4, 8],
+    labels = ["A", "B", "C", "X", "Y", "Z", "L", "R", "Start"]);
+  host pad player_2(input = keys_2, up = 9, down = 10, left = 11, right = 12, buttons = [7, 5, 6, 3, 2, 1, 0, 4, 8],
+    labels = ["A", "B", "C", "X", "Y", "Z", "L", "R", "Start"]);
+
+  comb {
+    board.keys_1 = keys_1;
+    board.keys_2 = keys_2;
+    board.now = now;
+  }
+}
+
+component saturn_board(REGION: u8, PAL: u1, EXTRA_RAM: u1) {
+  in keys_1: u13;
+  in keys_2: u13;
+  in now: u40;
+  out frame: u1;
+  out step: u1;             // a sample of the sound is whole
+  out fetch: u1;
+  out across: u7;           // the shape of a dot
+  out down: u7;
+
+  mem rom: u8[524288];
+  mem ram: u32[524288];     // that at 06000000, then that at 00200000
+  mem backup: u8[32768];
+  mem extra: u32[EXTRA_RAM * 1048575 + 1];
+  mem frames: u16[262144];  // what VDP1 draws and VDP2 shows
+  mem waves: u16[262144];   // the sound's memory
+  reg bus_at: u32;
+  reg ram_row: u20;
+
+  // The clocks
+  const SOUND_CLOCK: u24 = 11289600;
+  const FAST: u24 = PAL ? 3554688 : 3579545;
+  const NORMAL: u24 = PAL ? 3335938 : 3359269;
+  reg part: u24;
+  reg ticks: u1;
+  wire slow: u1;            // the other chips have a tick
+  reg longer: u11;          // on the slower clock 1708 clocks take as long as 1820 of the faster, by which VDP2 counts
+  reg fine: u8;
+  reg samples: u16;
+
+  inst master: sh2(CLOCKS = 8, RAM_WORDS = 524288, LOW = 1, ram = ram, bus_at = bus_at, ram_row = ram_row) clock main_ticks;
+  inst slave: sh2(CLOCKS = 8, RAM_WORDS = 524288, LOW = 1, ram = ram, bus_at = bus_at, ram_row = ram_row) clock slow;
+  inst scu: saturn_scu(CLOCKS = 8, ram = ram) clock slow;
+  inst smpc: saturn_smpc(REGION = REGION) clock slow;
+  inst cd: saturn_cd clock slow;
+  inst vdp1: saturn_vdp1(frames = frames) clock slow;
+  inst vdp2: saturn_vdp2(PAL = PAL, sprites = frames) clock slow;
+  inst voices: scsp(ram = waves);
+  inst sound: m68000;
+  wire main_ticks: u1;
+
+  // The bus of the main processors and the SCU
+  const NOBODY: u2 = 0;
+  const FIRST: u2 = 1;
+  const SECOND: u2 = 2;
+  const CONTROLLER: u2 = 3;
+  reg turn: u1;             // the main processor that was answered last
+  reg half: u1;             // the SCSP has taken the upper half of a word of 32 bits
+  reg upper: u16;
+  wire who: u2;
+  wire a: u27;
+  wire write: u1;
+  wire lanes: u4;
+  wire data: u32;
+  wire word: u32;
+  wire goes: u1;            // the access ends in this tick
+  wire to_scsp: u1;
+
+  // The sound processor
+  reg sound_done: u1;       // its access has been carried out
+  wire sound_here: u1;      // it begins one in this tick
+  wire sound_scsp: u1;
+
+  // The interrupts of the second main processor
+  reg blank_waits: u1;
+  reg line_waits: u1;
+
+  // How many clocks an access takes, beside those of the RAM.
+  fn time_of(p: u7, w: u1, scu_here: u1, registers: u1) -> u8 {
+    return p < 2 ? 8 : p < 0x58 ? (w ? 8 : 16) : p < 0x5C ? (w ? 12 : 39) : scu_here ? 4 : w ? 6 : registers ? 13 : p < 0x5E ? 21 : 19;
+  }
+
+  fn is(p: u7) -> u1 { return goes && slow && a[26:20] == p; }
+
+  comb {
+    slow = ticks;
+    main_ticks = slow && !smpc.halts;
+
+    who = scu.ask ? CONTROLLER : master.request && main_ticks && (turn || !slave.request) ? FIRST : slave.request ? SECOND
+      : master.request && main_ticks ? FIRST : NOBODY;
+    a = who == CONTROLLER ? cat(scu.ask_at[26:2], 2'd0) : who == FIRST ? cat(master.addr[26:2], 2'd0) : cat(slave.addr[26:2], 2'd0);
+    write = who == CONTROLLER ? scu.ask_write : who == FIRST ? master.rw : slave.rw;
+    lanes = who == CONTROLLER ? scu.ask_lanes : who == FIRST ? master.lanes : slave.lanes;
+    data = who == CONTROLLER ? scu.ask_data : who == FIRST ? master.dout : slave.dout;
+
+    // The SCSP and its memory have a bus of 16 bits, which the sound processor uses first.
+    let at_scsp = a[26:20] == 0x5B;
+    let two = lanes[3:2] != 0 && lanes[1:0] != 0;
+    to_scsp = slow && who != NOBODY && at_scsp && !sound_scsp;
+    goes = who != NOBODY && (!at_scsp || to_scsp && (!two || half));
+
+    vdp1.go = is(0x5C) || is(0x5D);
+    vdp1.write = write;
+    vdp1.at = a[20:0];
+    vdp1.lanes = lanes;
+    vdp1.value = data;
+    vdp1.clocks = 8;
+    vdp1.blank_begin = vdp2.blank_begin;
+    vdp1.blank_end = vdp2.blank_end;
+
+    vdp2.go = is(0x5E) || is(0x5F) && a[19:16] != 0xE;
+    vdp2.write = write;
+    vdp2.at = a[20:0];
+    vdp2.lanes = lanes;
+    vdp2.value = data;
+    vdp2.clocks = smpc.fast || longer < 812 ? 8 : 9;
+    vdp2.latch = 0;
+    vdp2.sprite_shown = vdp1.shown;
+    vdp2.sprite_bytes = vdp1.sprite_bytes;
+    vdp2.sprite_turns = vdp1.sprite_turns;
+
+    scu.go = is(0x5F) && a[19:16] == 0xE;
+    scu.write = write;
+    scu.at = a[7:0];
+    scu.lanes = lanes;
+    scu.value = data;
+    scu.reset = smpc.restart || smpc.restart_all;
+    scu.blank_begin = vdp2.blank_begin;
+    scu.blank_end = vdp2.blank_end;
+    scu.line_end = vdp2.line_end;
+    scu.sprites_done = vdp1.finished;
+    scu.sound = sound_asks;
+    scu.manager = smpc.manager;
+    scu.pad = 0;
+    scu.outside = zext(cd.interrupt, 16);
+    scu.taken = master.taken;
+    scu.answered = goes && who == CONTROLLER;
+    scu.answer = word;
+
+    smpc.go = is(1) && !a[19];
+    smpc.write = write;
+    smpc.at = a[6:0];
+    smpc.lanes = lanes;
+    smpc.value = data;
+    smpc.samples = samples;
+    smpc.now = now;
+    smpc.pad_1 = keys_1;
+    smpc.pad_2 = keys_2;
+
+    cd.go = is(0x58);
+    cd.write = write;
+    cd.at = a[19:0];
+    cd.lanes = lanes;
+    cd.value = data;
+    cd.samples = samples;
+
+    voices.go = to_scsp || sound_scsp;
+    voices.write = sound_scsp ? !sound.rw : write;
+    voices.at = sound_scsp ? cat(sound.addr[10:0], 1'd0) : cat(a[11:2], two ? half : lanes[3:2] == 0, 1'd0);
+    voices.lanes = sound_scsp ? cat(sound.uds, sound.lds) : (two ? half : lanes[3:2] == 0) ? lanes[1:0] : lanes[3:2];
+    voices.value = sound_scsp ? sound.data : (two ? half : lanes[3:2] == 0) ? data[15:0] : data[31:16];
+    voices.step = fine == 255;
+    voices.outside_left = cd.left;
+    voices.outside_right = cd.right;
+
+    let p = a[18:0];
+    word = who == NOBODY ? 32'd0
+      : a[26:20] == 0 ? cat(rom[p], rom[p | 1], rom[p | 2], rom[p | 3])
+      : a[26:20] == 1 ? (a[19] ? cat(8'hFF, backup[cat(a[15:2], 1'd0)], 8'hFF, backup[cat(a[15:2], 1'd1)]) : smpc.read)
+      : a[26:20] == 0x58 ? cd.read
+      : a[26:20] == 0x5A ? cat(waves[cat(a[18:2], 1'd0)], waves[cat(a[18:2], 1'd1)])
+      : at_scsp ? cat(two ? upper : voices.read, voices.read)
+      : a[26:21] == 0x2E ? vdp1.read
+      : a[26:21] == 0x2F ? (a[20:16] == 0x1E ? scu.read : vdp2.read)
+      : EXTRA_RAM && a[26:22] == 9 ? extra[a[21:2]]
+      : EXTRA_RAM && a[26:24] == 4 ? 32'hFFFFFF5C
+      : 32'hFFFFFFFF;
+
+    master.din = word;
+    slave.din = word;
+    master.ready = goes && who == FIRST;
+    slave.ready = goes && who == SECOND;
+    master.io_time = time_of(a[26:20], write, a[26:16] == 0x5FE, a[26:20] == 0x5D);
+    slave.io_time = master.io_time;
+    master.reset = smpc.restart_all;
+    slave.reset = !smpc.slave_runs;
+    master.nmi = smpc.nmi;
+    slave.nmi = 0;
+    master.slave = 0;
+    slave.slave = 1;
+    master.irl = scu.level;
+    master.irl_vector = scu.vector;
+    slave.irl = blank_waits ? 6 : line_waits ? 2 : 0;
+    slave.irl_vector = blank_waits ? 0x43 : 0x41;
+    master.dreq = 0;
+    slave.dreq = 0;
+    slave.capture = goes && write && a[26:23] == 2;
+    master.capture = goes && write && a[26:23] == 3;
+    master.rx_strobe = slave.tx_strobe;
+    master.rx_data = slave.tx_data;
+    slave.rx_strobe = master.tx_strobe;
+    slave.rx_data = master.tx_data;
+
+    // The sound processor.
+    sound.in_reset = !smpc.sound_runs;
+    sound.br = 0;
+    sound.berr = 0;
+    sound.vpa = sound.fc == 7;
+    sound.ipl = voices.level;
+    sound_here = sound.as && !sound_done && sound.fc != 7;
+    sound_scsp = sound_here && sound.addr[22:11] == 0x100;
+    sound.din = sound.addr[22:18] == 0 ? waves[sound.addr[17:0]] : sound_word;
+
+    frame = vdp2.frame && slow;
+    step = stepped;
+    fetch = cd.disc_fetch && slow;
+    let tall = vdp2.rows > 300;
+    let narrow = vdp2.columns > 400;
+    across = (vdp2.wide ? (PAL ? 7'd28 : 7'd6) : (PAL ? 7'd21 : 7'd32)) << tall;
+    down = (vdp2.wide ? (PAL ? 7'd27 : 7'd7) : (PAL ? 7'd19 : 7'd35)) << narrow;
+  }
+  reg sound_word: u16;      // what the SCSP answered to the sound processor
+  reg stepped: u1;
+  reg sound_asks: u1;       // the SCSP's interrupt for the main processors has come
+  reg sound_was: u1;
+
+  fn mixed(old: u32, l: u4, d: u32) -> u32 {
+    return cat(l[3] ? d[31:24] : old[31:24], l[2] ? d[23:16] : old[23:16], l[1] ? d[15:8] : old[15:8], l[0] ? d[7:0] : old[7:0]);
+  }
+
+  tick {
+    part = part + (smpc.fast ? FAST : NORMAL);
+    let is_slow = ticks;
+    if part >= SOUND_CLOCK {
+      part = part - SOUND_CLOCK;
+      ticks = 1;
+    } else { ticks = 0; }
+
+    fine = fine + 1;
+    stepped = fine == 0;
+    if fine == 0 { samples = samples + 1; }
+
+    if sound_here {
+      sound_done = 1;
+      if sound_scsp { sound_word = voices.read; }
+      else if !sound.rw && sound.addr[22:18] == 0 {
+        let i = sound.addr[17:0];
+        waves[i] = cat(sound.uds ? sound.data[15:8] : waves[i][15:8], sound.lds ? sound.data[7:0] : waves[i][7:0]);
+      }
+    } else if !sound.as { sound_done = 0; }
+
+    if voices.main_interrupt && !sound_was { sound_asks = 1; }
+    else if is_slow { sound_asks = 0; }
+    sound_was = voices.main_interrupt;
+
+    if is_slow {
+      longer = longer < 812 ? longer + 896 : longer - 812;
+      if to_scsp {
+        if half { half = 0; }
+        else if lanes[3:2] != 0 && lanes[1:0] != 0 {
+          half = 1;
+          upper = voices.read;
+        }
+      }
+      if goes {
+        if who == FIRST { turn = 0; }
+        if who == SECOND { turn = 1; }
+        if write {
+          if a[26:20] == 1 && a[19] {
+            if lanes[2] { backup[cat(a[15:2], 1'd0)] = data[23:16]; }
+            if lanes[0] { backup[cat(a[15:2], 1'd1)] = data[7:0]; }
+          }
+          if a[26:20] == 0x5A {
+            let old = cat(waves[cat(a[18:2], 1'd0)], waves[cat(a[18:2], 1'd1)]);
+            let new = mixed(old, lanes, data);
+            waves[cat(a[18:2], 1'd0)] = new[31:16];
+            waves[cat(a[18:2], 1'd1)] = new[15:0];
+          }
+          if EXTRA_RAM && a[26:22] == 9 { extra[a[21:2]] = mixed(extra[a[21:2]], lanes, data); }
+        }
+      }
+      if slave.taken { if blank_waits { blank_waits = 0; } else { line_waits = 0; } }
+      if vdp2.blank_begin { blank_waits = 1; }
+      if vdp2.line_end { line_waits = 1; }
+      if !smpc.slave_runs {
+        blank_waits = 0;
+        line_waits = 0;
+      }
+    }
+  }
+}

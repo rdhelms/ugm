@@ -1,0 +1,574 @@
+// The SCSP (Yamaha YMF292), the sound chip of the Sega Saturn: 32 slots that play samples from its memory, each with an
+// envelope, a slow wave for its pitch and one for its loudness, and any of which can bend the place that another reads; a processor of
+// 128 steps for echoes; three timers; and the interrupts of the sound processor, a 68000.
+//
+// One tick can be of any length: a tick in which `step` is 1 makes one sample of the 44,100 in a second, all 32 slots and the
+// processor's steps, and `left` and `right` are the sample from the next tick on.
+//
+// Memory: `ram`, 512 KiB in words of 16 bits, is shared with the processors that reach it. The registers, by the address less 100000:
+// 000-3FF the slots', 32 bytes each; 400-42F the chip's; 600-67F the last two samples of each slot; 700-77F COEF,
+// 780-7BF MADRS, 800-BFF the steps of the processor for echoes; C00-DFF TEMP, E00-E7F MEMS, E80-EBF MIXS, EC0-EDF EFREG, EE0-EE3 the
+// sound from outside.
+//
+// Loudness is counted in 1/64 of a halving: 1,023 is silence.
+//
+// Sources: MAME's scsp.cpp and scspdsp.cpp (BSD-3-Clause) for the registers and the processor for echoes. The envelopes, the slow waves, the
+// noise, the bending and the loops were found by playing slots on Ymir and measuring its samples.
+// Evidence: the claims in claims.json.
+//
+// Not described: the MIDI lines, and the time that the processors' accesses take.
+
+component scsp {
+  in go: u1;                // an access in this tick
+  in write: u1;
+  in at: u12;               // the register's address less 100000, even
+  in lanes: u2;
+  in value: u16;
+  out read: u16;
+
+  in step: u1;
+  in outside_left: u16;     // the sound from outside: the CD's
+  in outside_right: u16;
+  out left: u16;
+  out right: u16;
+  out level: u3;            // the interrupt for the sound processor
+  out main_interrupt: u1;   // and the one for the main processors
+
+  mem ram: u16[262144];
+
+  // Registers
+  mem slots: u16[512];
+  mem common: u16[24];
+  mem stack: u16[64];
+  mem coef: u16[64];
+  mem madrs: u16[32];
+  mem program: u16[512];
+
+  const MVOL: u5 = 0;
+  const RING: u5 = 1;
+  const MONITOR: u5 = 4;
+  const DMEA: u5 = 9;
+  const DRGA: u5 = 10;
+  const DTLG: u5 = 11;
+  const TIMA: u5 = 12;
+  const SCIEB: u5 = 15;
+  const SCIPD: u5 = 16;
+  const SCIRE: u5 = 17;
+  const SCILV: u5 = 18;
+  const MCIEB: u5 = 21;
+  const MCIPD: u5 = 22;
+  const MCIRE: u5 = 23;
+
+  // Slots
+  const ATTACK: u2 = 0;
+  const DECAY: u2 = 1;
+  const HELD: u2 = 2;
+  const RELEASE: u2 = 3;
+  mem playing: u1[32];
+  mem stage: u2[32] = RELEASED;
+  const RELEASED: u2[32] = [3 ; 32];
+  mem loss: u10[32] = SILENT;
+  const SILENT: u10[32] = [1023 ; 32];
+  mem place: u32[32];       // in the sample: 14 bits after the point
+  mem looping: u1[32];      // it has passed the loop's start
+  mem backward: u1[32];
+  mem wave: u8[32];         // of the slow waves
+  mem wave_at: u10[32];
+  reg count: u13;           // samples, for the envelopes
+  reg noise: u20 = 0x20001; // a row of 17 bits that goes on with the sum of its first and sixth, and the three bits before it
+  reg keying: u1;           // the slots begin and end, as their keys say, with the next sample
+  reg half: u1;             // which half of `stack` the slots now write
+
+  mem made: u16[4];         // by the last four slots
+
+  // Timers
+  mem timer: u8[3];
+  mem parts: u7[3];
+  reg due: u11;             // interrupts asked for
+  reg main_due: u11;
+
+  // The processor for echoes
+  mem temp: u24[128];
+  mem mems: u24[32];
+  mem mixs: u25[16];        // a sum of the slots, of 20 bits and more
+  mem efreg: u16[16];
+  reg turn: u16;            // DEC
+  reg acc: u32;             // 26 bits with a sign
+  reg read_in: u24;         // from the memory
+  reg coming: u24;
+  reg frc: u13;
+  reg y_reg: u24;
+  reg adrs: u12;
+  reg last: u8;             // the steps up to the last that does something
+  reg out_left: u16;
+  reg out_right: u16;
+  reg ext_left: u16;
+  reg ext_right: u16;
+
+  comb {
+    left = out_left;
+    right = out_right;
+    level = asked();
+    main_interrupt = (main_due & common[MCIEB][10:0]) != 0;
+    read = !go ? 16'd0 : register();
+  }
+
+  fn asked() -> u3 {
+    let d = due & common[SCIEB][10:0];
+    let k = cat(d[10:7] != 0, d[6:0]);
+    var best: u3 = 0;
+    for i: u4 in 0 .. 8 {
+      if k[0] || (k >> i)[0] {
+        let l = cat((common[SCILV + 2] >> i)[0], (common[SCILV + 1] >> i)[0], (common[SCILV] >> i)[0]);
+        if (k >> i)[0] && l > best { best = l; }
+      }
+    }
+    return best;
+  }
+
+  fn register() -> u16 {
+    let k = at[11:1];
+    if at[11:10] == 0 { return slots[k[8:0]]; }
+    if at[11:9] == 2 {
+      if at[8:0] >= 48 { return 0; }
+      match k[4:0] {
+        0 => { return common[0] | 0x0020; }
+        2 => { return 0x0900; }
+        MONITOR => {
+          let s = common[MONITOR][15:11];
+          return cat(5'd0, place[s][29:26], stage[s], loss[s][9:5]);
+        }
+        12 | 13 | 14 => { return cat(common[k[4:0]][15:8], timer[(k[4:0] - 12)[1:0]]); }
+        SCIPD => { return zext(due, 16); }
+        MCIPD => { return zext(main_due, 16); }
+        _ => { return common[k[4:0]]; }
+      }
+    }
+    if at[11:9] == 3 {
+      if !at[8] { return stack[k[5:0]]; }
+      return !at[7] ? coef[k[5:0]] : madrs[k[4:0]];
+    }
+    if at[11:10] == 2 { return program[k[8:0]]; }
+    if !at[9] { return at[1] ? temp[at[8:2]][15:0] : zext(temp[at[8:2]][23:16], 16); }
+    if at[8:7] == 0 { return at[1] ? mems[at[6:2]][15:0] : zext(mems[at[6:2]][23:16], 16); }
+    if at[8:6] == 2 { return at[1] ? mixs[at[5:2]][15:0] : zext(mixs[at[5:2]][19:16], 16); }
+    if at[8:5] == 6 { return efreg[at[4:1]]; }
+    return at[4:1] == 0 ? ext_left : at[4:1] == 1 ? ext_right : 16'd0;
+  }
+
+  fn joined(old: u16, d: u16, l: u2) -> u16 { return cat(l[1] ? d[15:8] : old[15:8], l[0] ? d[7:0] : old[7:0]); }
+
+  proc put(a: u12, l: u2, d: u16) {
+    let k = a[11:1];
+    if a[11:10] == 0 {
+      let n = joined(slots[k[8:0]], d, l);
+      slots[k[8:0]] = k[3:0] == 0 ? n & 0x0FFF : n;
+      if k[3:0] == 0 && n[12] { keying = 1; }
+    } else if a[11:9] == 2 {
+      if a[8:0] < 48 { put_common(k[4:0], l, d); }
+    } else if a[11:9] == 3 {
+      if !a[8] { stack[k[5:0]] = joined(stack[k[5:0]], d, l); }
+      else if !a[7] { coef[k[5:0]] = joined(coef[k[5:0]], d, l); }
+      else if !a[6] { madrs[k[4:0]] = joined(madrs[k[4:0]], d, l); }
+    } else if a[11:10] == 2 {
+      program[k[8:0]] = joined(program[k[8:0]], d, l);
+      if program[k[8:0]] != 0 {
+        if zext(k[8:2], 8) >= last { last = zext(k[8:2], 8) + 1; }
+      } else {
+        for i: u8 in 0 .. 128 { if last != 0 && idle((last - 1)[6:0]) { last = last - 1; } }
+      }
+    }
+  }
+  fn idle(s: u7) -> u1 { return (program[cat(s, 2'd0)] | program[cat(s, 2'd1)] | program[cat(s, 2'd2)] | program[cat(s, 2'd3)]) == 0; }
+
+  proc put_common(k: u5, l: u2, d: u16) {
+    match k {
+      SCIPD => { if l[0] && d[5] { due = due | 0x20; } }
+      SCIRE => { due = due & ~(cat(l[1] ? d[10:8] : 3'd0, l[0] ? d[7:0] : 8'd0)); }
+      MCIPD => { if l[0] && d[5] { main_due = main_due | 0x20; } }
+      MCIRE => { main_due = main_due & ~(cat(l[1] ? d[10:8] : 3'd0, l[0] ? d[7:0] : 8'd0)); }
+      _ => {
+        common[k] = joined(common[k], d, l);
+        if k >= 12 && k <= 14 && l[0] { timer[(k - 12)[1:0]] = d[7:0]; }
+        if k == DTLG && common[DTLG][12] { transfer(); }
+      }
+    }
+  }
+
+  // The memory's words to registers or, with DDIR, back; with DGATE zeros go instead.
+  proc transfer() {
+    let c = common[DTLG];
+    var m: u20 = cat(common[DRGA][15:12], common[DMEA][15:1], 1'd0);
+    var r: u12 = cat(common[DRGA][11:1], 1'd0);
+    for i: u12 in 0 .. 2048 {
+      if i < zext(c[11:1], 12) {
+        if !c[13] { put_moved(r, c[14] ? 16'd0 : ram[m[18:1]]); }
+        else { ram[m[18:1]] = c[14] ? 16'd0 : moved(r); }
+        m = m + 2;
+        r = r + 2;
+      }
+    }
+    common[DTLG] = common[DTLG] & 0x6FFF;
+    due = due | 0x10;
+    main_due = main_due | 0x10;
+  }
+  // What a transfer reaches: the slots, `stack` and the memories of the processor for echoes.
+  proc put_moved(a: u12, d: u16) {
+    let k = a[11:1];
+    if a[11:10] == 0 { slots[k[8:0]] = k[3:0] == 0 ? d & 0x0FFF : d; }
+    else if a[11:9] == 3 {
+      if !a[8] { stack[k[5:0]] = d; }
+      else if !a[7] { coef[k[5:0]] = d; }
+      else if !a[6] { madrs[k[4:0]] = d; }
+    } else if a[11:10] == 2 {
+      program[k[8:0]] = d;
+      if d != 0 && zext(k[8:2], 8) >= last { last = zext(k[8:2], 8) + 1; }
+    }
+  }
+  fn moved(a: u12) -> u16 {
+    let k = a[11:1];
+    return a[11:10] == 0 ? slots[k[8:0]] : a[11:8] == 6 ? stack[k[5:0]] : a[11:7] == 14 ? coef[k[5:0]] : a[11:6] == 30 ? madrs[k[4:0]]
+      : a[11:10] == 2 ? program[k[8:0]] : 16'd0;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The slots
+
+  fn slot(s: u5, k: u4) -> u16 { return slots[cat(s, k)]; }
+
+  proc keys() {
+    keying = 0;
+    for i: u6 in 0 .. 32 {
+      let s = i[4:0];
+      if slot(s, 0)[11] {
+        if stage[s] == RELEASE {
+          playing[s] = 1;
+          stage[s] = ATTACK;
+          loss[s] = hurried(s, slot(s, 4)[4:0]) == 32 ? 10'd0 : 10'h280;
+          place[s] = 0;
+          looping[s] = 0;
+          backward[s] = 0;
+          wave[s] = 0;
+          wave_at[s] = 0;
+        }
+      } else { stage[s] = RELEASE; }
+    }
+  }
+
+  // The rate r with what the pitch adds to it, at most 32.
+  fn hurried(s: u5, r: u5) -> u6 {
+    let scale = slot(s, 5)[13:10];
+    let k = sext(slot(s, 8)[14:11], 7) + zext(scale, 7);
+    let e = zext(r, 7) + (scale == 15 || k[6] ? 7'd0 : k > 15 ? 7'd15 : k);
+    return e > 32 ? 6'd32 : e[5:0];
+  }
+
+  // The steps of an envelope's rate r (0 to 31) in this sample. The last three slots are already at the next one: the chip works on
+  // several slots at a time.
+  fn rate(s: u5, r: u5) -> u4 {
+    let c = count + zext(s >= 29, 13);
+    let e = hurried(s, r);
+    if r == 0 || c[0] { return 0; }
+    // e counts in halves of a doubling.
+    if e >= 24 {
+      let n = 4'd1 << e[2:1];
+      return e >= 30 ? 4'd8 : e[0] && !c[1] ? n << 1 : n;
+    }
+    let shift = 12 - zext(e[4:1], 4);
+    let low = zext(c, 14) & ((14'd1 << shift) - 1);
+    if low != 0 { return 0; }
+    let k = (c >> shift)[1:0];
+    return e[0] ? (k != 0 ? 4'd1 : 4'd0) : zext(k[0], 4);
+  }
+
+  proc envelope(s: u5) {
+    let old = loss[s];
+    if old >= 0x3C0 { playing[s] = 0; }
+    match stage[s] {
+      ATTACK => {
+        if old == 0 && !slot(s, 5)[14] { stage[s] = DECAY; }
+        else if old != 0 {
+          let n = rate(s, slot(s, 4)[4:0]);
+          loss[s] = (zext(old, 14) - (((zext(old, 14) + 1) * zext(n, 14) + 15) >> 4))[9:0];
+        }
+      }
+      DECAY => {
+        lose(s, rate(s, slot(s, 4)[10:6]));
+        if loss[s][9:5] == slot(s, 5)[9:5] { stage[s] = HELD; }
+      }
+      HELD => { lose(s, rate(s, slot(s, 4)[15:11])); }
+      RELEASE => { lose(s, rate(s, slot(s, 5)[4:0])); }
+    }
+  }
+  proc lose(s: u5, n: u4) {
+    let l = zext(loss[s], 11) + zext(n, 11);
+    loss[s] = l[10] ? 10'd1023 : l[9:0];
+  }
+
+  // The samples that one step of a slow wave takes.
+  fn wave_length(f: u5) -> u10 { return ((10'd8 - zext(f[1:0], 10)) << (7 - f[4:2])) - 4; }
+
+  // The slow wave of kind k: 0 rising, 1 square, 2 triangle, 3 noise; 7 bits. The one for the pitch begins at its middle.
+  fn slow(s: u5, k: u2, middle: u1) -> u7 {
+    let w = wave[s];
+    let flip: u7 = middle ? 7'd64 : 7'd0;
+    match k {
+      0 => { return w[7:1]; }
+      1 => { return (w[7] ? 7'd127 : 7'd0) ^ (middle ? 7'd63 : 7'd0); }
+      2 => {
+        let m = middle ? w + 64 : w;
+        return (m[7] ? ~m[6:0] : m[6:0]) ^ flip;
+      }
+      _ => { return middle ? noise[8:2] ^ 64 : noise[11:5]; }
+    }
+  }
+
+  fn sample_at(s: u5, k: u19) -> u16 {
+    let c = slot(s, 0);
+    let from = cat(c[3:0], slot(s, 1));
+    if c[4] {
+      let a = from[18:0] + k;
+      let w = ram[a[18:1]];
+      return cat(a[0] ? w[7:0] : w[15:8], 8'd0);
+    }
+    return ram[from[18:1] + k[17:0]];
+  }
+
+  fn quieter(d: u16, l: u12) -> u16 {
+    let m = sext(d, 32) * zext(127 - zext(l[5:0], 7), 32);
+    return l[11:10] != 0 ? sext(d[15], 16) : sar(sar(m, 5'd7), cat(1'd0, l[9:6]))[15:0];
+  }
+  // A sample at the loudness l, 7 all, each step less a halving and 0 nothing, on the side that a pan makes fainter by p steps of 3 dB.
+  fn sent(d: u16, l: u3, p: u4) -> u32 {
+    let n = zext(~l, 5) + zext(p[3:1], 5);
+    return l == 0 || p == 15 ? 32'd0 : p[0] ? sar(sext(d, 32) * 3, n + 2) : sar(sext(d, 32), n);
+  }
+
+  reg sum_left: u32;
+  reg sum_right: u32;
+  proc hear(d: u16, l: u3, pan: u5) {
+    sum_left = sum_left + sent(d, l, pan[4] ? 4'd0 : pan[3:0]);
+    sum_right = sum_right + sent(d, l, pan[4] ? pan[3:0] : 4'd0);
+  }
+
+  proc play(s: u5) {
+    let c = slot(s, 0);
+    let r7 = slot(s, 7);
+    let r9 = slot(s, 9);
+    var d: u16 = 0;
+    let p = place[s];
+    let plays = playing[s];
+    if plays {
+      // What it reads
+      var bend: u32 = 0;
+      if r7[15:12] >= 5 {
+        let a = cat(half, s) + r7[11:6];
+        let b = cat(half, s) + r7[5:0];
+        bend = sar(sar(sext(stack[a], 32) + sext(stack[b], 32), 5'd1) << 6, 5'd15 - zext(r7[15:12], 5));
+      }
+      let past = zext(p[13:8], 7) + zext(cat(bend[5:1], 1'd0), 7);
+      let whole = zext(p[29:14], 19) + sext(bend[16:6], 19) + zext(past[6], 19);
+      let turned = cat(c[10], c[9] ? 15'h7FFF : 15'd0);
+      match c[8:7] {
+        0 => {
+          let d0 = sext(sample_at(s, whole) ^ turned, 32);
+          let d1 = sext(sample_at(s, whole + 1) ^ turned, 32);
+          d = (d0 + sar((d1 - d0) * zext(past[5:0], 32), 5'd6))[15:0];
+        }
+        1 => { d = cat(noise[10:3], 8'd0) ^ turned; }
+        _ => { d = turned; }
+      }
+      move(s);
+    }
+    // The slow waves go on
+    if wave_at[s] + 1 >= wave_length(r9[14:10]) {
+      wave_at[s] = 0;
+      wave[s] = wave[s] + 1;
+    } else { wave_at[s] = wave_at[s] + 1; }
+    if r9[15] { wave[s] = 0; }
+    if plays {
+      // How loud
+      let r6 = slot(s, 6);
+      if !r6[8] {
+        let faint = r9[2:0] == 0 ? 7'd0 : slow(s, r9[4:3], 0);
+        let l = zext(slot(s, 4)[5] && stage[s] == ATTACK ? 10'd0 : loss[s], 12) + zext(cat(r6[7:0], 2'd0), 12)
+          + zext(cat(faint, 1'd0) >> (7 - r9[2:0]), 12);
+        d = quieter(d, l);
+      }
+      envelope(s);
+      if slot(s, 5)[14] && stage[s] == ATTACK && p >= cat(2'd0, slot(s, 2), 14'd0) { stage[s] = DECAY; }
+    }
+    // What a slot makes can be read by the fifth slot after it and later ones.
+    let was = cat(half, s) - 4;
+    if !slot(was[4:0], 6)[9] { stack[was] = made[was[1:0]]; }
+    made[s[1:0]] = d;
+    let mix = slot(s, 10);
+    if mix[2:0] != 0 {
+      mixs[mix[6:3]] = mixs[mix[6:3]] + sar(sext(cat(d, 4'd0), 25), 5'd7 - zext(mix[2:0], 5));
+    }
+    let r11 = slot(s, 11);
+    hear(d, r11[15:13], r11[12:8]);
+    // The noise goes on by one step for each slot.
+    noise = cat(noise[3] ^ noise[8], noise[19:1]);
+  }
+
+  // The next place, by the pitch, and around the loop.
+  proc move(s: u5) {
+    let c = slot(s, 0);
+    let r8 = slot(s, 8);
+    let r9 = slot(s, 9);
+    let first = cat(slot(s, 2), 14'd0);
+    let last_one = cat(slot(s, 3), 14'd0);
+    var f: u32 = zext(cat(1'd1, r8[9:0]), 32);
+    if r9[7:5] != 0 {
+      let w = sext(cat(slow(s, r9[9:8], 1), 1'd0), 32);
+      f = f + sar(sar(w, 5'd7 - zext(r9[7:5], 5)) * (f >> 4), 5'd6);
+    }
+    let step_on = (f << (r8[14:11] ^ 8)) >> 4;
+    var p: u32 = 0;
+    if backward[s] {
+      p = place[s] - step_on;
+      if p[31] || p[29:0] < first {
+        if c[6:5] == 3 {
+          backward[s] = 0;
+          p = (zext(first, 32) << 1) - p - 1;
+        } else { p = p + zext(last_one, 32) - zext(first, 32); }
+      }
+    } else {
+      p = place[s] + step_on;
+      if !looping[s] {
+        if p[31:0] >= zext(first, 32) {
+          looping[s] = 1;
+          if c[6:5] == 2 {
+            backward[s] = 1;
+            p = zext(last_one, 32) - (p - zext(first, 32)) - 1;
+          }
+        }
+      }
+      if looping[s] && !backward[s] && p >= zext(last_one, 32) {
+        match c[6:5] {
+          0 => { playing[s] = 0; }
+          1 => { p = p - zext(last_one, 32) + zext(first, 32); }
+          _ => {
+            backward[s] = 1;
+            p = zext(last_one, 32) - (p - zext(last_one, 32)) - 1;
+          }
+        }
+      }
+    }
+    place[s] = p;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The processor for echoes
+
+  // Numbers of 24 bits are kept in 16: a sign, how often it can be doubled, and the bits after the first that differs from the sign.
+  fn packed(d: u24) -> u16 {
+    var n: u4 = 0;
+    var t: u24 = d;
+    for i: u4 in 0 .. 12 {
+      if n == i && t[23] == t[22] && n < 12 {
+        t = t << 1;
+        n = n + 1;
+      }
+    }
+    return cat(d[23], n, n == 12 ? (d << 11)[21:11] : t[21:11]);
+  }
+  fn unpacked(w: u16) -> u24 {
+    let e = w[14:11] > 11 ? 4'd11 : w[14:11];
+    return sar(cat(w[15], w[14:11] > 11 ? w[15] : !w[15], w[10:0], 11'd0), e);
+  }
+  fn clamped(d: u32) -> u24 { return slt(d, 32'hFF800000) ? 24'h800000 : sgt(d, 32'h007FFFFF) ? 24'h7FFFFF : d[23:0]; }
+
+  proc echo() {
+    turn = turn - 1;
+    for i: u8 in 0 .. 128 {
+      if i < last {
+        let arrived = coming;     // what a step reads is there from the second step after it
+        let w0 = program[cat(i[6:0], 2'd0)];
+        let w1 = program[cat(i[6:0], 2'd1)];
+        let w2 = program[cat(i[6:0], 2'd2)];
+        let w3 = program[cat(i[6:0], 2'd3)];
+        let ira = w1[11:6];
+        let input: u32 = !ira[5] ? sext(mems[ira[4:0]], 32) : !ira[4] ? sext(cat(mixs[ira[3:0]], 4'd0), 32)
+          : ira[3:1] == 0 ? sext(cat(ira[0] ? ext_right : ext_left, 8'd0), 32) : 32'd0;
+        if w1[5] { mems[w1[4:0]] = read_in; }
+        let from = sext(temp[w0[14:8] + turn[6:0]], 32);
+        let b0 = w2[1] ? 32'd0 : w2[0] ? acc : from;
+        let b = w2[2] ? -b0 : b0;
+        let x = w1[15] ? input : from;
+        let y: u13 = w1[14:13] == 0 ? frc : w1[14:13] == 1 ? coef[w3[14:9]][15:3] : w1[14:13] == 2 ? y_reg[23:11] : cat(1'd0, y_reg[15:4]);
+        if w2[3] { y_reg = input[23:0]; }
+        let twice = acc << 1;
+        let shifted: u24 = w2[5:4] == 0 ? clamped(acc) : w2[5:4] == 1 ? clamped(twice) : w2[5:4] == 2 ? twice[23:0] : acc[23:0];
+        acc = sar(sext(x, 64) * sext(y, 64), 7'd12)[31:0] + b;
+        if w0[7] { temp[w0[6:0] + turn[6:0]] = shifted; }
+        if w2[6] { frc = w2[5:4] == 3 ? cat(1'd0, shifted[11:0]) : shifted[23:11]; }
+        if w2[13] || w2[14] {
+          var a: u16 = madrs[w3[6:2]] + (w3[1] ? sext(adrs, 16) : 16'd0) + zext(w3[0], 16);
+          if !w2[15] { a = (a + turn) & (16'hFFFF >> (3 - common[RING][8:7])); }
+          let m = zext(a, 18) + cat(common[RING][5:0], 12'd0);
+          if w2[13] { coming = w3[8] ? cat(ram[m], 8'd0) : unpacked(ram[m]); }
+          if w2[14] { ram[m] = w3[8] ? shifted[23:8] : packed(shifted); }
+        }
+        if w2[7] { adrs = w2[5:4] == 3 ? shifted[23:12] : input[27:16]; }
+        read_in = arrived;
+        if w2[12] { efreg[w2[11:8]] = shifted[23:8]; }
+      }
+      // Every four steps the next slot's part of what comes out is heard: of the 16 echoes, then of the sound from outside.
+      if i[1:0] == 3 && i < 72 {
+        let k = i[6:2];
+        let r = slot(k, 11);
+        hear(k < 16 ? efreg[k[3:0]] : k[0] ? ext_right : ext_left, r[7:5], r[4:0]);
+      }
+    }
+    // The steps after the last do nothing but this.
+    if last < 128 {
+      let from = sext(temp[turn[6:0]], 32);
+      acc = sar(sext(from, 64) * sext(frc, 64), 7'd12)[31:0] + from;
+    }
+    for i: u5 in 0 .. 16 { mixs[i[3:0]] = 0; }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // A sample
+
+  fn overall(d: u32) -> u16 {
+    let v = common[MVOL][3:0];
+    let n = zext(15 - v, 5);
+    let e = v == 0 ? 32'd0 : n[0] ? sar(d * 3, (n + 1) / 2 + 1) : sar(d, n / 2);
+    return slt(e, 32'hFFFF8000) ? 16'h8000 : sgt(e, 32'h7FFF) ? 16'h7FFF : e[15:0];
+  }
+
+  proc sample() {
+    count = count + 1;
+    if keying { keys(); }
+    sum_left = 0;
+    sum_right = 0;
+    ext_left = outside_left;
+    ext_right = outside_right;
+    echo();
+    for i: u6 in 0 .. 32 { play(i[4:0]); }
+    half = !half;
+    out_left = overall(sum_left);
+    out_right = overall(sum_right);
+    due = due | 0x400;
+    main_due = main_due | 0x400;
+    for i: u2 in 0 .. 3 {
+      let every = 7'h7F >> (7 - common[TIMA + zext(i, 5)][10:8]);
+      if (parts[i] & every) == every {
+        timer[i] = timer[i] + 1;
+        if timer[i] == 0 {
+          due = due | (11'h40 << i);
+          main_due = main_due | (11'h40 << i);
+        }
+      }
+      parts[i] = parts[i] + 1;
+    }
+  }
+
+  tick {
+    if step { sample(); }
+    if go && write { put(at, lanes, value); }
+  }
+}

@@ -1,0 +1,110 @@
+{
+  "machine": "saturn",
+  "made": {
+    "start_rom": {
+      "name": "UGM's start-up program",
+      "about": "UGM's own program that sets the console up, starts the disc and keeps the games' saves, written from the header files of libyaul (MIT) and holding nothing of Sega's, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/saturn-start-rom.ts",
+      "export": "startRom"
+    },
+    "test_card": {
+      "name": "UGM's test card",
+      "about": "UGM's own disc, in which every part of the console has a share: two cubes go round each other over a floor in perspective, and a tune plays, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/saturn-test-card.ts",
+      "export": "testCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A game disc",
+      "about": "The Saturn with the disc whose image you give: a cue sheet (.cue) together with the files it names, which is how a disc with sound tracks is most often kept, or one file of the disc's sectors, whole (2,352 bytes each, a .bin or .img) or of their data alone (2,048 bytes each, an .iso). It starts with UGM's own start-up program in place of Sega's. That program knows nothing of copy protection, so a game that checks its disc for it may stop. A disc made for Europe or for Japan alone gets the console sold there. What a game saves in the console is kept. A few games ask for the cartridge with 4 MiB of memory, which you can plug in.",
+      "roots": [
+        "saturn"
+      ],
+      "root_by": [
+        {
+          "root": "saturn(PAL = 1)",
+          "on_disc": {
+            "sector": 0,
+            "offset": 64,
+            "hex": [
+              "45"
+            ]
+          }
+        },
+        {
+          "root": "saturn(JAPAN = 1)",
+          "on_disc": {
+            "sector": 0,
+            "offset": 64,
+            "hex": [
+              "4a20"
+            ]
+          }
+        },
+        {
+          "root": "saturn(JAPAN = 1)",
+          "on_disc": {
+            "sector": 0,
+            "offset": 64,
+            "hex": [
+              "4a5420"
+            ]
+          }
+        },
+        {
+          "root": "saturn"
+        }
+      ],
+      "parameters": {
+        "EXTRA_RAM": {
+          "label": "Cartridge",
+          "choices": [
+            [
+              "None",
+              0
+            ],
+            [
+              "4 MiB of memory, which a few games ask for",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "bios": {
+          "made": "start_rom"
+        },
+        "disc": {
+          "given": "the disc's image (.cue with its files, .bin, .img or .iso)",
+          "known_by": [
+            {
+              "on_disc": {
+                "sector": 0,
+                "offset": 0,
+                "hex": [
+                  "534547412053454741534154"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own disc, for which you need no file: two cubes go round each other over a floor in perspective, and a tune plays. The first pad's directions move the cubes, A turns them faster and B turns them back.",
+      "roots": [
+        "saturn"
+      ],
+      "storages": {
+        "bios": {
+          "made": "start_rom"
+        },
+        "disc": {
+          "made": "test_card"
+        }
+      }
+    }
+  ]
+}

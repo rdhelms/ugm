@@ -1,0 +1,242 @@
+// The Sega Saturn's SMPC, a small processor (Hitachi HD404920) that starts and stops the other parts, keeps the time, and reads the pads.
+// Its program is not described, but what it does. Two pads are plugged in.
+//
+// The registers are bytes, at the odd addresses: 01-0D IREG0-6, a command's numbers; 1F COMREG, the command; 21-5F OREG0-31, its
+// answer; 61 SR; 63 SF, 1 while a command runs; 75 and 77 the lines of the two pads, 79 and 7B their directions; 7D which pad
+// the program reads by itself; 7F the light guns.
+//
+// Time is counted in samples of the sound, 44,100 to the second.
+//
+// Sources: MAME's smpc.cpp and sat_ctrl/joy.cpp (BSD-3-Clause) and the SMPC files of libyaul (MIT).
+// Evidence: the claims in claims.json.
+//
+// Not described: the reset button, the light guns, other things that can be plugged in, and the network's switch.
+
+component saturn_smpc(REGION: u8 = 4) {
+  in go: u1;                // an access in this tick
+  in write: u1;
+  in at: u7;
+  in lanes: u4;
+  in value: u32;
+  out read: u32;
+
+  in samples: u16;
+  in now: u40;              // seconds since 1970, by the person's clock
+  in pad_1: u13;            // 1: held. Bits 12..0: right, left, down, up, Start, A, C, B, R, X, Y, Z, L
+  in pad_2: u13;
+
+  out slave_runs: u1;
+  out sound_runs: u1;
+  out fast: u1;             // the clock is that for pictures of 352 dots a line
+  out halts: u1;            // the clock is being changed: the first main processor stands still
+  out nmi: u1;              // to the first main processor
+  out restart: u1;          // for one tick: everything but the first main processor begins again
+  out restart_all: u1;      // and that one too
+  out manager: u1;          // for one tick: the interrupt
+
+  // What the battery keeps: four bytes for the program that starts the console, and how far its clock is ahead of the person's.
+  mem kept: u32[2];
+  mem ireg: u8[8];
+  mem oreg: u8[32];
+  reg command: u8;
+  reg due: u1;              // the command has still to be done
+  reg wait: u12;
+  reg busy: u1;             // SF
+  reg state: u8;            // SR
+  reg asked: u8;            // IREG1 of the last INTBACK
+  reg pads_left: u1;        // it has still to send what the pads say
+  reg pads_due: u1;
+  reg seen: u16;
+  reg reset_allowed: u1;
+
+  reg slave_on: u1;
+  reg sound_on: u1;
+  reg quick: u1;
+  reg nmi_on: u1;
+  reg part_restart: u1;
+  reg all_restart: u1;
+  reg told: u1;
+
+  mem lines: u8[2];         // what is written to the pads' lines
+  mem ways: u8[2];          // 1: the line is written, not read
+
+  comb {
+    slave_runs = slave_on;
+    sound_runs = sound_on;
+    fast = quick;
+    halts = due && command[7:1] == 7 && wait < CHANGE_TIME - 2;
+    nmi = nmi_on;
+    restart = part_restart;
+    restart_all = all_restart;
+    manager = told;
+    read = go ? cat(8'hFF, register(cat(at[6:2], 1'd0)), 8'hFF, register(cat(at[6:2], 1'd1))) : 32'd0;
+  }
+
+  fn keys(p: u1) -> u16 { return ~cat(p ? pad_2 : pad_1, 3'd0); }
+  // What a pad puts on its lines by itself, by the two that the program sets.
+  fn answers(p: u1, select: u2) -> u8 {
+    let k = keys(p);
+    return cat(4'd1, select == 0 ? k[7:4] : select == 1 ? k[15:12] : select == 2 ? k[11:8] : cat(k[3], 3'b100));
+  }
+  fn port(p: u1) -> u8 {
+    return (lines[p] & (ways[p] | 0x80)) | (answers(p, lines[p][6:5]) & ~ways[p] & 0x7F);
+  }
+
+  fn register(r: u6) -> u8 {
+    if r >= 16 && r < 48 { return oreg[(r - 16)[4:0]]; }
+    match r {
+      15 => { return command; }
+      48 => { return state; }
+      49 => { return zext(busy, 8); }
+      58 => { return port(0); }
+      59 => { return port(1); }
+      _ => { return 0xFF; }
+    }
+  }
+
+  const CHANGE_TIME: u12 = 2646; // more than three pictures
+
+  proc put(r: u6, v: u8) {
+    if r < 7 {
+      ireg[r[2:0]] = v;
+      if r == 0 && pads_left && !due {
+        if v[6] {
+          state = state & 0x0F;
+          pads_left = 0;
+        } else if v[7] {
+          pads_due = 1;
+          wait = 31;
+          busy = 1;
+        }
+      }
+    }
+    match r {
+      15 => {
+        command = v & 0x1F;
+        due = 1;
+        busy = 1;
+        pads_due = 0;
+        wait = v[4:1] == 7 ? CHANGE_TIME : v[4:0] == 0x10 ? 12'd11 : 12'd2;
+      }
+      49 => { busy = v[0]; }
+      58 | 59 => { lines[r[0]] = v; }
+      60 | 61 => { ways[r[0]] = v & 0x7F; }
+      _ => {}
+    }
+  }
+
+  fn digits(v: u40) -> u8 { return cat((v / 10 % 10)[3:0], (v % 10)[3:0]); }
+  fn number(v: u8) -> u40 { return zext(v[7:4], 40) * 10 + zext(v[3:0], 40); }
+
+  // The date and the time, by counting the days from 0000-03-01.
+  proc tell_time() {
+    let t: u40 = zext((now[31:0] + kept[1]), 40);
+    let days: u40 = t / 86400 + 719468;
+    let seconds: u40 = t % 86400;
+    let era_day: u40 = days % 146097;
+    let of_era: u40 = (era_day - era_day / 1460 + era_day / 36524 - era_day / 146096) / 365;
+    let day: u40 = era_day - (365 * of_era + of_era / 4 - of_era / 100);
+    let month: u40 = (5 * day + 2) / 153;
+    let year: u40 = days / 146097 * 400 + of_era + (month >= 10 ? 40'd1 : 40'd0);
+    oreg[1] = digits(year / 100);
+    oreg[2] = digits(year % 100);
+    oreg[3] = cat(((t / 86400 + 4) % 7)[3:0], (month < 10 ? month + 3 : month - 9)[3:0]);
+    oreg[4] = digits(day - (153 * month + 2) / 5 + 1);
+    oreg[5] = digits(seconds / 3600);
+    oreg[6] = digits(seconds / 60 % 60);
+    oreg[7] = digits(seconds % 60);
+  }
+  proc set_time() {
+    let month: u40 = zext(ireg[2][3:0], 40);
+    let year: u40 = number(ireg[0]) * 100 + number(ireg[1]) - (month < 3 ? 40'd1 : 40'd0);
+    let days: u40 = year * 365 + year / 4 - year / 100 + year / 400 + (153 * (month < 3 ? month + 9 : month - 3) + 2) / 5 + number(ireg[3]) - 1 - 719468;
+    let t: u40 = days * 86400 + number(ireg[4]) * 3600 + number(ireg[5]) * 60 + number(ireg[6]);
+    kept[1] = t[31:0] - now[31:0];
+  }
+
+  proc run_command() {
+    match command {
+      0x02 | 0x03 => { slave_on = !command[0]; }
+      0x06 | 0x07 => { sound_on = !command[0]; }
+      0x0D => {
+        all_restart = 1;
+        slave_on = 0;
+        sound_on = 0;
+        quick = 0;
+      }
+      0x0E | 0x0F => {
+        part_restart = 1;
+        slave_on = 0;
+        sound_on = 0;
+        quick = !command[0];
+        nmi_on = 1;
+      }
+      0x10 => { asks_back(); }
+      0x16 => { set_time(); }
+      0x17 => { kept[0] = cat(ireg[0], ireg[1], ireg[2], ireg[3]); }
+      0x18 => { nmi_on = 1; }
+      0x19 | 0x1A => { reset_allowed = command[0]; }
+      _ => {}
+    }
+    oreg[31] = command;
+    busy = 0;
+  }
+
+  // INTBACK: how the console is, and then what the pads say; or the second alone.
+  proc asks_back() {
+    asked = ireg[1];
+    pads_left = ireg[1][3];
+    if ireg[0] != 0 {
+      oreg[0] = cat(1'd1, !reset_allowed, 6'd0);
+      tell_time();
+      oreg[8] = 0;
+      oreg[9] = REGION;
+      oreg[10] = cat(1'd0, quick, 2'd3, 1'd0, 1'd1, 1'd0, sound_on);
+      oreg[11] = 0x42;
+      for i: u3 in 0 .. 4 { oreg[12 + zext(i, 5)] = (kept[0] >> cat(2'd3 - i[1:0], 3'd0))[7:0]; }
+      for i: u5 in 16 .. 31 { oreg[i] = 0xFF; }
+      state = cat(2'd1, pads_left, 1'd0, 4'd0);
+      told = 1;
+    } else if pads_left { tell_pads(); }
+  }
+  proc tell_pads() {
+    for p: u2 in 0 .. 2 {
+      let i = zext(p, 5) * 4;
+      oreg[i] = 0xF1;
+      oreg[i + 1] = 0x02;
+      oreg[i + 2] = keys(p[0])[15:8];
+      oreg[i + 3] = keys(p[0])[7:0];
+    }
+    state = cat(4'hC, asked[7:4]);
+    pads_left = 0;
+    told = 1;
+    oreg[31] = 0x10;
+    busy = 0;
+  }
+
+  tick {
+    part_restart = 0;
+    all_restart = 0;
+    told = 0;
+    if go && write {
+      if lanes[2] { put(cat(at[6:2], 1'd0), value[23:16]); }
+      if lanes[0] { put(cat(at[6:2], 1'd1), value[7:0]); }
+    }
+    if seen != samples {
+      seen = samples;
+      nmi_on = 0;
+      if due || pads_due {
+        wait = wait - 1;
+        if wait == 0 {
+          if due {
+            due = 0;
+            run_command();
+          } else {
+            pads_due = 0;
+            tell_pads();
+          }
+        }
+      }
+    }
+  }
+}

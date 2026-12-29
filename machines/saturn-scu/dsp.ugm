@@ -1,0 +1,351 @@
+// The processor of the SCU: 256 instructions of 32 bits, four memories of 64 words, a multiplier of 32 by 32 bits, a sum of 48 bits, and
+// moves between its memories and the console's. The program waits until such a move has ended (on the chip it goes on beside it).
+//
+// An instruction takes two clocks of the main processors. The one after a jump is run before the jump. An instruction can add,
+// load both of the multiplier's numbers and move a word, all from what the one before it left.
+
+extend saturn_scu {
+  mem program: u32[256];
+  mem data: u32[256];       // the four memories, one after another
+  reg data_at: u8;          // where the main processors read and write them
+  reg pc: u8;               // the instruction to be fetched
+  reg next: u32;            // the one that is fetched
+  reg fetched: u1;
+  reg running: u1;
+  reg repeats: u1;          // LPS came before: `next` is run again and again
+  reg top: u8;
+  reg lop: u12;
+  mem ct: u6[4];
+  reg rx: u32;
+  reg ry: u32;
+  reg factor: u48;
+  reg acc: u48;
+  reg alu: u48;
+  reg flag_s: u1;
+  reg flag_z: u1;
+  reg flag_c: u1;
+  reg flag_v: u1;
+  reg flag_e: u1;           // the program has ended with ENDI
+  reg ra0: u25;             // addresses in words
+  reg wa0: u25;
+  reg using: u4;            // the memories that this instruction reads for the multiplier or the sum: they take no word in it
+  reg moved: u4;            // the memories whose place goes on after this instruction
+
+  // The move.
+  const D_RESTS: u2 = 0;
+  const D_WAITS: u2 = 1;
+  const D_READS: u2 = 2;
+  const D_WRITES: u2 = 3;
+  reg d_state: u2;
+  reg d_at: u27;
+  reg d_read_at: u27;
+  reg d_second: u1;         // the first half of a word has been written
+  reg d_step: u27;
+  reg d_left: u9;
+  reg d_bank: u3;
+  reg d_place: u8;          // in the program, when it is loaded
+  reg d_holds: u1;          // RA0 or WA0 stay as they are
+
+  fn status() -> u32 { return cat(8'd0, d_state != D_RESTS, flag_s, flag_z, flag_c, flag_v, flag_e, 1'd0, running, 8'd0, pc); }
+  proc status_read() {
+    flag_v = 0;
+    flag_e = 0;
+  }
+  proc control(l: u4, v: u32) {
+    if v[15] && l[1] {
+      pc = v[7:0];
+      fetched = 0;
+      repeats = 0;
+    }
+    if l[2] {
+      running = v[16];
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Moving words within the processor
+
+  fn from_memory(k: u3) -> u32 { return data[cat(k[1:0], ct[k[1:0]])]; }
+  proc passes(k: u3) { if k[2] { moved = moved | (4'd1 << k[1:0]); } }
+
+  proc into(k: u4, v: u32) {
+    match k {
+      0 | 1 | 2 | 3 => {
+        if !(using >> k[1:0])[0] {
+          data[cat(k[1:0], ct[k[1:0]])] = v;
+          moved = moved | (4'd1 << k[1:0]);
+        }
+      }
+      4 => { rx = v; }
+      5 => { factor = sext(v, 48); }
+      6 => { ra0 = v[24:0]; }
+      7 => { wa0 = v[24:0]; }
+      10 => { lop = v[11:0]; }
+      11 => { top = v[7:0]; }
+      12 | 13 | 14 | 15 => {
+        ct[k[1:0]] = v[5:0];
+        moved = moved & ~(4'd1 << k[1:0]);
+      }
+      _ => {}
+    }
+  }
+
+  fn holds(c: u7) -> u1 {
+    let any = (c[0] && flag_z) || (c[1] && flag_s) || (c[2] && flag_c) || (c[3] && d_state != D_RESTS);
+    return !c[6] || any == c[5];
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The instructions
+
+  proc flags(v: u32, c: u1) {
+    flag_z = v == 0;
+    flag_s = v[31];
+    flag_c = c;
+  }
+  proc add(k: u4) {
+    let x = acc[31:0];
+    let y = factor[31:0];
+    var v: u32 = x;
+    match k {
+      1 => {
+        v = x & y;
+        flags(v, 0);
+      }
+      2 => {
+        v = x | y;
+        flags(v, 0);
+      }
+      3 => {
+        v = x ^ y;
+        flags(v, 0);
+      }
+      4 => {
+        let sum = cat(1'd0, x) + cat(1'd0, y);
+        v = sum[31:0];
+        flags(v, sum[32]);
+        flag_v = flag_v | ((v[31] ^ x[31]) & (v[31] ^ y[31]));
+      }
+      5 => {
+        let rest = cat(1'd0, x) - cat(1'd0, y);
+        v = rest[31:0];
+        flags(v, rest[32]);
+        flag_v = flag_v | ((x[31] ^ y[31]) & (x[31] ^ v[31]));
+      }
+      6 => {
+        let sum = cat(1'd0, acc) + cat(1'd0, factor);
+        alu = sum[47:0];
+        flag_z = sum[47:0] == 0;
+        flag_s = sum[47];
+        flag_c = sum[48];
+        flag_v = flag_v | ((sum[47] ^ acc[47]) & (sum[47] ^ factor[47]));
+      }
+      8 => {
+        v = cat(x[31], x[31:1]);
+        flags(v, x[0]);
+      }
+      9 => {
+        v = cat(x[0], x[31:1]);
+        flags(v, x[0]);
+      }
+      10 => {
+        v = x << 1;
+        flags(v, x[31]);
+      }
+      11 => {
+        v = cat(x[30:0], x[31]);
+        flags(v, x[31]);
+      }
+      15 => {
+        v = cat(x[23:0], x[31:24]);
+        flags(v, x[24]);
+      }
+      _ => {}
+    }
+    if k != 6 { alu = cat(acc[47:32], v); }
+  }
+
+  proc operate(i: u32) {
+    let product = (sext(rx, 64) * sext(ry, 64))[47:0];
+    let x = from_memory(i[22:20]);
+    let y = from_memory(i[16:14]);
+    let was = alu;
+    moved = 0;
+    using = (i[25] || i[24:23] == 3 ? 4'd1 << i[21:20] : 4'd0) | (i[19] || i[18:17] == 3 ? 4'd1 << i[15:14] : 4'd0);
+    add(i[29:26]);
+    let w = i[3] ? (i[1:0] == 1 ? alu[31:0] : i[1:0] == 2 ? alu[47:16] : 32'd0) : from_memory(i[2:0]);
+    if i[25] {
+      rx = x;
+      passes(i[22:20]);
+    }
+    if i[24:23] == 2 { factor = product; }
+    else if i[24:23] == 3 {
+      factor = sext(x, 48);
+      passes(i[22:20]);
+    }
+    if i[19] {
+      ry = y;
+      passes(i[16:14]);
+    }
+    match i[18:17] {
+      1 => { acc = 0; }
+      2 => { acc = alu; }
+      3 => {
+        acc = sext(y, 48);
+        passes(i[16:14]);
+      }
+      _ => {}
+    }
+    // Where two moves of one instruction meet, that of the bus for all is left out.
+    let meets = i[11:8] == 4 ? i[25] : i[11:8] == 5 && i[24];
+    if i[13:12] == 3 && !i[3] && i[11:8] == 5 && meets { passes(i[2:0]); }
+    if i[13:12] == 1 && !meets { into(i[11:8], sext(i[7:0], 32)); }
+    else if i[13:12] == 3 && !meets {
+      if i[3] || i[11:10] != 0 || i[9:8] != i[1:0] {
+        if !i[3] { passes(i[2:0]); }
+        into(i[11:8], w);
+      }
+    }
+    pass_on();
+  }
+  proc pass_on() {
+    for k: u3 in 0 .. 4 { if (moved >> k)[0] { ct[k[1:0]] = ct[k[1:0]] + 1; } }
+  }
+
+  proc execute() {
+    if !fetched {
+      next = program[pc];
+      pc = pc + 1;
+      fetched = 1;
+    }
+    let i = next;
+    if !repeats || lop == 0 {
+      next = program[pc];
+      pc = pc + 1;
+    }
+    if repeats {
+      repeats = lop != 0;
+      lop = lop - 1;
+    }
+    match i[31:28] {
+      0 | 1 | 2 | 3 => { operate(i); }
+      8 | 9 | 10 | 11 => {
+        let c = i[25:19];
+        if !i[25] || holds(c) {
+          let v = i[25] ? sext(i[18:0], 32) : sext(i[24:0], 32);
+          if i[29:26] == 12 {
+            top = pc - 1;
+            pc = v[7:0];
+          } else if i[29:26] < 11 {
+            moved = 0;
+            using = 0;
+            into(i[29:26], v);
+            pass_on();
+          }
+        }
+      }
+      12 => { begin_d(i); }
+      13 => { if holds(i[25:19]) { pc = i[7:0]; } }
+      14 => {
+        if i[27] { repeats = 1; }
+        else {
+          if lop != 0 { pc = top; }
+          lop = lop - 1;
+        }
+      }
+      15 => {
+        running = 0;
+        fetched = 0;
+        if i[27] {
+          flag_e = 1;
+          raise(5);
+        }
+      }
+      _ => {}
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The move
+
+  proc begin_d(i: u32) {
+    moved = 0;
+    let n = i[13] ? from_memory(i[2:0])[7:0] : i[7:0];
+    if i[13] { passes(i[2:0]); }
+    d_left = n == 0 ? 9'd256 : zext(n, 9);
+    d_holds = i[14];
+    d_bank = i[10:8];
+    d_place = 0;
+    if i[12] {
+      d_at = cat(wa0, 2'd0);
+      d_step = i[17:15] == 0 ? 27'd0 : 27'd1 << i[17:15];
+      d_state = D_WRITES;
+    } else {
+      d_at = cat(ra0, 2'd0);
+      d_step = i[16] ? 27'd4 : 27'd0;
+      d_state = D_READS;
+    }
+    d_read_at = d_at;
+    d_second = 0;
+    pass_on();
+  }
+  // One word has been moved. The address goes on by the step, but where the next move starts is the word after the last.
+  proc d_goes(by: u27) {
+    d_left = d_left - 1;
+    if d_left != 0 { d_at = d_at + by; }
+    else {
+      d_at = d_at + 4;
+      if !d_holds { if d_state == D_WRITES { wa0 = d_at[26:2]; } else { ra0 = d_at[26:2]; } }
+      d_state = D_RESTS;
+    }
+  }
+  proc d_arrives(w: u32) {
+    if d_bank[2] {
+      program[d_place] = w;
+      d_place = d_place + 1;
+    } else {
+      let b = d_bank[1:0];
+      data[cat(b, ct[b])] = w;
+      ct[b] = ct[b] + 1;
+    }
+    // Outside of the work RAM the reading goes on, whatever the step.
+    d_read_at = d_read_at + (work(d_read_at) ? d_step : 27'd4);
+    d_goes(d_step);
+  }
+  proc d_moves() {
+    if d_state == D_READS {
+      if work(d_read_at) { d_arrives(ram[cat(1'd0, d_read_at[19:2])]); }
+      else if !wants {
+        wants_dsp = 1;
+        want(0, d_read_at, 15, 0);
+      }
+    } else if d_state == D_WRITES {
+      let b = d_bank[1:0];
+      let w = data[cat(b, ct[b])];
+      if work(d_at) {
+        ram[cat(1'd0, d_at[19:2])] = w;
+        ct[b] = ct[b] + 1;
+        d_goes(d_step);
+      } else if !wants {
+        wants_dsp = 1;
+        if d_step == 2 && !d_at[1] { want(1, d_at, 15, w); }
+        else {
+          let to_half = d_second ? d_at + d_step : d_at;
+          let half_word = d_second ? w[15:0] : w[31:16];
+          want(1, cat(to_half[26:2], 2'd0), to_half[1] ? 4'b0011 : 4'b1100, cat(half_word, half_word));
+          d_second = !d_second;
+          if d_second { return; }
+        }
+        ct[b] = ct[b] + 1;
+        d_goes(d_step << 1);
+      }
+    }
+  }
+
+  proc dsp() {
+    for k: u8 in 0 .. CLOCKS / 2 {
+      if d_state != D_RESTS { d_moves(); }
+      else if running { execute(); }
+    }
+  }
+}
