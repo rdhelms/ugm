@@ -20,7 +20,7 @@
 import type * as I from './ir.ts';
 import { WRITTEN_BLOCK, type Executor, type Tier } from './executor.ts';
 import { checkFits } from './interpret.ts';
-import { Bytes, calledFns, MOST_PATHS, PLACES, PLACE_BYTES, Recorder, pathModule, type Path, type PathHost, type PathLoop } from './paths.ts';
+import { Bytes, Steady, calledFns, MOST_PATHS, PLACES, PLACE_BYTES, Recorder, pathModule, type Path, type PathHost, type PathLoop } from './paths.ts';
 import { bodySize, expressions, optimize, statements } from './optimize.ts';
 import { Body, LOAD, Module, STORE, markWritten, T_F32, T_F64, T_I32, T_I64, Unsupported, alignOf, bytesOf, kindOf, maskOf, s32, s64, typesOf, type Kind } from './wasmcode.ts';
 import { INSTRUCTIONS, NAN, type Instruction } from './instructions.ts';
@@ -354,6 +354,7 @@ class Generator {
           loops: this.loops,
           next: this.nextPath,
           bytes: new Bytes(),
+          steady: new Steady(this.d),
         },
       },
     };
@@ -1096,7 +1097,7 @@ class Generator {
       if (i) b.op(0x84);
       b.set(key);
     });
-    b.get(key); b.i64(0x9e3779b97f4a7c15n); b.op(0x7e); b.i64(64 - Math.log2(PLACES)); b.op(0x88, 0xa7);
+    b.get(key); b.i64(PLACE_HASH); b.op(0x7e); b.i64(64 - Math.log2(PLACES)); b.op(0x88, 0xa7);
     b.i32(Math.log2(PLACE_BYTES)); b.op(0x74); b.set(entry);
     const out = b.block();
     const found = b.block();
@@ -2276,6 +2277,8 @@ const TOGETHER = 24; // how many paths are waited for before their module is mad
 // module's table of functions, where it finds them.
 type Made = { module: WebAssembly.Module; places: number[] }; // for each path of a module of paths, its place in the table
 
+const PLACE_HASH = 0x9e3779b97f4a7c15n; // spreads the places of a loop over its table
+
 class Paths {
   private readonly host: PathHost;
   private readonly from: ConstructorParameters<typeof Recorder>[1];
@@ -2336,13 +2339,22 @@ class Paths {
 
   get count(): number { return this.made - 1; }
 
+  // Whether a place of a loop, given by the 64 bits by which it is found, has a path, or one that is not yet made.
+  private has(l: PathLoop, key: bigint): boolean {
+    const at = Number(((key * PLACE_HASH) & 0xffffffffffffffffn) >> BigInt(64 - Math.log2(PLACES))) * PLACE_BYTES;
+    return [at, at ^ PLACE_BYTES].some((x) => {
+      const entry = l.places + x;
+      return this.keys[entry / 8] === key && (this.words[entry / 4 + 3] !== 0 || this.counts[entry / 4 + 2] === NEVER);
+    });
+  }
+
   // Records the path that starts at step `step` of a loop, at the place of the entry.
   record(loop: number, entry: number, step: number): void {
     const l = this.host.loops[loop];
     const at = l.places + entry;
     if (this.made + this.waiting.length >= MOST_PATHS) { this.counts[at / 4 + 2] = NEVER; return; }
     const began = performance.now();
-    const path = new Recorder(this.host, this.from).record(l, step);
+    const path = new Recorder(this.host, this.from).record(l, step, (key) => this.has(l, key));
     this.making += performance.now() - began;
     this.counts[at / 4 + 2] = path ? NEVER : LATER;
     if (!path) return;
