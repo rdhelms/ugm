@@ -1,0 +1,69 @@
+// Numbers of the PowerVR2: arithmetic on IEEE 754 binary32 beside that of machines/webassembly/float.ugm, and places in
+// textures.
+
+const PV_ONE: u32 = 0x3F800000;
+fn pv_sub(a: u32, b: u32) -> u32 { return f32_add(a, b ^ 0x80000000); }
+fn pv_real(v: u11) -> u32 { return f32_from_int(0, zext(v, 64)); }
+fn pv_half(v: u11) -> u32 { return f32_mul(f32_from_int(0, zext(v, 64)), 0x3F000000); } // half of v
+// Without its fraction. Of a number below 0, and of no number, 0.
+fn pv_whole(a: u32) -> u32 {
+  let e = a[30:23];
+  return a[31] || e < 127 ? 32'd0 : e > 181 ? 32'hFFFFFFFF : e > 150 ? zext(cat(1'd1, a[22:0]), 32) << (e - 150)[4:0] : zext(cat(1'd1, a[22:0]), 32) >> (150 - e)[4:0];
+}
+fn pv_signed(a: u32) -> u32 { // the same with a sign
+  if a[30:23] < 149 { return sext((f32_add(pv_inward(a), 0x4B400000) & 0x7FFFFF) - 0x400000, 32); }
+  let v = pv_whole(cat(1'd0, a[30:0]));
+  return a[31] ? 0 - v : v;
+}
+fn pv_inward(a: u32) -> u32 same_as f32.trunc { return f32_whole(a, 2); }
+// Between 0 and 255, without its fraction. (Added to 2^23, a whole number is the lowest bits of the sum.)
+fn pv_byte(a: u32) -> u8 { return f32_add(pv_inward(f32_min(f32_max(a, 0), 0x437F0000)), 0x4B000000)[7:0]; }
+// A part of a colour from 0 to 1 as 8 bits.
+fn pv_part(a: u32) -> u8 { return a[31] ? 8'd0 : a >= 0x3F7F0000 ? 8'd255 : pv_whole(f32_mul(a, 0x43800000))[7:0]; }
+
+// The bits of a place along a side, each at every second place.
+fn pv_spread(v: u10) -> u20 {
+  return cat(1'd0, v[9], 1'd0, v[8], 1'd0, v[7], 1'd0, v[6], 1'd0, v[5], 1'd0, v[4], 1'd0, v[3], 1'd0, v[2], 1'd0, v[1], 1'd0, v[0]);
+}
+// The number of a dot in a twiddled picture with sides of 2^(3 + us) and 2^(3 + vs).
+fn pv_twiddled(u: u10, v: u10, us: u3, vs: u3) -> u20 {
+  let n: u4 = 3 + zext(us < vs ? us : vs, 4);
+  let low: u10 = (10'd1 << n) - 1;
+  return pv_spread(v & low) | pv_spread(u & low) << 1 | zext((u >> n) | (v >> n), 20) << (zext(n, 5) << 1);
+}
+// A place along a side of 2^(3 + n): held at the ends, turned back at them, or beginning again.
+fn pv_along(place: u32, n: u3, clamp: u1, flip: u1) -> u10 {
+  let side: u32 = 32'd8 << n;
+  return clamp ? (place[31] ? 10'd0 : place >= side ? (side - 1)[9:0] : place[9:0])
+    : flip && (place & side) != 0 ? (~place & (side - 1))[9:0] : (place & (side - 1))[9:0];
+}
+
+// The four parts of a colour of 16 bits, as 0xAARRGGBB: form 0 1555, 1 565, 2 4444. `full` fills the lowest bits with the highest.
+fn pv_wide5(v: u5, full: u1) -> u8 { return cat(v, full ? v[4:2] : 3'd0); }
+fn pv_colour(form: u2, c: u16, full: u1) -> u32 {
+  return form == 0 ? cat(c[15] ? 8'hFF : 8'd0, pv_wide5(c[14:10], full), pv_wide5(c[9:5], full), pv_wide5(c[4:0], full))
+    : form == 1 ? cat(8'hFF, pv_wide5(c[15:11], full), c[10:5], full ? c[10:9] : 2'd0, pv_wide5(c[4:0], full))
+    : cat(c[15:12], full ? c[15:12] : 4'd0, c[11:8], full ? c[11:8] : 4'd0, c[7:4], full ? c[7:4] : 4'd0, c[3:0], full ? c[3:0] : 4'd0);
+}
+fn pv_hold(v: u32) -> u8 { return v[31] ? 8'd0 : v > 255 ? 8'd255 : v[7:0]; }
+// Toward 0, v / 2^n.
+fn pv_down(v: u32, n: u5) -> u32 { return v[31] ? 0 - ((0 - v) >> n) : v >> n; }
+fn pv_yuv(y: u8, pu: u8, pv: u8) -> u32 {
+  let bu = zext(pu, 32) - 128;
+  let bv = zext(pv, 32) - 128;
+  let l = zext(y, 32);
+  return cat(8'hFF, pv_hold(l + pv_down(bv * 11, 3)), pv_hold(l - pv_down(bu * 11 + bv * 22, 5)), pv_hold(l + pv_down(bu * 110, 6)));
+}
+
+// Two parts of a colour, each in the lowest bits of 32, so that one multiplication serves both.
+const PV_TWO: u64 = 0x000000FF000000FF;
+fn pv_even(c: u32) -> u64 { return zext(c, 64) & 0xFF | zext(c[23:16], 64) << 32; }
+fn pv_odd(c: u32) -> u64 { return zext(c[15:8], 64) | zext(c[31:24], 64) << 32; }
+fn pv_joined(even: u64, odd: u64) -> u32 { return (even | even >> 16 | (odd | odd >> 16) << 8)[31:0]; }
+fn pv_weighed(two: u64, w: u32) -> u64 { return (two * zext(w, 64)) >> 16 & PV_TWO; } // w / 65536
+// A 256th of each, at most 255.
+fn pv_held(two: u64) -> u64 {
+  let v = two >> 8 & 0x000001FF000001FF;
+  let over = v >> 8 & 0x0000000100000001;
+  return (v | ((over << 8) - over)) & PV_TWO;
+}

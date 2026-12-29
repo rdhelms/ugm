@@ -1,0 +1,73 @@
+{
+  "machine": "dreamcast",
+  "name": "Dreamcast",
+  "summary": "Sega's disc console of 1998: an SH-4 with fast instructions for matrices, a PowerVR2 that draws the picture tile by tile and sorts what is see-through by itself, a sound chip of 64 voices with a processor of its own, and memory cards that go in the controllers. The person supplies the discs.",
+  "games": [
+    "Sonic Adventure",
+    "Soulcalibur",
+    "Shenmue",
+    "Jet Set Radio",
+    "Crazy Taxi",
+    "Skies of Arcadia",
+    "Phantasy Star Online"
+  ],
+  "parts": {
+    "dreamcast": {
+      "name": "Sega Dreamcast",
+      "about": "The console with a disc drive and up to four controllers, as it was sold in Japan, North America or Europe, on a computer's screen or a television.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "dreamcast_board": {
+      "name": "Board",
+      "about": "The chips with their memories, and the system chip, which copies between them and gathers their interrupts.",
+      "members": {
+        "cpu": "Main processor (SH-4)",
+        "gpu": "Graphics chip (PowerVR2)",
+        "sound": "Sound chip (AICA)",
+        "arm": "Sound processor (ARM7)",
+        "drive": "Disc drive",
+        "maple": "Controllers' lines",
+        "ram": "Main memory and the picture's",
+        "waves": "The sound's memory",
+        "rom": "Start-up ROM",
+        "flash": "Settings",
+        "program": "The person's program",
+        "set": "The system chip's registers"
+      }
+    },
+    "dreamcast_drive": {
+      "name": "Disc drive",
+      "about": "The drive, which takes packets of 12 bytes, and the part of the system chip that copies what it reads into the memory.",
+      "members": {
+        "disc": "Disc"
+      }
+    },
+    "dreamcast_maple": {
+      "name": "Controllers' lines",
+      "about": "What the controllers and the memory card in the first of them answer to a program's questions.",
+      "members": {
+        "card": "Memory card"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "Deecy, its descriptions of the system chip, the drive, the controllers and the functions of the start-up ROM",
+      "url": "https://github.com/Senryoku/Deecy/tree/13f9a947ab7a8b4ec4b1df0c856950e436a7cc11/src/dreamcast",
+      "revision": "13f9a947ab7a8b4ec4b1df0c856950e436a7cc11",
+      "licence": "MIT",
+      "notice": "Copyright (c) 2025 Yoann 'Senryoku' Maret-Verdant",
+      "licenceText": "licences/deecy-MIT.txt"
+    },
+    {
+      "name": "KallistiOS, its header files and its code for the console's parts and the start-up ROM's functions",
+      "url": "https://github.com/KallistiOS/KallistiOS/tree/8829b836d5de0e1fd147fd0b94bd6c1ae38cbc08",
+      "revision": "8829b836d5de0e1fd147fd0b94bd6c1ae38cbc08",
+      "licence": "BSD-3-Clause",
+      "notice": "Copyright (C) 1997-2024 KallistiOS Contributors. All rights reserved.",
+      "licenceText": "licences/kallistios-BSD-3-Clause.txt"
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "machine": "dreamcast",
+  "original": false,
+  "claims": [
+    {
+      "id": "programs-match-flycast",
+      "subject": "dreamcast",
+      "statement": "On the WebAssembly tier (src/wasm.ts), each of the 17 programs of checks/dreamcast-flycast.ts, which are UGM's own, reads from the console's parts the numbers that it reads in Flycast's whole Dreamcast at revision fca27f0, compared by SHA-256. The programs try the copies that the system chip makes to the picture's and the sound's memory; the controller and the memory card with their answers, their saved blocks and the card's screen; the interrupts and the levels at which they come; the graphics chip's change of a film's colours into dots; the sound chip with its processor, its timers and its interrupts; and the disc drive's answers, sectors and copies. Not judged, because Flycast's differ and no source of UGM's supports them: four numbers of the drive, which the check names with the reasons. Nor is it judged how long anything takes. Flycast is another emulator, and none of this was compared with a console.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Flycast, driven by test/dreamcast-flycast-oracle.cpp",
+        "url": "https://github.com/flyinghead/flycast/tree/fca27f0acddac84e997ecf4bfb2e6e12a8df8ecc",
+        "revision": "fca27f0acddac84e997ecf4bfb2e6e12a8df8ecc",
+        "licence": "GPL-2.0; the corpus and the SHA-256 of Flycast's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "Flycast at revision fca27f0",
+          "url": "https://github.com/flyinghead/flycast/tree/fca27f0acddac84e997ecf4bfb2e6e12a8df8ecc"
+        }
+      },
+      "check": "dreamcast-flycast",
+      "expect": {
+        "unit": "program",
+        "total": 17,
+        "passing": 17
+      }
+    },
+    {
+      "id": "test-card",
+      "subject": "dreamcast",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/dreamcast-test-card.ts, the made medium of the setup \"UGM’s test card\"), run from power-on with UGM's own start-up program: at the card's step 100, two cubes with textures and shades, one of them see-through, over a floor in perspective and a shaded sky, each of 2,331 places of the picture, 10 dots apart, has the colour that the check's own drawing of the scene gives within a dot of the place, within 16 of 255 in each part; so it is after the controller has moved the cubes as far as it does; and the sound carries a tone of 220 Hz on the left and the tune's first eight notes on the right, each within 1.5 Hz. Not judged: the two lines of text, the time at which the picture comes, and the tones' levels.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card and its own drawing of the scene (checks/dreamcast-test-card.ts)",
+        "url": "checks/dreamcast-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the rules of the PowerVR2 as Reicast's reference renderer refsw-offline (BSD-3-Clause, revision cd45515) follows them for the picture, and caique's sample model (MIT, revision 2d9898f) for the tones' frequencies",
+          "url": "https://github.com/skmp/refsw-offline/tree/cd4551565257e3f567e9d87f3d518be6b45d05b2/src"
+        }
+      },
+      "check": "dreamcast-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 11,
+        "passing": 11
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "dreamcast",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), dreamcast, dreamcast(TV = 1), dreamcast(REGION = 0), dreamcast(REGION = 2) and dreamcast(PROGRAM = 1) run as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that they use, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs all of these).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "dreamcast-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

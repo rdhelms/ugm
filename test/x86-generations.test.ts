@@ -56,6 +56,9 @@
 //
 // Every pin was taken again when the description gained the parameter MMX (the instructions of the Pentium II, with generation 6).
 // Without it each canonical form is the one pinned before, but for the names of its tables, which name the component's parameters.
+//
+// dos_pc's pin was taken again when the compact disc in its drive (machines/compact-disc) was given the sectors that lie
+// between two tracks and belong to neither. With that file as it was before, the canonical form is the one pinned before.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
@@ -78,7 +81,7 @@ const PINS: [string, string, string][] = [
   ['ibmpc', 'ibm_pc_xt_vga', 'ef6d7e3af898547a88de9b019b7d2a20b52686a8c1872f43c3ad3959c8d64672'],
   ['ibmpc', 'ibm_pc_xt_vga_adlib', '4b57747e24f16d34a2299cc8dfad465a27eed7ace225381f02b4085de50af7a9'],
   ['ibmpc', 'ibm_pc_xt_vga_sb', 'c45cc24c7d3968999374f69b651e81dd8c05d6813ef429038e2f091c644e54a7'],
-  ['dos-pc', 'dos_pc', '5a941b13e0b0870d4e16caac52739e36ee7b521d083d843f19e6818eb9f42bce'],
+  ['dos-pc', 'dos_pc', '00afaf999a906d075865d57e3da511ce0160baf0d6aa3022c8ca3e46849af57c'],
 ];
 
 for (const [dir, root, pinned] of PINS) {

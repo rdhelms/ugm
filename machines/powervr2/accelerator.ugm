@@ -1,0 +1,465 @@
+// The tile accelerator of the PowerVR2: it takes the program's polygons, 32 bytes at a time, and writes for the core what
+// it draws from: the polygons' own words and their corners from TA_ISP_BASE on, and for each tile a list of the
+// polygons that may touch it, in blocks from TA_OL_BASE on that are chained when one is full. A strip is cut in pieces
+// of at most as many triangles as the program says. What would go beyond the ends that the program sets (TA_ISP_LIMIT, TA_OL_LIMIT) is left
+// out, and `raise_error` says so. Its other part turns pictures of brightness and two colours into
+// textures.
+
+extend powervr2 {
+  mem pack: u32[16];        // what is being taken: 32 or 64 bytes
+  reg taken_half: u1;       // the second 32 of 64 bytes come next
+  reg fed: u3;              // words of `pack` that single writes have given
+
+  reg list: u3 = 7;         // what the polygons are: 0 opaque, 1 volumes that change them, 2 translucent, 3 volumes, 4 punched; 7: none yet
+  reg polygon: u32;         // the control word of the last polygon
+  reg kind_of: u4;          // the form of its corners: bit 0 with a texture, 1 its places in 16 bits, 3..2 the colours: 0 packed, 1 four numbers, 2 brightness
+  reg volumes: u1;          // with two sets of words
+  reg is_sprite: u1;
+  reg shape_word: u32;      // its words
+  reg shade_word: u32;
+  reg texture_word: u32;
+  reg shade_word_2: u32;
+  reg texture_word_2: u32;
+  mem face: u32[12];        // the colours that a brightness changes: alpha, red, green, blue; the added colour; that of the second volume
+  reg sprite_colour: u32;
+  reg sprite_added: u32;
+
+  reg strip_most: u3 = 6;   // the triangles of a piece of a strip
+  reg strip_n: u4;          // corners of the piece so far
+  reg turned: u1;           // the first two corners of the piece are exchanged
+  reg strip_at: u23;        // where it is
+  mem corner_x: u32[8];
+  mem corner_y: u32[8];
+  reg cut: u1;              // the polygons' words have no more room: what comes is left out
+  reg clip_use: u2;         // 2: only the tiles inside, 3: only those outside of
+  reg clip_l: u6;
+  reg clip_t: u4;
+  reg clip_r: u6;
+  reg clip_b: u4;
+  reg vol_l: u6;            // the tiles that a volume may touch so far
+  reg vol_t: u5;
+  reg vol_r: u6;
+  reg vol_b: u5;
+  reg vol_any: u1;
+
+  mem list_at: u23[2048];   // for each tile (64 to a row), where its list goes on
+  mem list_n: u6[2048];     // and how many words its block has
+
+  reg yuv_n: u4;            // bursts of the block of 16 by 16 dots
+  reg yuv_x: u6;
+  reg yuv_y: u6;
+  mem yuv: u8[512];
+
+  proc accelerator_reset() {
+    cut = 0;
+    list = 7;
+    strip_n = 0;
+    taken_half = 0;
+    fed = 0;
+    clip_use = 0;
+    vol_any = 0;
+  }
+
+  proc burst() {
+    let to = burst_at[burst_out];
+    let from = BURSTS + zext(cat(burst_out, 5'd0), 32);
+    if to[28:26] == 4 && to[24:23] == 0 {
+      for i: u4 in 0 .. 8 { pack[cat(taken_half, i[2:0])] = get4(from + zext(cat(i, 2'd0), 32)); }
+      taken();
+    } else if to[28:26] == 4 && to[24:23] == 1 {
+      for i: u4 in 0 .. 8 { put_yuv(cat(yuv_n, i[2:0], 2'd0), get4(from + zext(cat(i, 2'd0), 32))); }
+      yuv_burst();
+    }
+    burst_out = burst_out + 1;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Commands
+
+  fn is_long() -> u1 { // the corner has 64 bytes
+    return is_sprite || list[0] && list != 7 || (kind_of[0] && (volumes || kind_of[3:2] == 1));
+  }
+  proc taken() {
+    let c = pack[0];
+    if taken_half {
+      taken_half = 0;
+      if c[31:29] == 7 { corner(); } else { faces(); }
+    } else {
+      match c[31:29] {
+        0 => { end_list(); }
+        1 => {
+          clip_l = pack[4][5:0];
+          clip_t = pack[5][3:0];
+          clip_r = pack[6][5:0];
+          clip_b = pack[7][3:0];
+        }
+        4 | 5 => { begin_polygon(); }
+        7 => { if is_long() { taken_half = 1; } else { corner(); } }
+        _ => {}
+      }
+    }
+  }
+
+  proc begin_polygon() {
+    let c = pack[0];
+    if list == 7 { begin_list(c[26:24]); }
+    if c[23] {
+      strip_most = c[19:18] == 0 ? 1 : c[19:18] == 1 ? 2 : c[19:18] == 2 ? 4 : 6;
+      clip_use = c[17:16];
+    }
+    polygon = c;
+    strip_n = 0;
+    let sprite = c[31:29] == 5;
+    is_sprite = sprite;
+    let textured = c[3];
+    let small = sprite || c[0];
+    volumes = !sprite && c[6];
+    let colours: u2 = c[5:4] == 0 ? 0 : c[5:4] == 1 ? 1 : 2;
+    kind_of = cat(sprite ? 2'd0 : colours, small && textured, textured);
+    if list[0] { shape_word = pack[1]; }
+    else {
+      shape_word = cat(pack[1][31:26], textured, textured && c[2], c[1] && !sprite, small && textured, pack[1][21:0]);
+      shade_word = pack[2];
+      texture_word = pack[3];
+      shade_word_2 = pack[4];
+      texture_word_2 = pack[5];
+      sprite_colour = pack[4];
+      sprite_added = pack[5];
+      if !sprite && c[5:4] == 2 {
+        if c[6] || (textured && c[2]) { taken_half = 1; }
+        else { for i: u3 in 0 .. 4 { face[i[1:0]] = pack[cat(2'd1, i[1:0])]; } }
+      }
+    }
+  }
+  proc faces() {
+    for i: u3 in 0 .. 4 {
+      face[i[1:0]] = pack[cat(2'd2, i[1:0])];
+      face[cat(2'd1, i[1:0])] = polygon[6] ? pack[cat(2'd2, i[1:0])] : pack[cat(2'd3, i[1:0])];
+      face[cat(2'd2, i[1:0])] = pack[cat(2'd3, i[1:0])];
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Corners
+
+  proc append(v: u32) {
+    let to = set[TA_ITP_CURRENT];
+    if to[22:2] < set[TA_ISP_LIMIT][22:2] {
+      keep(to[22:0], v);
+      set[TA_ITP_CURRENT] = to + 4;
+    } else {
+      cut = 1;
+      failed = failed | 4;
+    }
+  }
+  fn packed(first: u4) -> u32 {
+    return cat(pv_part(pack[first]), pv_part(pack[first + 1]), pv_part(pack[first + 2]), pv_part(pack[first + 3]));
+  }
+  // The colour at `first` of `face`, at a brightness, which leaves its alpha.
+  fn lit(first: u4, by: u32) -> u32 {
+    let b = by[31] ? 32'd0 : by > PV_ONE ? PV_ONE : by;
+    return cat(pv_part(face[first]), pv_part(f32_mul(face[first + 1], b)), pv_part(f32_mul(face[first + 2], b)), pv_part(f32_mul(face[first + 3], b)));
+  }
+
+  proc begin_piece() {
+    strip_at = set[TA_ITP_CURRENT][22:0];
+    append(shape_word);
+    append(shade_word);
+    append(texture_word);
+    if volumes {
+      append(shade_word_2);
+      append(texture_word_2);
+    }
+  }
+  fn part_words() -> u3 { return is_sprite || !kind_of[0] ? (is_sprite && kind_of[0] ? 3'd2 : 3'd1) + zext(shape_word[24], 3) : (kind_of[1] ? 3'd2 : 3'd3) + zext(shape_word[24], 3); }
+
+  proc corner() {
+    if list == 7 {}
+    else if list[0] { volume_triangle(); }
+    else if is_sprite { sprite_corners(); }
+    else {
+      if strip_n == 0 {
+        turned = 0;
+        begin_piece();
+      }
+      append(pack[1]);
+      append(pack[2]);
+      append(pack[3]);
+      corner_x[strip_n[2:0]] = pack[1];
+      corner_y[strip_n[2:0]] = pack[2];
+      let way = kind_of[3:2];
+      if kind_of[0] {
+        append(pack[4]);
+        if !kind_of[1] { append(pack[5]); }
+        append(way == 0 ? pack[6] : way == 1 ? packed(8) : lit(0, pack[6]));
+        if shape_word[24] { append(way == 0 ? pack[7] : way == 1 ? packed(12) : lit(4, pack[7])); }
+        if volumes {
+          append(pack[8]);
+          if !kind_of[1] { append(pack[9]); }
+          append(way == 0 ? pack[10] : lit(8, pack[10]));
+          if shape_word[24] { append(way == 0 ? pack[11] : lit(8, pack[11])); }
+        }
+      } else if volumes {
+        append(way == 0 ? pack[4] : lit(0, pack[4]));
+        append(way == 0 ? pack[5] : lit(8, pack[5]));
+      } else { append(way == 0 ? pack[6] : way == 1 ? packed(4) : lit(0, pack[6])); }
+      strip_n = strip_n + 1;
+
+      if pack[0][28] {
+        if strip_n >= 3 { end_piece(); }
+        strip_n = 0;
+      } else if strip_n == zext(strip_most, 4) + 2 {
+        end_piece();
+        next_piece();
+      }
+    }
+  }
+  // The next piece of a strip begins with the last two corners, in the order that leaves each triangle its turn: after a
+  // piece of one triangle the later one comes first, and after that piece the corners are the first and the last.
+  proc next_piece() {
+    let each: u5 = 3 + zext(part_words(), 5) * (volumes ? 5'd2 : 5'd1);
+    let end = set[TA_ITP_CURRENT][22:0];
+    let one = strip_most[0];
+    let n = strip_n[2:0];
+    let first: u3 = one && !turned ? n - 1 : one ? 3'd0 : n - 2;
+    let other: u3 = one && !turned ? n - 2 : n - 1;
+    begin_piece();
+    for k: u2 in 0 .. 2 {
+      let from = end - zext(zext(n - (k[0] ? other : first), 5) * each, 23) * 4;
+      for i: u5 in 0 .. 19 { if i < each { append(word(from + zext(cat(i, 2'd0), 23))); } }
+    }
+    let x_1 = corner_x[first];
+    let y_1 = corner_y[first];
+    let x_2 = corner_x[other];
+    let y_2 = corner_y[other];
+    corner_x[0] = x_1;
+    corner_y[0] = y_1;
+    corner_x[1] = x_2;
+    corner_y[1] = y_2;
+    turned = one && !turned;
+    strip_n = 2;
+  }
+
+  proc sprite_corners() {
+    strip_at = set[TA_ITP_CURRENT][22:0];
+    begin_piece();
+    for i: u3 in 0 .. 4 {
+      let p: u4 = 1 + zext(i, 4) * 3;
+      append(pack[p]);
+      append(pack[p + 1]);
+      append(i == 3 ? 32'd0 : pack[p + 2]);
+      corner_x[i] = pack[p];
+      corner_y[i] = pack[p + 1];
+      if kind_of[0] { append(i == 3 ? 32'd0 : pack[13 + zext(i, 4)]); }
+      append(sprite_colour);
+      if shape_word[24] { append(sprite_added); }
+    }
+    put_in_tiles(cat(3'd5, 4'd0, polygon[7], part_words(), 21'd0), 4, 0);
+  }
+
+  proc volume_triangle() {
+    strip_at = set[TA_ITP_CURRENT][22:0];
+    append(shape_word);
+    append(0);
+    append(0);
+    for i: u4 in 1 .. 10 { append(pack[i]); }
+    for i: u2 in 0 .. 3 {
+      corner_x[i] = pack[1 + zext(i, 4) * 3];
+      corner_y[i] = pack[2 + zext(i, 4) * 3];
+    }
+    put_in_tiles(cat(1'd0, 6'd32, 1'd0, 3'd0, 21'd0), 3, 1);
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Lists
+
+  // The size of a list's first block of a tile, in words.
+  fn block_of(l: u3) -> u6 {
+    let n = (set[TA_ALLOC_CTRL] >> cat(l, 2'd0))[1:0];
+    return n == 0 ? 6'd0 : 6'd4 << n;
+  }
+  fn tiles_wide() -> u7 { return zext(set[TA_GLOB_TILE_CLIP][5:0], 7) + 1; }
+  fn tiles_high() -> u5 { return zext(set[TA_GLOB_TILE_CLIP][19:16], 5) + 1; }
+
+  proc begin_list(l: u3) {
+    list = l;
+    let n = zext(tiles_wide(), 12) * zext(tiles_high(), 12);
+    var from: u23 = set[TA_OL_BASE][22:0];
+    for i: u3 in 0 .. 5 { if i < l { from = from + zext(n, 23) * (zext(block_of(i), 23) << 2); } }
+    let each: u23 = zext(block_of(l), 23) << 2;
+    for y: u5 in 0 .. 16 {
+      if y < tiles_high() {
+        for x: u7 in 0 .. 64 {
+          if x < tiles_wide() {
+            list_at[cat(1'd0, y[3:0], x[5:0])] = from;
+            list_n[cat(1'd0, y[3:0], x[5:0])] = 0;
+            from = from + each;
+          }
+        }
+      }
+    }
+    vol_any = 0;
+  }
+  proc end_list() {
+    if list != 7 {
+      if block_of(list) != 0 {
+        for y: u5 in 0 .. 16 {
+          if y < tiles_high() {
+            for x: u7 in 0 .. 64 { if x < tiles_wide() { keep(list_at[cat(1'd0, y[3:0], x[5:0])], 0xF0000000); } }
+          }
+        }
+      }
+      raised = raised | (list == 4 ? 22'h200000 : 22'h80 << list);
+    }
+    list = 7;
+    strip_n = 0;
+  }
+  proc put_in_list(i: u11, v: u32) {
+    let most = block_of(list);
+    if most != 0 && !cut {
+      if zext(list_n[i], 7) + 1 == zext(most, 7) {
+        // The last word of the block says where the next one is.
+        let new = set[TA_NEXT_OPB];
+        let downward = set[TA_ALLOC_CTRL][20];
+        let bytes = zext(most, 32) << 2;
+        let block = downward ? new - bytes : new;
+        if downward ? block[22:2] >= set[TA_OL_LIMIT][22:2] : (new + bytes)[22:2] <= set[TA_OL_LIMIT][22:2] {
+          set[TA_NEXT_OPB] = downward ? block : new + bytes;
+          keep(list_at[i], 0xE0000000 | (block & 0x7FFFFC));
+          list_at[i] = block[22:0];
+          list_n[i] = 0;
+        } else { failed = failed | 8; }
+      }
+      if zext(list_n[i], 7) + 1 != zext(most, 7) {
+        keep(list_at[i], v);
+        list_at[i] = list_at[i] + 4;
+        list_n[i] = list_n[i] + 1;
+      }
+    }
+  }
+
+  // The tile of a place, less than 0 as 0, at most 63.
+  fn tile_of(v: u32) -> u6 { let t = pv_whole(v); return t >= 2048 ? 6'd63 : t[10:5]; }
+  proc end_piece() { put_in_tiles(cat(1'd0, 6'd0, polygon[7], part_words(), 21'd0), strip_n, 0); }
+
+  // Puts an entry in the lists of all tiles that its shape may touch: a strip of corners, whose triangles each tile's entry
+  // names; or four corners, or one triangle of a volume.
+  proc put_in_tiles(entry: u32, corners: u4, of_volume: u1) {
+    var l: u6 = 63;
+    var u: u6 = 63;
+    var ri: u6 = 0;
+    var lo: u6 = 0;
+    var outside_l: u1 = 1; // all corners lie left of, or above, the picture
+    var outside_t: u1 = 1;
+    for i: u4 in 0 .. 8 {
+      if i < corners {
+        let x = tile_of(corner_x[i[2:0]]);
+        let y = tile_of(corner_y[i[2:0]]);
+        if x < l { l = x; }
+        if x > ri { ri = x; }
+        if y < u { u = y; }
+        if y > lo { lo = y; }
+        outside_l = outside_l && corner_x[i[2:0]][31];
+        outside_t = outside_t && corner_y[i[2:0]][31];
+      }
+    }
+    var some = !outside_l && !outside_t;
+    if of_volume {
+      if some {
+        if !vol_any || l < vol_l { vol_l = l; }
+        if !vol_any || ri > vol_r { vol_r = ri; }
+        if !vol_any || u < zext(vol_t, 6) { vol_t = u > 31 ? 5'd31 : u[4:0]; }
+        if !vol_any || lo > zext(vol_b, 6) { vol_b = lo > 31 ? 5'd31 : lo[4:0]; }
+        vol_any = 1;
+      }
+      // The last triangle of a volume ends it in every tile that any of them touches.
+      if shape_word[31:29] != 0 {
+        some = vol_any;
+        l = vol_l;
+        ri = vol_r;
+        u = zext(vol_t, 6);
+        lo = zext(vol_b, 6);
+        vol_any = 0;
+      }
+    }
+    if zext(ri, 7) >= tiles_wide() { ri = (tiles_wide() - 1)[5:0]; }
+    if lo >= zext(tiles_high(), 6) { lo = zext(tiles_high() - 1, 6); }
+    var used: u1 = 0;
+    if some && l <= ri && u <= lo {
+      let from = zext((strip_at - cat(set[TA_ISP_BASE][22:20], 20'd0))[22:2], 32);
+      for y: u5 in 0 .. 16 {
+        if zext(y, 6) >= u && zext(y, 6) <= lo {
+          for x: u7 in 0 .. 64 {
+            if x >= zext(l, 7) && x <= zext(ri, 7) {
+              let within = x[5:0] >= clip_l && x[5:0] <= clip_r && y[3:0] >= clip_t && y[3:0] <= clip_b;
+              if clip_use < 2 || within != clip_use[0] {
+                var some_of: u6 = 0;
+                if entry[31] || of_volume { some_of = 0; }
+                else {
+                  for k: u3 in 0 .. 6 {
+                    if zext(k, 4) + 2 < corners && touches(k, x[5:0], y) { some_of = some_of | 6'd32 >> k; }
+                  }
+                }
+                if entry[31] || of_volume || some_of != 0 {
+                  put_in_list(cat(1'd0, y[3:0], x[5:0]), entry | from | zext(some_of, 32) << 25);
+                  used = 1;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    if !used { set[TA_ITP_CURRENT] = zext(strip_at, 32); }
+  }
+  // Whether the rectangle around triangle k of the piece meets a tile.
+  fn touches(k: u3, x: u6, y: u5) -> u1 {
+    let xa = tile_of(corner_x[k]);
+    let xb = tile_of(corner_x[k + 1]);
+    let xc = tile_of(corner_x[k + 2]);
+    let ya = tile_of(corner_y[k]);
+    let yb = tile_of(corner_y[k + 1]);
+    let yc = tile_of(corner_y[k + 2]);
+    let v = zext(y, 6);
+    return (xa <= x || xb <= x || xc <= x) && (xa >= x || xb >= x || xc >= x) && (ya <= v || yb <= v || yc <= v) && (ya >= v || yb >= v || yc >= v);
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Pictures of brightness and two colours, in blocks of 16 by 16 dots: 64 bytes of U, 64 of V, and 4 times 64 of
+  // brightness (YUV420); or, twice, for the upper 8 rows and for the lower, 64 of U, 64 of V and 2 times 64 of brightness
+  // (YUV422). KallistiOS's example of YUV422 sends them in this order.
+
+  proc put_yuv(to: u9, v: u32) {
+    yuv[to] = v[7:0];
+    yuv[to + 1] = v[15:8];
+    yuv[to + 2] = v[23:16];
+    yuv[to + 3] = v[31:24];
+  }
+  proc yuv_burst() {
+    let ctrl = set[TA_YUV_TEX_CTRL];
+    let full = ctrl[24];
+    if yuv_n == (full ? 15 : 11) {
+      yuv_n = 0;
+      let wide: u7 = zext(ctrl[5:0], 7) + 1;
+      let pitch: u32 = ctrl[16] ? 32'd32 : zext(wide, 32) << 5; // bytes from a row to the next
+      let block: u32 = ctrl[16] ? (zext(yuv_y, 32) * zext(wide, 32) + zext(yuv_x, 32)) << 9 : zext(yuv_y, 32) * (pitch << 4) + (zext(yuv_x, 32) << 5);
+      let to = VIDEO + ((zext(set[TA_YUV_TEX_BASE][22:3], 32) << 3) + block & 0x7FFFFF);
+      for y: u5 in 0 .. 16 {
+        for x: u4 in 0 .. 8 { // two dots
+          let u: u9 = full ? cat(y[3], 2'd0, y[2:0], x[2:0]) : zext(cat(y[3:1], x[2:0]), 9);
+          let l: u9 = full ? cat(y[3], 1'd1, x[2], y[2:0], x[1:0], 1'd0) : cat(1'd0, y[3], x[2], y[2:0], x[1:0], 1'd0) + 128;
+          put4(to + zext(y, 32) * pitch + zext(cat(x, 2'd0), 32), cat(yuv[l + 1], yuv[u + 64], yuv[l], yuv[u]));
+        }
+      }
+      set[TA_YUV_TEX_CNT] = set[TA_YUV_TEX_CNT] + 1;
+      if zext(yuv_x, 7) + 1 == wide {
+        yuv_x = 0;
+        if yuv_y == ctrl[13:8] {
+          yuv_y = 0;
+          raised = raised | 64;
+          set[TA_YUV_TEX_CNT] = 0;
+        } else { yuv_y = yuv_y + 1; }
+      } else { yuv_x = yuv_x + 1; }
+    } else { yuv_n = yuv_n + 1; }
+  }
+}

@@ -56,7 +56,7 @@ export function checkOf(c: Comparison): Check {
       const run = c.runner(await Promise.all(c.files.map(async (file) => ({ file, text: await env.text(file) }))));
       const items = c.units.map((id, u): ItemResult => {
         const ok = digest(Array.from({ length: c.cases }, (_, k) => run(u, k))) === c.saw[u];
-        return { id, passed: ok ? 1 : 0, total: 1, failures: ok ? [] : ["what it gives differs from Ymir's"] };
+        return { id, passed: ok ? 1 : 0, total: 1, failures: ok ? [] : ["what it gives differs from what was recorded"] };
       });
       return { check: c.id, unit: c.unit, items };
     },

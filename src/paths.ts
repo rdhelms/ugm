@@ -19,12 +19,13 @@ import type * as I from './ir.ts';
 import { forChildren, fnWidth } from './analysis.ts';
 import { expressions } from './optimize.ts';
 import { andV, armOf, below, big, binaryVal, fit, isZero, maskB, maskN, maskV, orV, shrV, toVal, wide, xorV, type Val } from './values.ts';
-import { Body, LOAD, Module, STORE, markWritten, T_I32, T_I64, alignOf, bytesOf, kindOf, typesOf, type Kind } from './wasmcode.ts';
+import { INSTRUCTIONS, NAN, type Instruction } from './instructions.ts';
+import { Body, LOAD, Module, STORE, markWritten, T_F32, T_F64, T_I32, T_I64, alignOf, bytesOf, kindOf, typesOf, type Kind } from './wasmcode.ts';
 
 // ----- values and nodes --------------------------------------------------------------------------------------------
 
-type Op = 'const' | 'reg' | 'sig' | 'cell' | 'step' | 'load' | 'table' | 'fn' | 'call' | 'pair' | 'slice' | 'zext' | 'sext' | 'mux' | I.BinOp;
-const OPS: Op[] = ['const', 'reg', 'sig', 'cell', 'step', 'load', 'table', 'fn', 'call', 'pair', 'slice', 'zext', 'sext', 'mux', 'add', 'sub', 'mul', 'divu', 'remu', 'and', 'or', 'xor', 'shl', 'shr', 'sar', 'eq', 'ne', 'ltu', 'leu', 'lts', 'les'];
+type Op = 'const' | 'reg' | 'sig' | 'cell' | 'step' | 'load' | 'table' | 'fn' | 'call' | 'inst' | 'pair' | 'slice' | 'zext' | 'sext' | 'mux' | I.BinOp;
+const OPS: Op[] = ['const', 'reg', 'sig', 'cell', 'step', 'load', 'table', 'fn', 'call', 'inst', 'pair', 'slice', 'zext', 'sext', 'mux', 'add', 'sub', 'mul', 'divu', 'remu', 'and', 'or', 'xor', 'shl', 'shr', 'sar', 'eq', 'ne', 'ltu', 'leu', 'lts', 'les'];
 const OP = Object.fromEntries(OPS.map((o, i) => [o, i])) as Record<Op, number>;
 
 // An expression over the state at the start of a path. A value of more than 64 bits is a 'pair' of its low 64 bits (a) and
@@ -41,11 +42,11 @@ type Node = {
   // reg, sig: the slot (of a register of more than 64 bits, `at` 0 for its low 64 bits and 1 for the others); cell: the
   // memory (and `at` the element); load: the memory (and `bytes` how many of its elements, each of 8 bits, from element a,
   // the first the lowest); table: the table; fn: the fn, whose table is read; call: the fn, which is called (and `at`
-  // which half of its result); slice: the lowest bit.
+  // which half of its result); inst: the fn, whose instruction (its `sameAs`) computes it; slice: the lowest bit.
   n: number;
   at: number;
   bytes: number;
-  args: Node[] | null; // fn, call: its arguments (call: a pair as its two halves)
+  args: Node[] | null; // fn, call, inst: its arguments (call: a pair as its two halves)
   next: Node | null; // another node with the same key (Recorder.node)
   shown: Node | null; // the constant that a test has shown it to be
   // What its path's code (PathCode) holds of it, for the way through the whole path and for the exit made last: how
@@ -158,7 +159,8 @@ function heavy(e: I.Expr): boolean {
 // The fns that a path can call instead of taking them apart, each with the registers that it reads: those that read no
 // other state. A path always calls those that compute with values of more than 64 bits, and calls another one that reads
 // no register when the way that it takes depends on what the path does not know (Code.call): what such a fn does, as
-// rounding a number does, differs from one value to the next, so that tests of the way it took would fail.
+// rounding a number does, differs from one value to the next, so that tests of the way it took would fail. (A fn that an
+// instruction computes, `sameAs`, is not called: the path has the instruction.)
 export type CalledFn = { regs: number[]; always: boolean };
 export function calledFns(d: I.Design): (CalledFn | null)[] {
   type Seen = { regs: Set<number>; alone: boolean; wide: boolean; ways: boolean };
@@ -171,13 +173,13 @@ export function calledFns(d: I.Design): (CalledFn | null)[] {
     expressions(body, function visit(e: I.Expr): void {
       if (e.k === 'reg') x.regs.add(e.slot);
       if (e.k === 'mem' || e.k === 'sig') x.alone = false;
-      if (e.k === 'call') { const y = look(e.fn); y.regs.forEach((r) => x.regs.add(r)); x.alone &&= y.alone; x.wide ||= y.wide; x.ways ||= y.ways; }
+      if (e.k === 'call' && !d.fns[e.fn].sameAs) { const y = look(e.fn); y.regs.forEach((r) => x.regs.add(r)); x.alone &&= y.alone; x.wide ||= y.wide; x.ways ||= y.ways; }
       if (e.k === 'bin' && e.l.w > 64 && (['add', 'sub', 'mul', 'divu', 'remu', 'ltu', 'leu', 'lts', 'les'].includes(e.op) || (['shl', 'shr', 'sar'].includes(e.op) && e.r.k !== 'const'))) x.wide = true;
       forChildren(e, visit);
     });
     return x;
   };
-  return d.fns.map((_, i) => { const x = look(i); return x.alone && (x.wide || (x.ways && x.regs.size === 0)) ? { regs: [...x.regs], always: x.wide } : null; });
+  return d.fns.map((f, i) => { const x = look(i); return !f.sameAs && x.alone && (x.wide || (x.ways && x.regs.size === 0)) ? { regs: [...x.regs], always: x.wide } : null; });
 }
 
 function nodeOf(id: number, op: Op, w: number, v: Val, can: Val, a: Node | null, b: Node | null, c: Node | null, n: number, at: number, bytes: number, args: Node[] | null, next: Node | null): Node {
@@ -868,6 +870,10 @@ export class Recorder {
     return w > 64 ? this.pair(halves[1], halves[0], w) : halves[0];
   }
 
+  instruction(fn: number, w: number, args: Node[], v: Val): Node {
+    return this.node('inst', w, v, maskV(w), null, null, null, fn, 0, 0, args.map((x) => x.shown ?? x));
+  }
+
   tabled(fn: number, w: number, args: Node[], v: Val): Node {
     return this.node('fn', w, v, maskV(w), null, null, null, fn, 0, 0, args.map((x) => x.shown ?? x));
   }
@@ -1013,6 +1019,7 @@ class Code {
       let all = true;
       for (let i = 0; i < length; i++) { const x = args[i](r, f); locals[i] = x; all &&= isC(x); }
       if (all) return known(r, locals);
+      if (this.d.fns[e.fn].sameAs) return r.instruction(e.fn, w, locals.slice(0, length) as Node[], known(r, locals.map((x) => x && constant(x.w, x.v))).v);
       const called = this.host.called[e.fn];
       if (!tabled && !called) return run(r, locals);
       if (!tabled && !called!.always) {
@@ -1576,6 +1583,20 @@ class PathCode {
         b.mem(LOAD[`${eb}i32`], alignOf(eb), this.host.fnAt[x.n]!);
         return;
       }
+      case 'inst': {
+        this.raw(x);
+        const { params, result } = this.instructionOf(x);
+        if (result === 6 || result === 7) { this.convert(kindOf(params[0]), 'i32'); return; }
+        if (result === 1) return;
+        // One NAN for all, as the fn gives.
+        const number = b.local(result === 32 ? T_F32 : T_F64);
+        b.tee(number);
+        b.op(result === 32 ? 0xbc : 0xbd);
+        this.constant(NAN[result], k);
+        b.get(number); b.get(number);
+        b.op(result === 32 ? 0x5b : 0x61, 0x1b);
+        return;
+      }
       case 'slice': {
         const y = x.a!;
         const from = kindOf(y.w);
@@ -1600,6 +1621,25 @@ class PathCode {
         return;
       default: this.binary(x, k);
     }
+  }
+
+  private instructionOf(x: Node): Instruction { return INSTRUCTIONS.get(this.d.fns[x.n].sameAs!)!; }
+
+  // Pushes what an instruction gives, a floating-point number as such. An operand that another such instruction gives for this one
+  // alone needs no step through its bits (Code.number, wasm.ts).
+  private raw(x: Node): void {
+    const { params, code } = this.instructionOf(x);
+    x.args!.forEach((y, i) => {
+      const w = params[i];
+      if (code === 0x67 || code === 0x79) { this.gen(y); return; }
+      if (y.op === 'inst' && this.at(y) < 0 && (this.exit ? y.exitUses : y.uses) <= 1) {
+        const { result } = this.instructionOf(y);
+        if (result === 32 || result === 64) { this.raw(y); return; }
+      }
+      this.gen(y);
+      this.b.op(w === 32 ? 0xbe : 0xbf);
+    });
+    this.b.op(code);
   }
 
   private binary(x: Node, k: Kind): void {

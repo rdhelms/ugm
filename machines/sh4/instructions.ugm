@@ -1,0 +1,562 @@
+// The SH-4's instructions.
+
+extend sh4 {
+  proc set(n: u4, v: u32) { if ok { r[n] = v; } }
+
+  proc branch(to: u32) {
+    if in_slot { illegal(); }
+    else {
+      slot = 1;
+      target = to;
+      run = !left[31] && left != 0;
+    }
+  }
+
+  proc execute() {
+    let n = ir[11:8];
+    let k = ir[7:4];
+    let a = r[n];
+    let b = r[k];
+    takes(1);
+    match ir[15:12] {
+      0 => { zero(n, k, a, b); }
+      1 => { store(a + zext(cat(ir[3:0], 2'd0), 32), BYTES4, zext(b, 64)); }
+      2 => {
+        match ir[3:0] {
+          0 | 1 | 2 => { store(a, ir[1:0], zext(b, 64)); }
+          4 | 5 | 6 => {
+            let to = a - (32'd1 << ir[1:0]);
+            store(to, ir[1:0], zext(b, 64));
+            set(n, to);
+          }
+          7 => {
+            q = a[31];
+            m = b[31];
+            t = a[31] != b[31];
+          }
+          8 => { t = (a & b) == 0; }
+          9 => { r[n] = a & b; }
+          0xA => { r[n] = a ^ b; }
+          0xB => { r[n] = a | b; }
+          0xC => {
+            let x = a ^ b;
+            t = x[31:24] == 0 || x[23:16] == 0 || x[15:8] == 0 || x[7:0] == 0;
+          }
+          0xD => { r[n] = cat(b[15:0], a[31:16]); }
+          0xE => { macl = zext(a[15:0], 32) * zext(b[15:0], 32); takes(1); }
+          0xF => { macl = sext(a[15:0], 32) * sext(b[15:0], 32); takes(1); }
+          _ => { illegal(); }
+        }
+      }
+      3 => {
+        match ir[3:0] {
+          0 => { t = a == b; }
+          2 => { t = a >= b; }
+          3 => { t = !slt(a, b); }
+          4 => {
+            let w = cat(a[30:0], t);
+            let sum = q == m ? zext(w, 33) - zext(b, 33) : zext(w, 33) + zext(b, 33);
+            r[n] = sum[31:0];
+            let now_q = a[31] ^ m ^ sum[32];
+            q = now_q;
+            t = now_q == m;
+          }
+          5 => {
+            let x = zext(a, 64) * zext(b, 64);
+            mach = x[63:32];
+            macl = x[31:0];
+            takes(1);
+          }
+          6 => { t = a > b; }
+          7 => { t = slt(b, a); }
+          8 => { r[n] = a - b; }
+          0xA => {
+            let d = zext(a, 33) - zext(b, 33) - zext(t, 33);
+            r[n] = d[31:0];
+            t = d[32];
+          }
+          0xB => {
+            let d = a - b;
+            r[n] = d;
+            t = a[31] != b[31] && d[31] != a[31];
+          }
+          0xC => { r[n] = a + b; }
+          0xD => {
+            let x = sext(a, 64) * sext(b, 64);
+            mach = x[63:32];
+            macl = x[31:0];
+            takes(1);
+          }
+          0xE => {
+            let d = zext(a, 33) + zext(b, 33) + zext(t, 33);
+            r[n] = d[31:0];
+            t = d[32];
+          }
+          0xF => {
+            let d = a + b;
+            r[n] = d;
+            t = a[31] == b[31] && d[31] != a[31];
+          }
+          _ => { illegal(); }
+        }
+      }
+      4 => { four(n, k, a, b); }
+      5 => {
+        load(b + zext(cat(ir[3:0], 2'd0), 32), BYTES4, 0);
+        set(n, bus[31:0]);
+      }
+      6 => {
+        match ir[3:0] {
+          0 | 1 | 2 | 4 | 5 | 6 => {
+            load(b, ir[1:0], 0);
+            if ok {
+              if ir[2] { r[k] = b + (32'd1 << ir[1:0]); }
+              r[n] = extended(bus[31:0], ir[1:0]);
+            }
+          }
+          3 => { r[n] = b; }
+          7 => { r[n] = ~b; }
+          8 => { r[n] = cat(b[31:16], b[7:0], b[15:8]); }
+          9 => { r[n] = cat(b[15:0], b[31:16]); }
+          0xA => {
+            let d = 33'd0 - zext(b, 33) - zext(t, 33);
+            r[n] = d[31:0];
+            t = d[32];
+          }
+          0xB => { r[n] = 0 - b; }
+          0xC => { r[n] = zext(b[7:0], 32); }
+          0xD => { r[n] = zext(b[15:0], 32); }
+          0xE => { r[n] = sext(b[7:0], 32); }
+          _ => { r[n] = sext(b[15:0], 32); }
+        }
+      }
+      7 => { r[n] = a + sext(ir[7:0], 32); }
+      8 => {
+        match n {
+          0 => { store(b + zext(ir[3:0], 32), BYTES1, zext(r[0], 64)); }
+          1 => { store(b + zext(cat(ir[3:0], 1'd0), 32), BYTES2, zext(r[0], 64)); }
+          4 => {
+            load(b + zext(ir[3:0], 32), BYTES1, 0);
+            set(0, extended(bus[31:0], BYTES1));
+          }
+          5 => {
+            load(b + zext(cat(ir[3:0], 1'd0), 32), BYTES2, 0);
+            set(0, extended(bus[31:0], BYTES2));
+          }
+          8 => { t = r[0] == sext(ir[7:0], 32); }
+          9 | 0xB | 0xD | 0xF => {
+            if in_slot { illegal(); }
+            else if t == !n[1] {
+              let to = at + 4 + sext(cat(ir[7:0], 1'd0), 32);
+              if n[2] { branch(to); }
+              else {
+                pc = to;
+                run = !left[31] && left != 0;
+              }
+            }
+          }
+          _ => { illegal(); }
+        }
+      }
+      9 => {
+        if in_slot { illegal(); }
+        load(at + 4 + zext(cat(ir[7:0], 1'd0), 32), BYTES2, 0);
+        set(n, extended(bus[31:0], BYTES2));
+      }
+      0xA => { branch(at + 4 + sext(cat(ir[11:0], 1'd0), 32)); }
+      0xB => {
+        if !in_slot { pr = at + 4; }
+        branch(at + 4 + sext(cat(ir[11:0], 1'd0), 32));
+      }
+      0xC => {
+        let i = zext(ir[7:0], 32);
+        match n {
+          0 => { store(gbr + i, BYTES1, zext(r[0], 64)); }
+          1 => { store(gbr + (i << 1), BYTES2, zext(r[0], 64)); }
+          2 => { store(gbr + (i << 2), BYTES4, zext(r[0], 64)); }
+          3 => {
+            if in_slot { illegal(); }
+            else {
+              takes(6);
+              chip[TRA] = i << 2;
+              chip[EXPEVT] = 0x160;
+              ok = 0;
+              enter(pc, 0x100);
+            }
+          }
+          4 => {
+            load(gbr + i, BYTES1, 0);
+            set(0, extended(bus[31:0], BYTES1));
+          }
+          5 => {
+            load(gbr + (i << 1), BYTES2, 0);
+            set(0, extended(bus[31:0], BYTES2));
+          }
+          6 => {
+            load(gbr + (i << 2), BYTES4, 0);
+            set(0, bus[31:0]);
+          }
+          7 => {
+            if in_slot { illegal(); }
+            set(0, cat((at + 4)[31:2], 2'd0) + (i << 2));
+          }
+          8 => { t = (r[0] & i) == 0; }
+          9 => { r[0] = r[0] & i; }
+          0xA => { r[0] = r[0] ^ i; }
+          0xB => { r[0] = r[0] | i; }
+          _ => {
+            takes(n == 0xC ? 8'd2 : 8'd3);
+            load(gbr + r[0], BYTES1, 0);
+            let v = bus[31:0];
+            if n == 0xC { if ok { t = (v & i) == 0; } }
+            else { store(gbr + r[0], BYTES1, zext(n == 0xD ? v & i : n == 0xE ? v ^ i : v | i, 64)); }
+          }
+        }
+      }
+      0xD => {
+        if in_slot { illegal(); }
+        load(cat((at + 4)[31:2], 2'd0) + zext(cat(ir[7:0], 2'd0), 32), BYTES4, 0);
+        set(n, bus[31:0]);
+      }
+      0xE => { r[n] = sext(ir[7:0], 32); }
+      _ => { if no_float { except(in_slot ? 12'h820 : 12'h800); } else { float(n, k, a, b); } }
+    }
+  }
+  fn extended(v: u32, z: u2) -> u32 { return z == BYTES1 ? sext(v[7:0], 32) : z == BYTES2 ? sext(v[15:0], 32) : v; }
+
+  // Whether a control register may be reached.
+  proc for_system() { if !system { illegal(); } }
+
+  proc zero(n: u4, k: u4, a: u32, b: u32) {
+    match ir[7:0] {
+      0x02 => { for_system(); takes(1); set(n, sr()); }
+      0x12 => { takes(1); r[n] = gbr; }
+      0x22 => { for_system(); takes(1); set(n, vbr); }
+      0x32 => { for_system(); takes(1); set(n, ssr); }
+      0x42 => { for_system(); takes(1); set(n, spc); }
+      0x3A => { for_system(); takes(2); set(n, sgr); }
+      0xFA => { for_system(); takes(1); set(n, dbr); }
+      0x82 | 0x92 | 0xA2 | 0xB2 | 0xC2 | 0xD2 | 0xE2 | 0xF2 => { for_system(); takes(1); set(n, other[k[2:0]]); }
+      0x03 => {
+        takes(1);
+        if !in_slot { pr = at + 4; }
+        branch(at + 4 + a);
+      }
+      0x23 => { takes(1); branch(at + 4 + a); }
+      0x83 => { prefetch(a); }
+      0x93 | 0xA3 | 0xB3 => {} // OCBI, OCBP, OCBWB
+      0xC3 => { store(a, BYTES4, zext(r[0], 64)); }
+      0x?4 | 0x?5 | 0x?6 => { store(a + r[0], ir[1:0], zext(b, 64)); }
+      0x?7 => { macl = a * b; takes(1); }
+      0x?C | 0x?D | 0x?E => {
+        load(b + r[0], ir[1:0], 0);
+        set(n, extended(bus[31:0], ir[1:0]));
+      }
+      0x?F => { accumulate(n, k, a, b); }
+      0x0A => { r[n] = mach; }
+      0x1A => { r[n] = macl; }
+      0x2A => { r[n] = pr; takes(1); }
+      0x5A => { needs_float(); set(n, fpul); }
+      0x6A => { needs_float(); set(n, fpscr()); }
+      0x29 => { r[n] = zext(t, 32); }
+      _ => {
+        match ir[11:0] {
+          0x008 => { t = 0; }
+          0x018 => { t = 1; }
+          0x028 => { mach = 0; macl = 0; }
+          0x048 => { s = 0; }
+          0x058 => { s = 1; }
+          0x009 => {}
+          0x019 => { q = 0; m = 0; t = 0; }
+          0x00B => { takes(1); branch(pr); }
+          0x01B => {
+            for_system();
+            if ok {
+              takes(3);
+              asleep = 1;
+              run = 0;
+              choose();
+            }
+          }
+          0x02B => {
+            for_system();
+            if ok {
+              takes(4);
+              branch(spc);
+              if ok { set_sr(ssr); }
+            }
+          }
+          0x038 => { for_system(); } // LDTLB
+          _ => { illegal(); }
+        }
+      }
+    }
+  }
+  proc needs_float() { if no_float { except(in_slot ? 12'h820 : 12'h800); } }
+
+  // MAC.L and MAC.W
+  proc accumulate(n: u4, k: u4, a: u32, b: u32) {
+    let z = ir[15:12] == 0 ? BYTES4 : BYTES2;
+    let by = 32'd1 << z;
+    load(a, z, 0);
+    let first = bus[31:0];
+    load(n == k ? a + by : b, z, 1);
+    takes(1);
+    if ok {
+      r[n] = a + by;
+      r[k] = (n == k ? a + by : b) + by;
+      if z == BYTES4 {
+        let sum = cat(mach, macl) + sext(first, 64) * sext(bus[31:0], 64);
+        let fits = sum[63:47] == 0 || sum[63:47] == 0x1FFFF;
+        let kept = !s || fits ? sum : sum[63] ? 64'hFFFF800000000000 : 64'h00007FFFFFFFFFFF;
+        mach = kept[63:32];
+        macl = kept[31:0];
+      } else {
+        let product = sext(first[15:0], 64) * sext(bus[15:0], 64);
+        if s {
+          let sum = sext(macl, 64) + product;
+          if sum[63:31] == 0 || sum[63:31] == 0x1FFFFFFFF { macl = sum[31:0]; }
+          else {
+            macl = sum[63] ? 32'h80000000 : 32'h7FFFFFFF;
+            mach = mach | 1;
+          }
+        } else {
+          let sum = cat(mach, macl) + product;
+          mach = sum[63:32];
+          macl = sum[31:0];
+        }
+      }
+    }
+  }
+
+  // LDC and LDS, from a register or from memory.
+  proc control(v: u32) {
+    if ok {
+      match ir[7:4] {
+        0 => { if ir[3:0] == 7 || ir[3:0] == 0xE { takes(3); set_sr(v); } else { mach = v; } }
+        1 => { if ir[3:0] == 7 || ir[3:0] == 0xE { gbr = v; } else { macl = v; } }
+        2 => { if ir[3:0] == 7 || ir[3:0] == 0xE { vbr = v; } else { pr = v; takes(1); } }
+        3 => { ssr = v; }
+        4 => { spc = v; }
+        5 => { fpul = v; }
+        6 => { set_fpscr(v); }
+        _ => { if ir[3:0] == 7 || ir[3:0] == 0xE { other[ir[6:4]] = v; } else { dbr = v; } }
+      }
+    }
+  }
+  // Whether ir[7:4] names, among what control() writes, a register that only the system may reach.
+  fn guarded() -> u1 { return ir[7:4] != 1; }
+  proc control_from(a: u32, n: u4) {
+    load(a, BYTES4, 0);
+    set(n, a + 4);
+    control(bus[31:0]);
+  }
+  proc control_to(a: u32, n: u4, v: u32) {
+    store(a - 4, BYTES4, zext(v, 64));
+    set(n, a - 4);
+  }
+
+  proc four(n: u4, k: u4, a: u32, b: u32) {
+    match ir[7:0] {
+      0x00 | 0x20 => { t = a[31]; r[n] = a << 1; }
+      0x01 => { t = a[0]; r[n] = a >> 1; }
+      0x21 => { t = a[0]; r[n] = sar(a, 1); }
+      0x04 => { t = a[31]; r[n] = cat(a[30:0], a[31]); }
+      0x05 => { t = a[0]; r[n] = cat(a[0], a[31:1]); }
+      0x24 => { r[n] = cat(a[30:0], t); t = a[31]; }
+      0x25 => { r[n] = cat(t, a[31:1]); t = a[0]; }
+      0x08 => { r[n] = a << 2; }
+      0x18 => { r[n] = a << 8; }
+      0x28 => { r[n] = a << 16; }
+      0x09 => { r[n] = a >> 2; }
+      0x19 => { r[n] = a >> 8; }
+      0x29 => { r[n] = a >> 16; }
+      0x10 => { r[n] = a - 1; t = a == 1; }
+      0x11 => { t = !a[31]; }
+      0x15 => { t = !a[31] && a != 0; }
+      0x?C => { r[n] = b[31] ? sar(sar(a, ~b[4:0]), 1) : a << b[4:0]; }
+      0x?D => { r[n] = b[31] ? (a >> ~b[4:0]) >> 1 : a << b[4:0]; }
+      0x0B => {
+        takes(1);
+        if !in_slot { pr = at + 4; }
+        branch(a);
+      }
+      0x2B => { takes(1); branch(a); }
+      0x1B => {
+        takes(4);
+        load(a, BYTES1, 0);
+        let v = bus;
+        store(a, BYTES1, v | 0x80);
+        if ok { t = v[7:0] == 0; }
+      }
+      0x02 => { control_to(a, n, mach); }
+      0x12 => { control_to(a, n, macl); }
+      0x22 => { takes(1); control_to(a, n, pr); }
+      0x52 => { needs_float(); control_to(a, n, fpul); }
+      0x62 => { needs_float(); control_to(a, n, fpscr()); }
+      0x32 => { takes(2); for_system(); control_to(a, n, sgr); }
+      0xF2 => { takes(1); for_system(); control_to(a, n, dbr); }
+      0x03 => { takes(1); for_system(); control_to(a, n, sr()); }
+      0x13 => { takes(1); control_to(a, n, gbr); }
+      0x23 => { takes(1); for_system(); control_to(a, n, vbr); }
+      0x33 => { takes(1); for_system(); control_to(a, n, ssr); }
+      0x43 => { takes(1); for_system(); control_to(a, n, spc); }
+      0x83 | 0x93 | 0xA3 | 0xB3 | 0xC3 | 0xD3 | 0xE3 | 0xF3 => { takes(1); for_system(); control_to(a, n, other[k[2:0]]); }
+      0x06 | 0x16 | 0x26 => { control_from(a, n); }
+      0x56 | 0x66 => { needs_float(); control_from(a, n); }
+      0x0A | 0x1A | 0x2A => { control(a); }
+      0x5A | 0x6A => { needs_float(); control(a); }
+      0xF6 | 0x07 | 0x27 | 0x37 | 0x47 | 0x87 | 0x97 | 0xA7 | 0xB7 | 0xC7 | 0xD7 | 0xE7 | 0xF7 => { for_system(); control_from(a, n); }
+      0x17 => { control_from(a, n); }
+      0xFA | 0x0E | 0x2E | 0x3E | 0x4E | 0x8E | 0x9E | 0xAE | 0xBE | 0xCE | 0xDE | 0xEE | 0xFE => { for_system(); control(a); }
+      0x1E => { control(a); }
+      0x?F => { accumulate(n, k, a, b); }
+      _ => { illegal(); }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Floating point. FRn is f[cat(fr, n)], XFn of the other bank f[cat(!fr, n)]. DRn is FRn, its upper half, and FRn+1.
+
+  fn single(n: u4) -> u32 { return f[cat(fr, n)]; }
+  fn whole(n: u4) -> u64 { return cat(f[cat(fr, n[3:1], 1'd0)], f[cat(fr, n[3:1], 1'd1)]); }
+  proc set_single(n: u4, v: u32) { f[cat(fr, n)] = v; }
+  proc set_whole(n: u4, v: u64) {
+    f[cat(fr, n[3:1], 1'd0)] = v[63:32];
+    f[cat(fr, n[3:1], 1'd1)] = v[31:0];
+  }
+  // The pair that FMOV moves: of the other bank when the number is odd. The register with the lower number is at the lower address.
+  fn pair(n: u4) -> u64 { return cat(f[cat(fr ^ n[0], n[3:1], 1'd1)], f[cat(fr ^ n[0], n[3:1], 1'd0)]); }
+  proc set_pair(n: u4, v: u64) {
+    f[cat(fr ^ n[0], n[3:1], 1'd0)] = v[31:0];
+    f[cat(fr ^ n[0], n[3:1], 1'd1)] = v[63:32];
+  }
+  proc float_load(n: u4, a: u32) {
+    if pairs {
+      load_pair(a);
+      if ok { set_pair(n, bus); }
+    } else {
+      load(a, BYTES4, 0);
+      if ok { set_single(n, bus[31:0]); }
+    }
+  }
+  proc float_store(k: u4, a: u32) {
+    if pairs { store_pair(a, pair(k)); } else { store(a, BYTES4, zext(single(k), 64)); }
+  }
+  // An address of 8 bytes.
+  proc load_pair(a: u32) { load(a, BYTES8, 0); }
+  proc store_pair(a: u32, v: u64) { store(a, BYTES8, v); }
+
+  proc float(n: u4, k: u4, a: u32, b: u32) {
+    let by = pairs ? 32'd8 : 32'd4;
+    match ir[3:0] {
+      0 | 1 => {
+        if double {
+          takes(5);
+          set_whole(n, sh4_add64(dn, rz, whole(n), ir[0] ? f64_neg(whole(k)) : whole(k)));
+        } else { set_single(n, sh4_add(dn, rz, single(n), ir[0] ? f32_neg(single(k)) : single(k))); }
+      }
+      2 => {
+        if double {
+          takes(5);
+          set_whole(n, sh4_mul64(dn, rz, whole(n), whole(k)));
+        } else { set_single(n, sh4_mul(dn, rz, single(n), single(k))); }
+      }
+      3 => {
+        if double {
+          takes(22);
+          set_whole(n, sh4_div64(dn, rz, whole(n), whole(k)));
+        } else {
+          takes(9);
+          set_single(n, sh4_div(dn, rz, single(n), single(k)));
+        }
+      }
+      4 => {
+        if double {
+          takes(1);
+          t = f64_eq(sh4_in64(dn, whole(n)), sh4_in64(dn, whole(k)));
+        } else { t = f32_eq(sh4_in(dn, single(n)), sh4_in(dn, single(k))); }
+      }
+      5 => {
+        if double {
+          takes(1);
+          t = f64_lt(sh4_in64(dn, whole(k)), sh4_in64(dn, whole(n)));
+        } else { t = f32_lt(sh4_in(dn, single(k)), sh4_in(dn, single(n))); }
+      }
+      6 => { float_load(n, r[0] + b); }
+      7 => { float_store(k, r[0] + a); }
+      8 => { float_load(n, b); }
+      9 => {
+        float_load(n, b);
+        set(k, b + by);
+      }
+      0xA => { float_store(k, a); }
+      0xB => {
+        float_store(k, a - by);
+        set(n, a - by);
+      }
+      0xC => { if pairs { set_pair(n, pair(k)); } else { set_single(n, single(k)); } }
+      0xD => { float_one(n, k); }
+      0xE => { if double { illegal(); } else { set_single(n, sh4_mac(dn, rz, single(0), single(k), single(n))); } }
+      _ => { illegal(); }
+    }
+  }
+
+  proc float_one(n: u4, k: u4) {
+    match k {
+      0 => { set_single(n, fpul); }
+      1 => { fpul = single(n); }
+      2 => {
+        if double {
+          takes(1);
+          set_whole(n, sh4_from_whole(fpul));
+        } else { set_single(n, sh4_round(rz, sh4_from_whole(fpul))); }
+      }
+      3 => { fpul = sh4_whole(double ? whole(n) : f64_from_f32(single(n))); }
+      4 => { f[cat(fr, n)] = f[cat(fr, n)] ^ 0x80000000; }
+      5 => { f[cat(fr, n)] = f[cat(fr, n)] & 0x7FFFFFFF; }
+      6 => {
+        if double {
+          takes(21);
+          set_whole(n, sh4_sqrt64(dn, rz, whole(n)));
+        } else {
+          takes(8);
+          set_single(n, sh4_sqrt(dn, rz, single(n)));
+        }
+      }
+      7 => { if !double { set_single(n, sh4_one_over_root(dn, rz, single(n))); } }
+      8 => { set_single(n, 0); }
+      9 => { set_single(n, 0x3F800000); }
+      0xA => { if double { takes(1); set_whole(n, sh4_out64(dn, f64_from_f32(sh4_in(dn, fpul)))); } }
+      0xB => { if double { takes(1); fpul = sh4_out(dn, sh4_round(rz, whole(n))); } }
+      0xE => { if !double { inner(cat(n[3:2], 2'd0), cat(n[1:0], 2'd0)); } }
+      0xF => {
+        if !n[0] {
+          if !double {
+            takes(2);
+            set_single(n, sh4_sine(rz, fpul[15:0]));
+            set_single(n | 1, sh4_sine(rz, fpul[15:0] + 0x4000));
+          }
+        } else if !n[1] { if !double { transform(cat(n[3:2], 2'd0)); } }
+        else if n == 3 { pairs = !pairs; }
+        else if n == 0xB { fr = !fr; }
+        else { illegal(); }
+      }
+      _ => { illegal(); }
+    }
+  }
+  proc inner(n: u4, k: u4) {
+    set_single(n + 3, sh4_inner(dn, rz, single(k), single(k + 1), single(k + 2), single(k + 3), single(n), single(n + 1), single(n + 2), single(n + 3)));
+  }
+  proc transform(n: u4) {
+    takes(3);
+    let a0 = single(n);
+    let a1 = single(n + 1);
+    let a2 = single(n + 2);
+    let a3 = single(n + 3);
+    for i: u3 in 0 .. 4 {
+      let x = cat(!fr, 2'd0, i[1:0]);
+      set_single(n + zext(i, 4), sh4_inner(dn, rz, a0, a1, a2, a3, f[x], f[x + 4], f[x + 8], f[x + 12]));
+    }
+  }
+}

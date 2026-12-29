@@ -1,0 +1,502 @@
+// The first half of the PowerVR2's core: it goes through the tiles of the region array and through the lists of each, and
+// finds the triangle that is seen at each dot of the tile. Colours come afterwards (colours.ugm), once for a dot whose
+// triangle is opaque.
+//
+// A dot remembers a triangle as the core's word for it does (ISP_BACKGND_T): bits 2..0 the triangle's place in its strip,
+// 23..3 where the strip is, 26..24 the words of a corner beside its place, 27 whether a volume may change it.
+//
+// Translucent triangles are kept for each dot, sorted from the farthest to the nearest unless the program has sorted them,
+// and are then coloured layer by layer. Punched ones are sorted from the nearest on, and the first whose texture is there
+// counts as opaque.
+
+extend powervr2 {
+  reg phase: u4;
+  const PH_NONE: u4 = 0;
+  const PH_TILE: u4 = 1;    // the next tile begins
+  const PH_LIST: u4 = 2;    // the lists of a tile, `which` being drawn
+  const PH_PUNCHED: u4 = 3; // the next layer of the punched triangles
+  const PH_SOLID: u4 = 4;   // the colours of what is opaque
+  const PH_LAYER: u4 = 5;   // the next layer of the translucent ones
+  const PH_SHADE: u4 = 6;   // dots are being coloured
+  const PH_OUT: u4 = 7;     // the tile goes to the memory
+  const PH_END: u4 = 8;
+
+  reg which: u3;            // 0 opaque, 1 volumes that change them, 2 translucent, 3 volumes that change the layer, 4 punched
+  reg after: u4;            // the phase that follows PH_SHADE
+  reg region: u23;          // the next entry of the region array
+  reg entry_word: u32;
+  mem lists: u32[8];
+  reg tile_x: u11;
+  reg tile_y: u11;
+  reg list_from: u23;       // the next entry of the list
+  reg list_ended: u1;
+  reg spent: u32;           // clocks of the core that this tile's triangles have taken
+  reg coloured: u32;        // and its colours
+  reg owed: u32;            // clocks until the core has done what was drawn
+
+  // What each dot of the tile has.
+  mem depth: u32[1024];     // what a triangle is compared with
+  mem near: u32[1024];      // the depth of the triangle in `tags`, which it may not have left in `depth`
+  mem tags: u32[1024];      // NOTHING: no triangle
+  mem inside: u8[1024];     // bit 0: in a volume; bit 1: in the one being drawn
+  const NOTHING: u32 = 0x80000000;
+  // The triangles kept for each dot: a chain of numbers of `kept_*`, 0 for its end.
+  mem chain: u16[1024];
+  mem kept_tag: u32[32768];
+  mem kept_depth: u32[32768];
+  mem kept_next: u16[32768];
+  reg kept_n: u16;
+  // The layer that is being coloured, and the dots that still have a chain.
+  mem layer_tag: u32[1024];
+  mem layer_depth: u32[1024];
+  mem live: u10[1024];
+  reg live_n: u11;
+
+  // The object of the list
+  reg o_kind: u2;           // 0 none, 1 a strip, 2 triangles, 3 shapes with four corners
+  reg o_from: u23;          // its words
+  reg o_n: u4;              // the triangle of the strip, or of the row of triangles or fours
+  reg o_last: u4;
+  reg o_mask: u6;
+  reg o_shadow: u1;
+  reg o_skip: u3;
+  reg o_shape: u32;
+  mem ox: u32[8];
+  mem oy: u32[8];
+  mem oz: u32[8];
+
+  fn param_base() -> u23 { return cat(set[PARAM_BASE][22:20], 20'd0); }
+  fn sorted_by_program() -> u1 { return set[FPU_PARAM_CFG][21] ? entry_word[29] : set[ISP_FEED_CFG][0]; }
+
+  proc begin_drawing() {
+    region = set[REGION_BASE][22:0];
+    phase = PH_TILE;
+    owed = 200;
+    for i: u9 in 0 .. 256 { made_tag[i[7:0]] = NOTHING; }
+    let d = set[FOG_DENSITY];
+    // Bits 15..8 over 128, times 2 to the number in bits 7..0, which has a sign.
+    fog_scale = d[15:8] == 0 ? 0 : f32_mul(pv_real(zext(d[15:8], 11)), cat(1'd0, 8'd120 + d[7:0], 23'd0));
+    let h = set[HALF_OFFSET];
+    half_dots = h[0];
+    half_colours = h[1];
+    half_texels = h[2];
+    palette_form = set[PAL_RAM_CTRL][1:0];
+    stride = set[TEXT_CONTROL][4:0];
+  }
+
+  proc draw() {
+    if owed > zext(CLOCKS, 32) { owed = owed - zext(CLOCKS, 32); }
+    else if phase != PH_NONE {
+      owed = 0;
+      for i: u8 in 0 .. 128 {
+        if phase != PH_SHADE && phase != PH_NONE && owed == 0 { tile_step(); }
+      }
+    }
+    for i: u12 in 0 .. 2600 {
+      if phase == PH_SHADE { colour_run(); }
+    }
+  }
+
+  proc tile_step() {
+    match phase {
+      1 => { begin_tile(); }
+      2 => {
+        if o_kind != 0 { object_step(); }
+        else if list_ended { next_list(); }
+        else { entry_step(); }
+      }
+      3 => { pull_layer(PH_PUNCHED, 1); }
+      4 => {
+        after = PH_LIST;
+        testing = 0;
+        layered = 0;
+        coloured = coloured + 1024;
+        dot_at = 0;
+        dot_n = 1024;
+        shown_tag = NOTHING;
+        phase = PH_SHADE;
+      }
+      5 => { pull_layer(PH_LAYER, 0); }
+      7 => { write_out(); }
+      _ => {
+        // The registers' interrupts come one after the other.
+        raised = raised | 7;
+        phase = PH_NONE;
+      }
+    }
+  }
+
+  proc begin_tile() {
+    let c = word(region);
+    entry_word = c;
+    tile_x = cat(c[7:2], 5'd0);
+    tile_y = cat(c[13:8], 5'd0);
+    lists[0] = word(region + 4);
+    lists[1] = word(region + 8);
+    lists[2] = word(region + 12);
+    lists[3] = word(region + 16);
+    let six = set[FPU_PARAM_CFG][21];
+    lists[4] = six ? word(region + 20) : NOTHING;
+    region = region + (six ? 24 : 20);
+    if !c[30] {
+      let t = zext(set[ISP_BACKGND_T][27:0], 32);
+      let d = set[ISP_BACKGND_D];
+      for i: u11 in 0 .. 1024 {
+        depth[i[9:0]] = d;
+        near[i[9:0]] = d;
+        tags[i[9:0]] = t;
+      }
+    } else { for i: u11 in 0 .. 1024 { tags[i[9:0]] = NOTHING; } }
+    for i: u11 in 0 .. 1024 { inside[i[9:0]] = 0; }
+    spent = 32;
+    coloured = 0;
+    kept_n = 1;
+    begin_which(0);
+    phase = PH_LIST;
+  }
+  proc begin_which(l: u3) {
+    which = l;
+    list_from = cat(lists[l][22:2], 2'd0);
+    list_ended = lists[l][31];
+    o_kind = 0;
+    if (l == 2 || l == 4) && !lists[l][31] { for i: u11 in 0 .. 1024 { chain[i[9:0]] = 0; } }
+  }
+  // Opaque, punched, the volumes; the colours; translucent.
+  proc next_list() {
+    match which {
+      0 => { begin_which(4); }
+      4 => {
+        if lists[4][31] { begin_which(1); }
+        else {
+          gather();
+          phase = PH_PUNCHED;
+        }
+      }
+      1 => {
+        phase = PH_SOLID;
+        which = 5;
+      }
+      5 => { begin_which(2); }
+      2 => {
+        if lists[2][31] { phase = PH_OUT; }
+        else {
+          gather();
+          phase = PH_LAYER;
+        }
+      }
+      _ => { shade_layer(); }
+    }
+  }
+  proc gather() {
+    var n: u11 = 0;
+    for i: u11 in 0 .. 1024 {
+      if chain[i[9:0]] != 0 {
+        live[n[9:0]] = i[9:0];
+        n = n + 1;
+      }
+    }
+    live_n = n;
+  }
+  // Takes the first triangle of each dot's chain.
+  proc pull_layer(again: u4, punched: u1) {
+    var n: u11 = 0;
+    for i: u11 in 0 .. 1024 {
+      if i < live_n {
+        let p = live[i[9:0]];
+        let k = chain[p];
+        if k != 0 {
+          layer_tag[p] = kept_tag[k[14:0]];
+          layer_depth[p] = kept_depth[k[14:0]];
+          chain[p] = kept_next[k[14:0]];
+          live[n[9:0]] = p;
+          n = n + 1;
+        }
+      }
+    }
+    live_n = n;
+    if n == 0 {
+      if punched {
+        begin_which(1);
+        phase = PH_LIST;
+      } else { phase = PH_OUT; }
+    } else {
+      testing = punched;
+      after = again;
+      if !punched && !lists[3][31] {
+        for i: u11 in 0 .. 1024 { inside[i[9:0]] = 0; }
+        begin_which(3);
+        phase = PH_LIST;
+      } else { shade_layer(); }
+    }
+  }
+  proc shade_layer() {
+    layered = 1;
+    coloured = coloured + zext(live_n, 32);
+    dot_at = 0;
+    dot_n = live_n;
+    shown_tag = NOTHING;
+    if which == 3 { after = PH_LAYER; }
+    phase = PH_SHADE;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Objects
+
+  proc entry_step() {
+    let e = word(list_from);
+    list_from = list_from + 4;
+    spent = spent + 1;
+    o_from = param_base() + cat(e[20:0], 2'd0);
+    o_skip = e[23:21];
+    o_shadow = e[24];
+    o_mask = e[30:25];
+    o_n = 0;
+    if !e[31] {
+      if e[30:25] != 0 {
+        o_kind = 1;
+        o_last = 5;
+        take_corners(8, param_base() + cat(e[20:0], 2'd0), e[23:21], e[24]);
+      }
+    } else if e[31:29] == 7 {
+      if e[28] { list_ended = 1; }
+      else { list_from = cat(e[22:2], 2'd0); }
+    } else if e[31:29] == 4 || e[31:29] == 5 {
+      o_kind = e[29] ? 3 : 2;
+      o_last = e[28:25];
+    }
+  }
+  fn two_parts(shadow: u1) -> u1 { return shadow && !set[FPU_SHAD_SCALE][8]; }
+  fn number(v: u32) -> u32 { return f32_nan(v) ? 32'd0 : v; }
+  proc take_corners(n: u4, from: u23, skip: u3, shadow: u1) {
+    let each: u23 = (3 + (zext(skip, 23) << two_parts(shadow))) << 2;
+    o_shape = word(from);
+    var p: u23 = from + (two_parts(shadow) ? 20 : 12);
+    for i: u4 in 0 .. 8 {
+      if i < n {
+        ox[i[2:0]] = number(word(p));
+        oy[i[2:0]] = number(word(p + 4));
+        oz[i[2:0]] = word(p + 8);
+        p = p + each;
+      }
+    }
+  }
+  proc object_step() {
+    if o_kind == 1 {
+      if o_mask[5] {
+        let odd = o_n[0];
+        triangle(cat(4'd0, o_shadow, o_skip, zext_tag(o_from), o_n[2:0]), o_n[2:0] + zext(odd, 3), o_n[2:0] + zext(!odd, 3), o_n[2:0] + 2, 0);
+      }
+      o_mask = o_mask << 1;
+      if o_mask == 0 { o_kind = 0; }
+    } else {
+      let four = o_kind == 3;
+      take_corners(four ? 4 : 3, o_from, o_skip, o_shadow);
+      triangle(cat(4'd0, o_shadow, o_skip, zext_tag(o_from), 3'd0), 0, 1, 2, four);
+      let each: u23 = 3 + (zext(o_skip, 23) << two_parts(o_shadow));
+      o_from = o_from + (two_parts(o_shadow) ? 20 : 12) + (each * (four ? 4 : 3) << 2);
+      if o_n == o_last { o_kind = 0; }
+    }
+    o_n = o_n + 1;
+  }
+  fn zext_tag(from: u23) -> u21 { return (from - param_base())[22:2]; }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Triangles
+
+  // The value of an edge at a row, before the dots across are counted.
+  fn edge_in_row(from: u32, dx: u32, y: u32) -> u32 { return f32_add(from, f32_mul(dx, y)); }
+  fn on_edge(row: u32, dy: u32, x: u32) -> u1 { return !f32_lt(pv_sub(row, f32_mul(dy, x)), 0); }
+  // The first (`last` = 0) or the last dot of a row, of -1 to 32, that an edge leaves inside. Bits 6..0 have a sign.
+  fn edge_limit(row: u32, dy: u32, last: u1) -> u7 {
+    if dy[30:0] == 0 { return f32_lt(row, 0) == last ? 7'h7F : 7'd32; }
+    if dy[31] == last { return last ? 7'd32 : 7'h7F; }
+    let far = pv_sub(f32_div(row, dy), half_dots ? 0x3F000000 : 0);
+    var x: u7 = far[31] ? 7'h7F : far >= 0x42000000 ? 7'd32 : pv_whole(far)[6:0];
+    if last {
+      if on_edge(row, dy, place_of(x + 1)) { x = x + 1; }
+      else if !on_edge(row, dy, place_of(x)) { x = x - 1; }
+    } else {
+      if on_edge(row, dy, place_of(x)) { if on_edge(row, dy, place_of(x - 1)) { x = x - 1; } }
+      else { x = x + 1; }
+    }
+    return x;
+  }
+  fn place_of(x: u7) -> u32 { return half_place(cat(x, half_dots)); }
+  // Of a number of halves with a sign.
+  fn half_place(v: u8) -> u32 { return v[7] ? pv_half(zext(0 - v, 11)) | 0x80000000 : pv_half(zext(v, 11)); }
+  fn least3(a: u32, b: u32, c: u32) -> u32 {
+    let m = f32_lt(b, a) ? b : a;
+    return f32_lt(c, m) ? c : m;
+  }
+  fn most3(a: u32, b: u32, c: u32) -> u32 {
+    let m = f32_lt(a, b) ? b : a;
+    return f32_lt(m, c) ? c : m;
+  }
+
+  // A triangle of the corners i, j, k, or a shape of four with the corner 3 between k and i.
+  proc triangle(tag: u32, i: u3, j: u3, k: u3, four: u1) {
+    let xa = ox[i];
+    let ya = oy[i];
+    let xb = ox[j];
+    let yb = oy[j];
+    let xc = ox[k];
+    let yc = oy[k];
+    let area = pv_sub(f32_mul(pv_sub(xa, xc), pv_sub(yb, yc)), f32_mul(pv_sub(ya, yc), pv_sub(xb, xc)));
+    let above = f32_lt(0, area);
+    let cull = o_shape[28:27];
+    let gone = cull != 0 && (f32_lt(cat(1'd0, area[30:0]), set[FPU_CULL_VAL]) || (cull == 2 && f32_lt(area, 0)) || (cull == 3 && above));
+    let left = pv_real(tile_x);
+    let top = pv_real(tile_y);
+    // The rows and the dots that lie in the rectangle around it.
+    let x_low = least3(xa, xb, xc);
+    let x_high = most3(f32_add(xa, PV_ONE), f32_add(xb, PV_ONE), f32_add(xc, PV_ONE));
+    let y_low = least3(ya, yb, yc);
+    let y_high = most3(f32_add(ya, PV_ONE), f32_add(yb, PV_ONE), f32_add(yc, PV_ONE));
+    let far_x = pv_real(tile_x + 31);
+    let far_y = pv_real(tile_y + 31);
+    if !gone && !f32_lt(x_high, left) && !f32_lt(y_high, top) && f32_lt(x_low, pv_real(tile_x + 32)) && f32_lt(y_low, pv_real(tile_y + 32)) {
+      let l: u5 = f32_lt(x_low, left) ? 5'd0 : (pv_whole(x_low) - zext(tile_x, 32))[4:0];
+      let ri: u5 = f32_lt(far_x, x_high) ? 5'd31 : (pv_whole(x_high) - zext(tile_x, 32))[4:0];
+      let u: u5 = f32_lt(y_low, top) ? 5'd0 : (pv_whole(y_low) - zext(tile_y, 32))[4:0];
+      let lo: u5 = f32_lt(far_y, y_high) ? 5'd31 : (pv_whole(y_high) - zext(tile_y, 32))[4:0];
+      let turn: u32 = above ? 0x80000000 : 0;
+      let xd = four ? ox[3] : xa;
+      let yd = four ? oy[3] : ya;
+      let dx1 = pv_sub(xa, xb) ^ turn;
+      let dx2 = pv_sub(xb, xc) ^ turn;
+      let dx3 = pv_sub(xc, xd) ^ turn;
+      let dy1 = pv_sub(ya, yb) ^ turn;
+      let dy2 = pv_sub(yb, yc) ^ turn;
+      let dy3 = pv_sub(yc, yd) ^ turn;
+      let e1 = pv_sub(f32_mul(dy1, pv_sub(xa, left)), f32_mul(dx1, pv_sub(ya, top)));
+      let e2 = pv_sub(f32_mul(dy2, pv_sub(xb, left)), f32_mul(dx2, pv_sub(yb, top)));
+      let e3 = pv_sub(f32_mul(dy3, pv_sub(xc, left)), f32_mul(dx3, pv_sub(yc, top)));
+      let dx4 = four ? pv_sub(xd, xa) ^ turn : 32'd0;
+      let dy4 = four ? pv_sub(yd, ya) ^ turn : 32'd0;
+      let e4 = four ? pv_sub(f32_mul(dy4, pv_sub(xd, left)), f32_mul(dx4, pv_sub(yd, top))) : PV_ONE;
+      // The depth's plane.
+      let za = oz[i];
+      let z21 = pv_sub(oz[j], za);
+      let z31 = pv_sub(oz[k], za);
+      let x21 = pv_sub(xb, xa);
+      let x31 = pv_sub(xc, xa);
+      let y21 = pv_sub(yb, ya);
+      let y31 = pv_sub(yc, ya);
+      let size = pv_sub(f32_mul(x21, y31), f32_mul(x31, y21));
+      let zx = f32_div(pv_sub(f32_mul(z31, y21), f32_mul(z21, y31)) ^ 0x80000000, size);
+      let zy = f32_div(pv_sub(f32_mul(x31, z21), f32_mul(x21, z31)) ^ 0x80000000, size);
+      let zc = pv_sub(pv_sub(za, f32_mul(zx, pv_sub(xa, left))), f32_mul(zy, pv_sub(ya, top)));
+
+      for y: u6 in 0 .. 32 {
+        if y >= zext(u, 6) && y <= zext(lo, 6) {
+          let yf = place_of(zext(y, 7));
+          let r1 = edge_in_row(e1, dx1, yf);
+          let r2 = edge_in_row(e2, dx2, yf);
+          let r3 = edge_in_row(e3, dx3, yf);
+          let r4 = edge_in_row(e4, dx4, yf);
+          var first: u7 = zext(l, 7) + 64; // 64 more than the dot
+          var last: u7 = zext(ri, 7) + 64;
+          let f1 = edge_limit(r1, dy1, 0) + 64;
+          let f2 = edge_limit(r2, dy2, 0) + 64;
+          let f3 = edge_limit(r3, dy3, 0) + 64;
+          let l1 = edge_limit(r1, dy1, 1) + 64;
+          let l2 = edge_limit(r2, dy2, 1) + 64;
+          let l3 = edge_limit(r3, dy3, 1) + 64;
+          if f1 > first { first = f1; }
+          if f2 > first { first = f2; }
+          if f3 > first { first = f3; }
+          if l1 < last { last = l1; }
+          if l2 < last { last = l2; }
+          if l3 < last { last = l3; }
+          if four {
+            let f4 = edge_limit(r4, dy4, 0) + 64;
+            let l4 = edge_limit(r4, dy4, 1) + 64;
+            if f4 > first { first = f4; }
+            if l4 < last { last = l4; }
+          }
+          if first <= last { row_of(tag, cat(y[4:0], first[4:0]), last - first, place_of(first - 64), zx, f32_mul(yf, zy), zc); }
+        }
+      }
+      spent = spent + zext(lo - u, 32) + 1;
+    }
+    // The last triangle of a volume says whether what is in it, or what is not, is changed.
+    if which[0] && o_shape[31:29] != 0 {
+      let only = o_shape[31:29] == 2;
+      for p: u11 in 0 .. 1024 {
+        let v = inside[p[9:0]];
+        inside[p[9:0]] = zext(only ? v[0] && v[1] : v[0] || v[1], 8);
+      }
+    }
+  }
+
+  proc row_of(tag: u32, at_dot: u10, more: u7, x: u32, zx: u32, zy: u32, zc: u32) {
+    var xf = x;
+    let way = o_shape[31:29];
+    match which {
+      0 => {
+        let keeps = o_shape[26];
+        for i: u6 in 0 .. 32 {
+          if zext(i, 7) <= more {
+            let p = at_dot + zext(i, 10);
+            let z = f32_add(f32_add(f32_mul(xf, zx), zy), zc);
+            if seen(way, z, depth[p]) {
+              tags[p] = tag;
+              near[p] = z;
+              if !keeps { depth[p] = z; }
+            }
+            xf = f32_add(xf, PV_ONE);
+          }
+        }
+      }
+      1 | 3 => {
+        let of_layer = which == 3;
+        for i: u6 in 0 .. 32 {
+          if zext(i, 7) <= more {
+            let p = at_dot + zext(i, 10);
+            let z = f32_add(f32_add(f32_mul(xf, zx), zy), zc);
+            if !f32_lt(z, of_layer ? layer_depth[p] : depth[p]) { inside[p] = inside[p] ^ 2; }
+            xf = f32_add(xf, PV_ONE);
+          }
+        }
+      }
+      _ => {
+        let by_program = which == 2 && sorted_by_program();
+        for i: u6 in 0 .. 32 {
+          if zext(i, 7) <= more {
+            let p = at_dot + zext(i, 10);
+            let z = f32_add(f32_add(f32_mul(xf, zx), zy), zc);
+            if by_program ? seen(way, z, depth[p]) : !f32_lt(z, depth[p]) {
+              if by_program && !o_shape[26] { depth[p] = z; }
+              keep_for(p, tag, z, by_program);
+            }
+            xf = f32_add(xf, PV_ONE);
+          }
+        }
+      }
+    }
+  }
+  // The ways to compare: bit 0 less, bit 1 equal, bit 2 greater; a greater depth is nearer.
+  fn seen(way: u3, z: u32, there: u32) -> u1 {
+    return way == 7 || (way[2] && f32_lt(there, z)) || (way[1] && f32_eq(z, there)) || (way[0] && f32_lt(z, there));
+  }
+  // Puts a triangle in a dot's chain.
+  proc keep_for(p: u10, tag: u32, z: u32, at_end: u1) {
+    if kept_n < 32768 {
+      let n = kept_n;
+      kept_n = n + 1;
+      kept_tag[n[14:0]] = tag;
+      kept_depth[n[14:0]] = z;
+      var before: u16 = 0;
+      var next: u16 = chain[p];
+      let nearest = which == 4;
+      for i: u10 in 0 .. 1023 {
+        if next != 0 && (at_end || (nearest ? f32_lt(z, kept_depth[next[14:0]]) : !f32_lt(z, kept_depth[next[14:0]]))) {
+          before = next;
+          next = kept_next[next[14:0]];
+        }
+      }
+      kept_next[n[14:0]] = next;
+      if before == 0 { chain[p] = n; } else { kept_next[before[14:0]] = n; }
+    }
+  }
+}

@@ -216,6 +216,13 @@ describe('the machine for a file', () => {
         assert.equal(chooseRoot(way.setup, name, bytes), root);
       }
     }
+    // So does a Dreamcast's, which says too whether its game supports a computer's screen.
+    for (const [regions, last, root] of [['JUE', '1', 'dreamcast'], ['  E', '1', 'dreamcast(REGION = 2)'], ['J', '3', 'dreamcast(REGION = 0)'], ['JUE', '0', 'dreamcast(TV = 1)'], ['J', 'E', 'dreamcast(TV = 1, REGION = 0)']] as const) {
+      const bytes = filled(17 * 2048, { 0: ascii('SEGA SEGAKATANA SEGA ENTERPRISES'), 0x30: ascii(`${regions.padEnd(8)}0799A${last}0 `) });
+      const [way, ...others] = found({ name: 'game.iso', bytes });
+      assert.deepEqual([way.machine, way.setup.name, others.length], ['dreamcast', 'A game disc', 0]);
+      assert.equal(chooseRoot(way.setup, 'game.iso', bytes), root);
+    }
     // A Sega CD's disc names the regions where it was sold, and runs on the console of one of them.
     for (const [regions, root] of [['E', 'sega_cd(PAL = 1)'], ['J', 'sega_cd(JAPAN = 1)'], ['JUE', null]] as const) {
       const bytes = discImage(dataAndMusic(filled(17 * 2048, { 0: ascii('SEGADISCSYSTEM  '), 0x100: ascii('SEGA GENESIS    '), 0x1f0: ascii(regions.padEnd(16)) }), new Uint8Array(4 * 2352)));

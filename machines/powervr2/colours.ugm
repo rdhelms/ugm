@@ -1,0 +1,390 @@
+// The second half of the PowerVR2's core: the colour of each dot of the triangle that is seen there. A triangle's
+// colours and its places in the texture change evenly over the picture after they are multiplied by its depth (1/w), so each is
+// a plane over the tile, and the dot's value is the plane's divided by the depth.
+
+extend powervr2 {
+  mem colour: u32[1024];    // the tile, 0xAARRGGBB
+  mem second: u32[1024];    // the second buffer that a polygon can write to or take from
+
+  reg testing: u1;          // the punched triangles' alpha is compared; nothing is coloured yet
+  reg layered: u1;          // the dots of `live` with the triangles of `layer_*`, not all dots with those of `tags`
+  reg dot_at: u11;
+  reg dot_n: u11;
+  reg goes_on: u1;          // the next dot has the same triangle
+
+  reg half_dots: u1;        // where in a dot its depth, its colour, and in a dot of a texture its colour is taken
+  reg half_colours: u1;
+  reg half_texels: u1;
+  reg palette_form: u2;
+  reg stride: u5;
+  reg fog_scale: u32;
+
+  // The triangle whose dots are being coloured, by its word (tiles.ugm); bit 28: these dots lie in a volume.
+  reg shown_tag: u32;
+  reg k_shade: u32;         // its words, which say how: the shading,
+  reg k_more: u32;          // and bits 31..25 of the texture's word in 6..0, 7 textured, 8 a colour is added, 9 colours change between the corners,
+                            // 10 half_texels, 12..11 palette_form, 13 layered, 14 testing, 15 darkened by the volume, 16 half_colours
+  reg s_at: u32;            // the texture's place in `ram`
+  reg s_code: u32;          // that of its four-dot pieces
+  reg s_stride: u11;        // dots from a row to the next
+  reg s_colours: u10;       // the palette's first colour
+  reg s_dark: u8;
+  reg s_base: u32;          // the third corner's colours
+  reg s_added: u32;
+  mem plane: u32[32];       // for u, v, blue, green, red, alpha, and the four parts of the added colour: the change across, down, and the value at the tile's corner
+  // Those of the last triangles of this tile, by bits 7..0 of a sum of their word.
+  mem made_tag: u32[256];
+  mem made_plane: u32[8192];
+
+  reg v_left: u32;          // the triangle for `make_plane`
+  reg v_top: u32;
+  reg v_x21: u32;
+  reg v_x31: u32;
+  reg v_y21: u32;
+  reg v_y31: u32;
+  reg v_size: u32;
+  reg v_z1: u32;
+  reg v_z2: u32;
+  reg v_z3: u32;
+
+  proc make_plane(to: u13, a: u32, b: u32, c: u32) {
+    let a1 = f32_mul(a, v_z1);
+    let d2 = pv_sub(f32_mul(b, v_z2), a1);
+    let d3 = pv_sub(f32_mul(c, v_z3), a1);
+    let across_by = f32_div(pv_sub(f32_mul(d3, v_y21), f32_mul(d2, v_y31)) ^ 0x80000000, v_size);
+    let down_by = f32_div(pv_sub(f32_mul(v_x31, d2), f32_mul(v_x21, d3)) ^ 0x80000000, v_size);
+    made_plane[to] = across_by;
+    made_plane[to + 1] = down_by;
+    made_plane[to + 2] = pv_sub(pv_sub(a1, f32_mul(across_by, v_left)), f32_mul(down_by, v_top));
+  }
+  proc make_colours(to: u13, a: u32, b: u32, c: u32) {
+    for i: u3 in 0 .. 4 {
+      let s = cat(i[1:0], 3'd0);
+      make_plane(to + zext(i, 13) * 3, pv_real(zext((a >> s)[7:0], 11)), pv_real(zext((b >> s)[7:0], 11)), pv_real(zext((c >> s)[7:0], 11)));
+    }
+  }
+
+  proc show(tag: u32) {
+    shown_tag = tag;
+    let parts = two_parts(tag[27]);
+    let from = param_base() + zext(tag[23:3], 23) * 4;
+    let shape = word(from);
+    let other: u23 = parts && tag[28] ? 12 : 4;
+    let shade = word(from + other);
+    let tex = word(from + other + 4);
+    let form = tex[29:27];
+    let is_palette = form == 5 || form == 6;
+    let textured = shape[25];
+    k_shade = shade;
+    // Where the dots of a texture are not mixed, a dot's colour is that of the texture's dot in which it lies.
+    k_more = cat(15'd0, half_colours, tag[28] && !parts, testing, layered, palette_form, half_texels && shade[14:13] != 0, shape[23], shape[24] && textured, textured, textured ? tex[31:25] : 7'd0);
+    s_dark = set[FPU_SHAD_SCALE][7:0];
+
+    // The texture.
+    let smaller: u20 = tex[31] ? (20'h15555 >> (14 - (zext(shade[5:3], 5) << 1))) + 1 : 20'd0; // four dots each, before the largest picture
+    let place = VIDEO + (zext(tex[19:0], 32) << 3);
+    s_code = place;
+    s_at = place + (tex[30] ? 2048 + zext(smaller, 32) : form == 5 ? zext(smaller, 32) * 2 : form == 6 ? zext(smaller, 32) * 4 : zext(smaller, 32) * 8);
+    s_stride = tex[25] ? zext(cat(stride, 5'd0), 11) : 11'd8 << shade[5:3];
+    s_colours = form == 5 ? cat(tex[26:21], 4'd0) : cat(tex[26:25], 8'd0);
+
+    // The corners.
+    let each: u23 = (3 + (zext(tag[26:24], 23) << parts)) << 2;
+    let c1 = from + (parts ? 20 : 12) + zext(tag[2:0], 23) * each;
+    let c2 = c1 + each;
+    let c3 = c2 + each;
+    let small = shape[22];
+    let to_uv: u23 = 12 + (parts && tag[28] ? zext(tag[26:24], 23) << 2 : 23'd0);
+    let to_colour = to_uv + (textured ? (small ? 23'd4 : 23'd8) : 23'd0);
+    s_base = word(c3 + to_colour);
+    s_added = word(c3 + to_colour + 4);
+
+    let n = tag[10:3] + (zext(tag[2:0], 8) * 37 ^ cat(tag[28], 7'd0));
+    let to = cat(n, 5'd0);
+    if made_tag[n] != tag {
+      made_tag[n] = tag;
+      let x1 = word(c1);
+      let y1 = word(c1 + 4);
+      v_z1 = word(c1 + 8);
+      v_z2 = word(c2 + 8);
+      v_z3 = word(c3 + 8);
+      // What is behind everything has the depth that the program gives (ISP_BACKGND_D), and a colour that does not depend on it.
+      if tag == zext(set[ISP_BACKGND_T][27:0], 32) && word(c1 + 8) == word(c2 + 8) && word(c1 + 8) == word(c3 + 8) {
+        v_z1 = set[ISP_BACKGND_D];
+        v_z2 = set[ISP_BACKGND_D];
+        v_z3 = set[ISP_BACKGND_D];
+      }
+      let x21 = pv_sub(word(c2), x1);
+      let y21 = pv_sub(word(c2 + 4), y1);
+      let x31 = pv_sub(word(c3), x1);
+      let y31 = pv_sub(word(c3 + 4), y1);
+      v_x21 = x21;
+      v_y21 = y21;
+      v_x31 = x31;
+      v_y31 = y31;
+      v_left = pv_sub(x1, pv_real(tile_x));
+      v_top = pv_sub(y1, pv_real(tile_y));
+      v_size = pv_sub(f32_mul(x21, y31), f32_mul(x31, y21));
+      if textured {
+        let uv1 = word(c1 + to_uv);
+        let uv2 = word(c2 + to_uv);
+        let uv3 = word(c3 + to_uv);
+        let wide = pv_real(11'd8 << shade[5:3]);
+        let high = pv_real(11'd8 << (tex[31] ? shade[5:3] : shade[2:0]));
+        make_plane(to, f32_mul(corner_u(uv1, small), wide), f32_mul(corner_u(uv2, small), wide), f32_mul(corner_u(uv3, small), wide));
+        make_plane(to + 3, f32_mul(small ? cat(uv1[15:0], 16'd0) : word(c1 + to_uv + 4), high), f32_mul(small ? cat(uv2[15:0], 16'd0) : word(c2 + to_uv + 4), high), f32_mul(small ? cat(uv3[15:0], 16'd0) : word(c3 + to_uv + 4), high));
+      }
+      if shape[23] {
+        make_colours(to + 6, word(c1 + to_colour), word(c2 + to_colour), word(c3 + to_colour));
+        if textured && shape[24] { make_colours(to + 18, word(c1 + to_colour + 4), word(c2 + to_colour + 4), word(c3 + to_colour + 4)); }
+      }
+    }
+    for i: u6 in 0 .. 30 { plane[i[4:0]] = made_plane[to + zext(i, 13)]; }
+  }
+  fn corner_u(uv: u32, small: u1) -> u32 { return small ? cat(uv[31:16], 16'd0) : uv; }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Textures
+
+  // The 16 bits of a dot.
+  fn texel_word(u: u10, v: u10) -> u16 {
+    if k_more[1] { return get2(s_at + ((zext(v, 32) * zext(s_stride, 32) + zext(u, 32)) << 1)); }
+    let n = pv_twiddled(u, v, k_shade[5:3], k_more[6] ? k_shade[5:3] : k_shade[2:0]);
+    if k_more[5] { return get2(s_code + zext(cat(ram[s_at + zext(n >> 2, 32)], n[1:0], 1'd0), 32)); }
+    return get2(s_at + zext(cat(n, 1'd0), 32));
+  }
+  fn texel(u: u10, v: u10) -> u32 {
+    let form = k_more[4:2];
+    if form == 5 || form == 6 {
+      let n = pv_twiddled(u, v, k_shade[5:3], k_more[6] ? k_shade[5:3] : k_shade[2:0]);
+      let b = form == 5 ? ram[s_at + zext(n >> 1, 32)] : ram[s_at + zext(n, 32)];
+      let i = form == 5 ? zext(n[0] ? b[7:4] : b[3:0], 10) : zext(b, 10);
+      let c = set[PALETTE + zext(s_colours | i, 11)];
+      return k_more[12:11] == 3 ? c : pv_colour(k_more[12:11], c[15:0], 1);
+    }
+    if form == 3 {
+      let one = texel_word(u & 0x3FE, v);
+      let two = texel_word(u | 1, v);
+      return pv_yuv(u[0] ? two[15:8] : one[15:8], one[7:0], two[7:0]);
+    }
+    if form == 4 { return 0xFFFFFFFF; }
+    return pv_colour(form == 7 ? 2'd0 : form[1:0], texel_word(u, v), !k_more[1] || k_more[5]);
+  }
+  fn fetched(u: u32, v: u32) -> u32 {
+    let half: u32 = k_more[10] ? 0xC2FE0000 : 0; // -127
+    let ui = pv_signed(f32_add(f32_mul(u, 0x43800000), half));
+    let vi = pv_signed(f32_add(f32_mul(v, 0x43800000), half));
+    let ua = (ui >> 8) | (ui[31] ? 0xFF000000 : 0);
+    let va = (vi >> 8) | (vi[31] ? 0xFF000000 : 0);
+    let us = k_shade[5:3];
+    let vs = k_more[6] ? k_shade[5:3] : k_shade[2:0];
+    let u0 = pv_along(ua, us, k_shade[16], k_shade[18]);
+    let v0 = pv_along(va, vs, k_shade[15], k_shade[17]);
+    if k_shade[14:13] == 3 { return 0; }
+    if k_shade[14:13] == 0 { return texel(u0, v0); }
+    let u1_ = pv_along(ua + 1, us, k_shade[16], k_shade[18]);
+    let v1_ = pv_along(va + 1, vs, k_shade[15], k_shade[17]);
+    let bu = zext(ui[7:0], 32);
+    let bv = zext(vi[7:0], 32);
+    let c1 = texel(u1_, v1_);
+    let c2 = texel(u0, v1_);
+    let c3 = texel(u1_, v0);
+    let c4 = texel(u0, v0);
+    let w1 = bu * bv;
+    let w2 = (255 - bu) * bv;
+    let w3 = bu * (255 - bv);
+    let w4 = (255 - bu) * (255 - bv);
+    return pv_joined(pv_weighed(pv_even(c1), w1) + pv_weighed(pv_even(c2), w2) + pv_weighed(pv_even(c3), w3) + pv_weighed(pv_even(c4), w4),
+      pv_weighed(pv_odd(c1), w1) + pv_weighed(pv_odd(c2), w2) + pv_weighed(pv_odd(c3), w3) + pv_weighed(pv_odd(c4), w4));
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Colours
+
+  fn part_at(i: u5, x: u32, y: u32, by: u32) -> u32 {
+    return f32_mul(f32_add(f32_add(f32_mul(x, plane[i]), f32_mul(y, plane[i + 1])), plane[i + 2]), by);
+  }
+  fn colour_at(i: u5, x: u32, y: u32, by: u32) -> u32 {
+    return cat(pv_byte(part_at(i + 9, x, y, by)), pv_byte(part_at(i + 6, x, y, by)), pv_byte(part_at(i + 3, x, y, by)), pv_byte(part_at(i, x, y, by)));
+  }
+  fn times(a: u8, b: u8) -> u8 { return ((zext(a, 16) * zext(b, 16)) >> 8)[7:0]; }
+  fn mixed(a: u8, by: u8, b: u8, other: u8) -> u8 { return ((zext(a, 17) * zext(by, 17) + zext(b, 17) * zext(other, 17)) >> 8)[7:0]; }
+  fn held_sum(a: u8, b: u8) -> u8 {
+    let s = zext(a, 9) + zext(b, 9);
+    return s[8] ? 8'd255 : s[7:0];
+  }
+  fn darker(c: u32) -> u32 { return cat(c[31:24], times(c[23:16], s_dark), times(c[15:8], s_dark), times(c[7:0], s_dark)); }
+
+  fn fog_of(nearness: u32) -> u8 {
+    let w = f32_mul(fog_scale, nearness);
+    let held = w[31] || w < PV_ONE ? PV_ONE : w > 0x437FFFFF ? 32'h437FFFFF : w;
+    let entry = set[FOG_TABLE + zext(cat((held[30:23] + 1)[2:0], held[22:19]), 11)];
+    let by = held[18:11];
+    return mixed(entry[7:0], by, entry[15:8], ~by);
+  }
+  // What a colour is multiplied by before the two are added: one number for all parts,
+  fn single(way: u3, src: u32, dst: u32) -> u8 {
+    let f = way[2] ? (way[1] ? dst[31:24] : src[31:24]) : 8'd0;
+    return way[0] ? ~f : f;
+  }
+  // or for each part.
+  fn factor(way: u3, other: u32, src: u32, dst: u32) -> u32 {
+    let f = way[2:1] == 0 ? 32'd0 : way[2:1] == 1 ? other : way[2:1] == 2 ? cat(src[31:24], src[31:24], src[31:24], src[31:24]) : cat(dst[31:24], dst[31:24], dst[31:24], dst[31:24]);
+    return way[0] ? ~f : f;
+  }
+  fn blended(a: u8, by: u8, b: u8, other: u8) -> u8 {
+    let s = (zext(a, 17) * zext(by, 17) + zext(b, 17) * zext(other, 17)) >> 8;
+    return s[8] ? 8'd255 : s[7:0];
+  }
+
+  // The dot's colour before it is put over what is there. `on_top` is the added colour.
+  fn combined(c: u32, t: u32, on_top: u32) -> u32 {
+    if !k_more[7] { return c; }
+    let way = k_shade[7:6];
+    var r: u32 = t;
+    if way == 1 { r = cat(t[31:24], times(t[23:16], c[23:16]), times(t[15:8], c[15:8]), times(t[7:0], c[7:0])); }
+    else if way == 2 {
+      let a = t[31:24];
+      r = cat(c[31:24], mixed(t[23:16], a, c[23:16], ~a), mixed(t[15:8], a, c[15:8], ~a), mixed(t[7:0], a, c[7:0], ~a));
+    } else if way == 3 { r = cat(times(t[31:24], c[31:24]), times(t[23:16], c[23:16]), times(t[15:8], c[15:8]), times(t[7:0], c[7:0])); }
+    return k_more[8] ? cat(r[31:24], held_sum(r[23:16], on_top[23:16]), held_sum(r[15:8], on_top[15:8]), held_sum(r[7:0], on_top[7:0])) : r;
+  }
+
+  // The word of the next dot's triangle, in or out of a volume.
+  fn next_dot() -> u10 { return layered ? live[dot_at[9:0]] : dot_at[9:0]; }
+  fn next_tag(p: u10) -> u32 {
+    let t = layered ? layer_tag[p] : tags[p];
+    return t[27] && inside[p][0] && !testing ? t | 0x10000000 : t;
+  }
+
+  // Colours the dots that follow one another and have the same triangle.
+  proc colour_run() {
+    let tag = next_tag(next_dot());
+    if tag[31] { dot_at = dot_at + 1; }
+    else {
+      if tag != shown_tag { show(tag); }
+      goes_on = 1;
+      for i: u11 in 0 .. 1024 same_path(k_shade, k_more) {
+        if goes_on { colour_dot(); }
+      }
+    }
+    if dot_at == dot_n { phase = after; }
+  }
+  proc colour_dot() {
+    let p = next_dot();
+    let z = layered ? layer_depth[p] : near[p];
+    let x = half_place(cat(2'd0, p[4:0], k_more[16]));
+    let y = half_place(cat(2'd0, p[9:5], k_more[16]));
+    let by = f32_div(PV_ONE, z);
+    var base: u32 = k_more[9] ? colour_at(6, x, y, by) : s_base;
+    var added: u32 = 0;
+    var from_texture: u32 = 0;
+    if k_more[8] { added = k_more[9] ? colour_at(18, x, y, by) : s_added; }
+    if k_more[15] {
+      base = cat(times(base[31:24], s_dark), darker(base)[23:0]);
+      added = darker(added);
+    }
+    if !k_shade[20] { base = cat(8'hFF, base[23:0]); }
+    if k_more[7] {
+      from_texture = fetched(part_at(0, x, y, by), part_at(3, x, y, by));
+      if k_shade[19] { from_texture = cat(8'hFF, from_texture[23:0]); }
+    }
+    var c: u32 = combined(base, from_texture, added);
+    if k_shade[21] {
+      let most = set[FOG_CLAMP_MAX];
+      let least = set[FOG_CLAMP_MIN];
+      c = cat(between(c[31:24], least[31:24], most[31:24]), between(c[23:16], least[23:16], most[23:16]), between(c[15:8], least[15:8], most[15:8]), between(c[7:0], least[7:0], most[7:0]));
+    }
+    let fog = k_shade[23:22];
+    if fog == 0 || fog == 3 {
+      let f = fog_of(f32_div(PV_ONE, by));
+      let mist = set[FOG_COL_RAM];
+      c = fog == 3 ? cat(f, mist[23:0]) : cat(c[31:24], mixed(c[23:16], ~f, mist[23:16], f), mixed(c[15:8], ~f, mist[15:8], f), mixed(c[7:0], ~f, mist[7:0], f));
+    } else if fog == 1 && k_more[8] {
+      let f = added[31:24];
+      let mist = set[FOG_COL_VERT];
+      c = cat(c[31:24], mixed(c[23:16], ~f, mist[23:16], f), mixed(c[15:8], ~f, mist[15:8], f), mixed(c[7:0], ~f, mist[7:0], f));
+    }
+    if k_more[14] {
+      if zext(c[31:24], 32) >= set[PT_ALPHA_REF] {
+        tags[p] = shown_tag;
+        depth[p] = z;
+        near[p] = z;
+        chain[p] = 0;
+      }
+    } else {
+      let src = k_shade[25] ? second[p] : c;
+      let dst = k_shade[24] ? second[p] : colour[p];
+      var r: u32 = 0;
+      if k_shade[31:30] != 1 && k_shade[28:27] != 1 {
+        let sf = zext(single(k_shade[31:29], src, dst), 64);
+        let df = zext(single(k_shade[28:26], src, dst), 64);
+        r = pv_joined(pv_held(pv_even(src) * sf + pv_even(dst) * df), pv_held(pv_odd(src) * sf + pv_odd(dst) * df));
+      } else {
+        let sf = factor(k_shade[31:29], dst, src, dst);
+        let df = factor(k_shade[28:26], src, src, dst);
+        r = cat(blended(src[31:24], sf[31:24], dst[31:24], df[31:24]), blended(src[23:16], sf[23:16], dst[23:16], df[23:16]), blended(src[15:8], sf[15:8], dst[15:8], df[15:8]), blended(src[7:0], sf[7:0], dst[7:0], df[7:0]));
+      }
+      if k_shade[24] { second[p] = r; } else { colour[p] = r; }
+    }
+    dot_at = dot_at + 1;
+    goes_on = dot_at != dot_n && next_tag(next_dot()) == shown_tag;
+  }
+  fn between(v: u8, least: u8, most: u8) -> u8 {
+    let m = v > most ? most : v;
+    return m < least ? least : m;
+  }
+  // ------------------------------------------------------------------------------------------------------------------
+  // The finished tile goes to the video memory
+
+  fn halved(a: u32, b: u32) -> u32 { return (a & b) + ((a ^ b) >> 1 & 0x7F7F7F7F); }
+  fn dot_out(x: u5, y: u5, thin: u1, low: u1) -> u32 {
+    let c = thin ? halved(colour[cat(y, x[4:1], 1'd0)], colour[cat(y, x[4:1], 1'd1)]) : colour[cat(y, x)];
+    let n = y + 1;
+    let d = thin ? halved(colour[cat(n, x[4:1], 1'd0)], colour[cat(n, x[4:1], 1'd1)]) : colour[cat(n, x)];
+    return low ? halved(c, d) : c;
+  }
+  proc write_out() {
+    let scaler = set[SCALER_CTL];
+    let half_lines = scaler[17];     // only the lines of one field
+    let half_high = !half_lines && scaler[15:0] >= 0x700;
+    let half_wide = scaler[16];
+    let base = scaler[17] && scaler[18] ? set[FB_W_SOF2] : set[FB_W_SOF1];
+    let ctrl = set[FB_W_CTRL];
+    let form = ctrl[2:0];
+    let bytes: u32 = form < 4 ? 2 : form == 4 ? 3 : 4;
+    let pitch = zext(set[FB_W_LINESTRIDE][8:0], 32) << 3;
+    let clip_x = set[FB_X_CLIP];
+    let clip_y = set[FB_Y_CLIP];
+    let to_texture = base[24];
+    if !entry_word[28] {
+      for y: u6 in 0 .. 32 {
+        let row = zext(tile_y, 32) + zext(y, 32) >> (half_lines || half_high);
+        if (half_lines ? y[0] == scaler[18] : !half_high || !y[0]) && row >= zext(clip_y[9:0], 32) && row <= zext(clip_y[25:16], 32) {
+          for x: u6 in 0 .. 32 {
+            let column = zext(tile_x, 32) + zext(x, 32) >> half_wide;
+            if !(half_wide && x[0]) && column >= zext(clip_x[10:0], 32) && column <= zext(clip_x[26:16], 32) {
+              let c = dot_out(x[4:0], y[4:0], half_wide, half_high);
+              let to = (base & 0x7FFFFF) + row * pitch + column * bytes;
+              if form < 4 {
+                let h: u16 = form == 0 ? cat(ctrl[15], c[23:19], c[15:11], c[7:3]) : form == 1 ? cat(c[23:19], c[15:10], c[7:3]) : form == 2 ? cat(c[31:28], c[23:20], c[15:12], c[7:4]) : cat(c[31:24] >= ctrl[23:16], c[23:19], c[15:11], c[7:3]);
+                put2(to_texture ? VIDEO + (to & 0x7FFFFE) : word_at(to[22:0]) + zext(cat(to[1], 1'd0), 32), h);
+              } else if form == 4 {
+                for i: u3 in 0 .. 3 {
+                  let b = to + zext(i, 32);
+                  ram[to_texture ? VIDEO + (b & 0x7FFFFF) : word_at(b[22:0]) + zext(b[1:0], 32)] = (c >> cat(i[1:0], 3'd0))[7:0];
+                }
+              } else {
+                let w = form == 5 ? cat(ctrl[15:8], c[23:0]) : c;
+                put4(to_texture ? VIDEO + (to & 0x7FFFFC) : word_at(to[22:0]), w);
+              }
+            }
+          }
+        }
+      }
+    }
+    for i: u9 in 0 .. 256 { made_tag[i[7:0]] = NOTHING; }
+    owed = (spent > coloured ? spent : coloured) + 64;
+    phase = entry_word[31] ? PH_END : PH_TILE;
+  }
+}

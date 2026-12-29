@@ -73,7 +73,7 @@ component arm946e_s(V5: u1 = 1, CLOCKS: u8 = 1, RAM_WORDS: u32 = 4096, LATER_FRO
 
   // Sizes of a transfer.
   const BYTE: u2 = 0;
-  const HALF: u2 = 1;
+  const HALFWORD: u2 = 1;
   const WORD: u2 = 2;
 
   // Processor modes.
@@ -85,7 +85,9 @@ component arm946e_s(V5: u1 = 1, CLOCKS: u8 = 1, RAM_WORDS: u32 = 4096, LATER_FRO
   const UDF: u5 = 0x1B;
   const SYS: u5 = 0x1F;
 
+  in reset: u1;      // the processor does nothing, and starts afterwards at address 0
   in irq: u1;        // an interrupt is requested
+  in fiq: u1;        // and a fast one
   in wake: u1;       // the processor stops waiting for an interrupt
   in sleep: u1;      // while a request is answered: the processor waits for an interrupt from now on
   in hold: u1;       // the processor does not run in this tick
@@ -321,7 +323,7 @@ component arm946e_s(V5: u1 = 1, CLOCKS: u8 = 1, RAM_WORDS: u32 = 4096, LATER_FRO
 
   // A value to write as it is on the data bus.
   fn spread(s: u2, x: u32) -> u32 {
-    return s == WORD ? x : s == HALF ? cat(x[15:0], x[15:0]) : cat(x[7:0], x[7:0], x[7:0], x[7:0]);
+    return s == WORD ? x : s == HALFWORD ? cat(x[15:0], x[15:0]) : cat(x[7:0], x[7:0], x[7:0], x[7:0]);
   }
 
   proc write(a: u32, s: u2, x: u32) {
@@ -335,7 +337,7 @@ component arm946e_s(V5: u1 = 1, CLOCKS: u8 = 1, RAM_WORDS: u32 = 4096, LATER_FRO
       let to: u32 = in_ram(e, a);
       if s == WORD {
         ram[to] = x;
-      } else if s == HALF {
+      } else if s == HALFWORD {
         let old: u32 = ram[to];
         ram[to] = a[1] == 1 ? cat(x[31:16], old[15:0]) : cat(old[31:16], x[15:0]);
       } else if e[11] == 0 {
@@ -369,7 +371,7 @@ component arm946e_s(V5: u1 = 1, CLOCKS: u8 = 1, RAM_WORDS: u32 = 4096, LATER_FRO
   fn loaded(x: u32, a: u32, s: u2, signed: u1) -> u32 {
     match s {
       WORD => { return ror(x, a[1:0]); }
-      HALF => {
+      HALFWORD => {
         let h: u16 = a[1] == 1 ? x[31:16] : x[15:0];
         if V5 == 0 && a[0] == 1 {
           return signed == 1 ? sext(h[15:8], 32) : cat(h[7:0], 16'd0, h[15:8]);
@@ -905,7 +907,7 @@ component arm946e_s(V5: u1 = 1, CLOCKS: u8 = 1, RAM_WORDS: u32 = 4096, LATER_FRO
         if ir[20] == 0 && ir[6] == 1 {
           if V5 == 1 { transfer_two(by); }
         } else {
-          transfer(by, ir[5] == 1 ? HALF : BYTE, ir[6]);
+          transfer(by, ir[5] == 1 ? HALFWORD : BYTE, ir[6]);
         }
       }
       SDT => {
@@ -1005,13 +1007,25 @@ component arm946e_s(V5: u1 = 1, CLOCKS: u8 = 1, RAM_WORDS: u32 = 4096, LATER_FRO
 
   tick {
     kept_time = 0;
+    if reset == 1 {
+      change_mode(SVC);
+      i = 1;
+      f = 1;
+      thumb = 0;
+      pc = 0;
+      ask = 0;
+      list = 0;
+      halted = 0;
+      left = 0;
+    }
     if ask == 1 && wait == 0 { answer(); }
     if wake == 1 { halted = 0; }
-    run = !ask && !halted && !hold;
+    run = !ask && !halted && !hold && !reset;
     if run == 0 {
       left = left[19] == 1 || kept_time == 1 ? left + zext(CLOCKS, 20) : ask == 1 ? zext(CLOCKS, 20) : 0;
     } else {
       left = left[19] == 1 || kept_time == 1 ? left + zext(CLOCKS, 20) : zext(CLOCKS, 20);
+      if fiq == 1 && f == 0 { exception(FIQ, 0x1C, pc + 4); }
       if irq == 1 && i == 0 { exception(IRQ, 0x18, pc + 4); }
     }
     for k: u8 in 0 .. CLOCKS same_path(pc, thumb, list != 0) {

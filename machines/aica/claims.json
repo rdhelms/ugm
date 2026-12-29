@@ -1,0 +1,74 @@
+{
+  "machine": "aica",
+  "original": false,
+  "claims": [
+    {
+      "id": "sound-matches-recordings-of-a-console",
+      "subject": "aica",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the chip gives what caique's test programs read on a Dreamcast, exactly: each of the 65,536 words of 16 bits as the processor for echoes unpacks it from the memory; the numbers of 20 bits that a voice sends to that processor for 4 constant samples at each of the 256 loudnesses, at each of the 16 strengths of sending, for 256 samples at 4 loudnesses, for 14 pairs of loudness and strength, without its envelope, and through its open filter at each of the 32 strengths of Q; and the 6,976 numbers in a row of each of 16 voices that play one row of 4,096 pseudo-random samples round at 16 pitches. Each recording of four voices begins some samples before they do, and is compared from the first sound on. The envelopes, the slow waves, the other forms of samples and the sums of the processor for echoes are compared with caique's model only (sound-matches-caique).",
+      "evidence": "corpus",
+      "source": {
+        "name": "caique's recordings of a Dreamcast (model/tests/dsp_unpack, sgc_level and sgc_pitch, folders hw)",
+        "url": "https://github.com/skmp/caique-rtl/tree/2d9898f3ee77af8f733beab0afbb938821fc3492/model/tests",
+        "revision": "2d9898f3ee77af8f733beab0afbb938821fc3492",
+        "licence": "MIT",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/skmp/caique-rtl/blob/2d9898f3ee77af8f733beab0afbb938821fc3492/model/NOTES.md"
+        }
+      },
+      "check": "aica-console",
+      "expect": {
+        "unit": "recording",
+        "total": 14,
+        "passing": 14
+      }
+    },
+    {
+      "id": "sound-matches-caique",
+      "subject": "aica",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the chip gives what caique's sample model gives, compared by SHA-256, for each of the 20 parts of the chip that checks/aica-caique.ts tries, 6 cases each from a pseudo-random sequence: what its registers read, and of each sample both sides and the first four parts of what the voices send to the processor for echoes. The model's rules were measured on a Dreamcast by its author; UGM's description is derived from it, so this shows that the two agree, and not that either gives what the chip gives. Not judged: what the top of machines/aica/aica.ugm names as not described.",
+      "evidence": "corpus",
+      "source": {
+        "name": "caique's sample model, driven by test/aica-caique-oracle.cpp",
+        "url": "https://github.com/skmp/caique-rtl/tree/2d9898f3ee77af8f733beab0afbb938821fc3492/model/sample-model",
+        "revision": "2d9898f3ee77af8f733beab0afbb938821fc3492",
+        "licence": "MIT; the corpus and the SHA-256 of the model's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "caique's sample model at revision 2d9898f",
+          "url": "https://github.com/skmp/caique-rtl/tree/2d9898f3ee77af8f733beab0afbb938821fc3492"
+        }
+      },
+      "check": "aica-caique",
+      "expect": {
+        "unit": "part",
+        "total": 20,
+        "passing": 20
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "aica",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), aica runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that aica uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs aica).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "aica-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,610 @@
+// Hitachi's SH-4 (the SH7091 of the Sega Dreamcast, a relative of the SH7750): a processor of 16-bit instructions of
+// 1998 with 16 registers of 32 bits, 8 of them in two banks, 32 floating-point registers in two banks of 16, and on
+// the same chip timers, a DMA controller, a serial port and an interrupt controller. It is described as it is wired in
+// that console, with the lowest byte of a word first.
+//
+// Memory. The board gives the processor all memory that it reads and writes by itself, in one array of bytes, `ram`:
+// the main memory from 0 on, 2^MAIN_BITS bytes of it, seen in the 64 MiB from 0C000000h on; 16 KiB from CHIP on for
+// what is on the chip; and what `pages` says, one entry for each MiB of the 512 that an address's bits 28..0 reach.
+// An entry's bits 5..0 are the MiB of `ram`, and bits 7..6 its kind:
+//   0  a device: the processor puts out a request (`request`, `rw`, `addr`, `size`, `dout`) and runs on in the tick in
+//      which `ready` is 1, a read with `din`, whose lowest bits are the byte at `addr`
+//   1  memory
+//   2  memory that is only read
+//   3  the 8 MiB from a multiple of 8 MiB on, in two banks of 4 MiB whose words of 32 bits alternate in `ram` and
+//      which the addresses reach one after the other
+// Bits 31..29 of an address change nothing, but for the highest 512 MiB, where the chip's own registers are.
+//
+// Bursts. What the store queues and the DMA controller write in units of 32 bytes to a device is put in a line of up to
+// 127 bursts, `burst_at` and the bytes from CHIP + 3000h on, from which the board takes it in its own time: burst_out
+// is the first that it has not taken, burst_in the place after the last.
+//
+// Time. One tick is CLOCKS of the processor's clocks. In a tick the processor runs whole instructions, up to the first
+// branch at which it has used the tick's clocks; what it has taken beyond them is taken from the next tick. An instruction
+// takes the clocks that Hitachi's manual gives as its issue rate, FDIV and FSQRT the clocks until their result.
+//
+// Derived from MAME's sh4 (BSD-3-Clause, R. Belmont and others) and Deecy (MIT, Yoann Maret-Verdant).
+//
+// Not described: that two instructions can be issued in one clock, and waits for the result of an earlier one; the
+// caches (their contents are always those of the memory, their time is none, and CCR's bits and the arrays from
+// F0000000h on hold nothing but the half of the data cache that is used as memory); the translation of addresses by
+// MMUCR and the TLB; the check of an address's bits 31..29 in user mode; the traps of the floating-point unit and what
+// it notes in FPSCR's flags and causes; the watchdog, the clock, the break controller, the port SCI and what the serial
+// port SCIF receives; the timers' external inputs; the performance counters' modes but the one that counts clocks.
+
+component sh4(CLOCKS: u16 = 200, STEPS: u16 = 264, MAIN_BITS: u8 = 24, MEM_BITS: u8 = 25, CHIP: u32 = 0x1FFC000) {
+
+  in reset: u1;
+  in irl: u4;       // the level of the interrupt that the board asks for, 0 for none
+  in nmi: u1;
+  in port_a: u16;   // what the board drives on port A
+  in din: u64;
+  in ready: u1;     // the request is answered in this tick
+  in units: u24;    // the board has DMA channel 2 move so many units of 32 bytes
+  in units_to: u29; // to this address on
+
+  out request: u1;
+  out rw: u1;       // 1: a write
+  out addr: u29;
+  out size: u2;     // the bytes are 2^size
+  out dout: u64;
+  out moved: u6;    // the units that channel 2 moved in the tick before
+  out sleeps: u1;
+
+  mem ram: u8[1 << MEM_BITS];
+  mem pages: u8[512];
+  mem burst_at: u29[128];
+  reg burst_in: u7;
+  reg burst_out: u7;
+
+  mem r: u32[16];   // the registers, of the bank in use
+  mem other: u32[8]; // R0 to R7 of the other bank
+  mem f: u32[32];   // the floating-point registers of bank 0, then of bank 1
+  reg pc: u32 = 0xA0000000; // the address of the next instruction
+  reg pr: u32;
+  reg gbr: u32;
+  reg vbr: u32;
+  reg ssr: u32;
+  reg spc: u32;
+  reg sgr: u32;
+  reg dbr: u32;
+  reg mach: u32;
+  reg macl: u32;
+  reg fpul: u32;
+  // SR
+  reg t: u1;
+  reg s: u1;
+  reg mask: u4 = 15;
+  reg q: u1;
+  reg m: u1;
+  reg no_float: u1;
+  reg blocked: u1 = 1;
+  reg bank: u1 = 1;
+  reg system: u1 = 1;
+  // FPSCR
+  reg rz: u1 = 1;   // rounds toward zero
+  reg notes: u17;   // its bits 17..1
+  reg dn: u1;
+  reg double: u1;   // PR
+  reg pairs: u1;    // SZ
+  reg fr: u1;
+
+  reg slot: u1;     // the next instruction is in a branch's delay slot
+  reg target: u32;  // and the branch goes here
+
+  // The instruction being run.
+  reg ir: u16;
+  reg at: u32;
+  reg in_slot: u1;
+  reg ok: u1;       // it goes on: it has what it has read, and there is no exception
+  reg again: u1;    // it waits for a device, and is then run again from its beginning
+  reg bus: u64;     // what it has read
+  reg got: u2;      // how many of its reads a device has answered
+  mem answers: u64[2];
+  reg run: u1;      // the processor goes on in this tick
+  reg asleep: u1;
+
+  reg irq: u1;      // an interrupt will be taken
+  reg irq_level: u5; // the highest that is asked for
+  reg irq_code: u12;
+  reg irl_was: u4;
+  reg nmi_was: u1;
+  reg nmi_waits: u1;
+
+  reg ask: u1;
+  reg ask_rw: u1;
+  reg ask_at: u29;
+  reg ask_size: u2;
+  reg ask_data: u64;
+
+  reg until: u64;   // the clocks given
+  reg left: u32;    // those not used, with a sign
+
+  // The registers on the chip, by bits 23..19 and 6..2 of their addresses.
+  mem chip: u32[1024];
+  mem count: u32[4];   // the timers' counters, as they were
+  mem counted: u64[4]; // at these times, in clocks of the timers' input
+  reg count_at: u64;   // when one next passes 0
+  reg measured: u64;   // the clocks since the performance counter began, and when that was
+  reg measuring: u64;
+  reg dma_on: u1;
+  reg moved_n: u6;
+  mem serial: u8[4096]; // the last bytes written to the serial port
+  reg serial_n: u32;
+
+  comb {
+    request = ask;
+    rw = ask_rw;
+    addr = ask_at;
+    size = ask_size;
+    dout = ask_data;
+    moved = moved_n;
+    sleeps = asleep;
+  }
+
+  const BYTES1: u2 = 0;
+  const BYTES2: u2 = 1;
+  const BYTES4: u2 = 2;
+  const BYTES8: u2 = 3;
+
+  // Places in `chip`.
+  const TEA: u10 = 0x003;
+  const TRA: u10 = 0x008;
+  const EXPEVT: u10 = 0x009;
+  const INTEVT: u10 = 0x00A;
+  const QACR0: u10 = 0x00E;
+  const PMCR: u10 = 0x001;     // (bit 7 of its address is not among those above)
+  const PCTRA: u10 = 0x20B;
+  const PDTRA: u10 = 0x20C;
+  const SAR: u10 = 0x280;
+  const DMAOR: u10 = 0x290;
+  const ICR: u10 = 0x340;
+  const IPRA: u10 = 0x341;
+  const IPRB: u10 = 0x342;
+  const IPRC: u10 = 0x343;
+  const TSTR: u10 = 0x361;
+  const TCOR: u10 = 0x362;
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The status register and exceptions
+
+  fn sr() -> u32 { return cat(1'd0, system, bank, blocked, 12'd0, no_float, 5'd0, m, q, mask, 2'd0, s, t); }
+  proc set_sr(v: u32) {
+    if (system && bank) != (v[30] && v[29]) {
+      for i: u4 in 0 .. 8 {
+        let x = r[cat(1'd0, i[2:0])];
+        r[cat(1'd0, i[2:0])] = other[i[2:0]];
+        other[i[2:0]] = x;
+      }
+    }
+    t = v[0];
+    s = v[1];
+    mask = v[7:4];
+    q = v[8];
+    m = v[9];
+    no_float = v[15];
+    blocked = v[28];
+    bank = v[29];
+    system = v[30];
+    irq = irq_level > zext(v[7:4], 5) && !v[28];
+  }
+  fn fpscr() -> u32 { return cat(10'd0, fr, pairs, double, dn, notes, rz); }
+  proc set_fpscr(v: u32) {
+    rz = v[0];
+    notes = v[17:1];
+    dn = v[18];
+    double = v[19];
+    pairs = v[20];
+    fr = v[21];
+  }
+
+  proc enter(back: u32, offset: u32) {
+    spc = back;
+    ssr = sr();
+    sgr = r[15];
+    set_sr((sr() & 0x7FFFFFFF) | 0x70000000);
+    pc = vbr + offset;
+    slot = 0;
+    asleep = 0;
+    got = 0;
+  }
+  // The exception of the instruction being run, which changes nothing else.
+  proc except(code: u12) {
+    if ok {
+      ok = 0;
+      chip[EXPEVT] = zext(code, 32);
+      enter(in_slot ? at - 2 : at, 0x100);
+    }
+  }
+  proc illegal() { except(in_slot ? 12'h1A0 : 12'h180); }
+
+  // Finds the interrupt with the highest level; of equals, the first here.
+  proc choose() {
+    var level = zext(irl, 5);
+    var code: u12 = 12'h200 + (zext(~irl, 12) << 5);
+    let a = chip[IPRA];
+    let c = chip[IPRC];
+    if nmi_waits { level = 16; code = 0x1C0; }
+    if zext(c[11:8], 5) > level {
+      for i: u3 in 0 .. 4 {
+        if zext(c[11:8], 5) > level && chip[SAR + 3 + zext(cat(i, 2'd0), 10)][2:1] == 3 {
+          level = zext(c[11:8], 5);
+          code = 12'h640 + (zext(i, 12) << 5);
+        }
+      }
+    }
+    for i: u2 in 0 .. 3 {
+      let l = zext((a >> cat(2'd3 - i, 2'd0))[3:0], 5);
+      let mode = chip[TCOR + 2 + zext(i, 10) * 3];
+      if l > level && mode[8] && mode[5] {
+        level = l;
+        code = 12'h400 + (zext(i, 12) << 5);
+      }
+    }
+    // The serial port has always room for what is sent.
+    if zext(c[7:4], 5) > level && chip[0x3A2][7] {
+      level = zext(c[7:4], 5);
+      code = 0x760;
+    }
+    irq_level = level;
+    irq_code = code;
+    irq = level > zext(mask, 5) && !blocked;
+    if asleep && level > zext(mask, 5) { asleep = 0; }
+  }
+  proc interrupt() {
+    chip[INTEVT] = zext(irq_code, 32);
+    if irq_level == 16 {
+      nmi_waits = 0;
+      choose();
+    }
+    enter(pc, 0x600);
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Reading and writing
+
+  // Where in `ram` an address is, below its page's kind.
+  fn place(a: u32) -> u28 {
+    if a[28:26] == 3 && a[31:29] != 7 { return cat(2'd1, 26'd0) | zext(a[MAIN_BITS - 1:0], 28); }
+    if a[31:26] == 0x38 { return cat(2'd1, CHIP[25:0]) + 0x2000 + zext(a[5:0], 28); }
+    if a[31:26] == 0x1F { return cat(2'd1, CHIP[25:0]) + zext(cat(chip[7][7] ? a[25] : a[13], a[11:0]), 28); }
+    if a[31:29] == 7 { return 0; }
+    let e = pages[a[28:20]];
+    if e[7:6] == 3 { return cat(2'd1, e[5:3], a[21:2], a[22], a[1:0]); }
+    return cat(e, a[19:0]);
+  }
+  fn ram2(p: u26) -> u16 { return cat(ram[zext(p, 32) + 1], ram[zext(p, 32)]); }
+  fn ram4(p: u26) -> u32 { return cat(ram2(p + 2), ram2(p)); }
+  fn ram8(p: u26) -> u64 { return cat(ram4(p + 4), ram4(p)); }
+  proc keep2(p: u26, v: u16) {
+    ram[zext(p, 32)] = v[7:0];
+    ram[zext(p, 32) + 1] = v[15:8];
+  }
+  proc keep4(p: u26, v: u32) {
+    keep2(p, v[15:0]);
+    keep2(p + 2, v[31:16]);
+  }
+  proc keep8(p: u26, v: u64) {
+    keep4(p, v[31:0]);
+    keep4(p + 4, v[63:32]);
+  }
+  fn aligned(a: u32, z: u2) -> u1 { return z == BYTES1 || (z == BYTES2 ? !a[0] : z == BYTES4 ? a[1:0] == 0 : a[2:0] == 0); }
+
+  proc put_out(is_write: u1, a: u29, z: u2, v: u64) {
+    ask = 1;
+    ask_rw = is_write;
+    ask_at = a;
+    ask_size = z;
+    ask_data = v;
+    run = 0;
+  }
+  // The instruction's read number k, into `bus`.
+  proc load(a: u32, z: u2, k: u1) {
+    if ok {
+      if !aligned(a, z) {
+        chip[TEA] = a;
+        except(0x0E0);
+      } else {
+        let p = place(a);
+        if p[27:26] != 0 {
+          bus = z == BYTES1 ? zext(ram[zext(p[25:0], 32)], 64) : z == BYTES2 ? zext(ram2(p[25:0]), 64)
+            : z == BYTES4 ? zext(ram4(p[25:0]), 64) : ram8(p[25:0]);
+        } else if a[31:29] == 7 { chip_read(a); }
+        else if got > zext(k, 2) { bus = answers[k]; }
+        else {
+          put_out(0, a[28:0], z, 0);
+          ok = 0;
+          again = 1;
+        }
+      }
+    }
+  }
+  proc store(a: u32, z: u2, v: u64) {
+    if ok {
+      if !aligned(a, z) {
+        chip[TEA] = a;
+        except(0x100);
+      } else {
+        let p = place(a);
+        if p[27:26] == 1 {
+          match z {
+            0 => { ram[zext(p[25:0], 32)] = v[7:0]; }
+            1 => { keep2(p[25:0], v[15:0]); }
+            2 => { keep4(p[25:0], v[31:0]); }
+            _ => { keep8(p[25:0], v); }
+          }
+        } else if a[31:29] == 7 { chip_write(a, z == BYTES8 ? v[31:0] : v[31:0] & (z == BYTES1 ? 32'hFF : z == BYTES2 ? 32'hFFFF : 32'hFFFFFFFF)); }
+        else if p[27:26] == 0 { put_out(1, a[28:0], z, v); }
+      }
+    }
+  }
+
+  fn burst_room() -> u7 { return burst_out - burst_in - 1; }
+  // 32 bytes from place `from` to an address of 29 bits; there is room for a burst.
+  proc move32(from: u26, to: u29) {
+    let p = place(zext(to, 32));
+    let e = pages[to[28:20]];
+    if p[27:26] == 0 {
+      burst_at[burst_in] = to;
+      let b: u26 = CHIP[25:0] + 0x3000 + zext(cat(burst_in, 5'd0), 26);
+      for i: u3 in 0 .. 4 { keep8(b + zext(cat(i, 3'd0), 26), ram8(from + zext(cat(i, 3'd0), 26))); }
+      burst_in = burst_in + 1;
+    } else if p[27:26] == 1 {
+      if to[28:26] != 3 && e[7:6] == 3 {
+        for i: u4 in 0 .. 8 { keep4(place(zext(to + zext(cat(i, 2'd0), 29), 32))[25:0], ram4(from + zext(cat(i, 2'd0), 26))); }
+      } else {
+        for i: u3 in 0 .. 4 { keep8(p[25:0] + zext(cat(i, 3'd0), 26), ram8(from + zext(cat(i, 3'd0), 26))); }
+      }
+    }
+  }
+  // PREF: writes a store queue out.
+  proc prefetch(a: u32) {
+    if a[31:26] == 0x38 {
+      if burst_room() == 0 {
+        ok = 0;
+        again = 1;
+        run = 0;
+      } else {
+        move32(CHIP[25:0] + 0x2000 + zext(cat(a[5], 5'd0), 26), cat(chip[QACR0 + zext(a[5], 10)][4:2], a[25:5], 5'd0));
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The registers on the chip
+
+  fn now() -> u64 { return until - sext(left, 64); }
+
+  // The timers count a clock of 50 MHz, a quarter of the processor's, divided by 4, 16, 64, 256 or 1024.
+  fn divided(i: u2) -> u4 { return cat(chip[TCOR + 2 + zext(i, 10) * 3][2:0] > 4 ? 3'd4 : chip[TCOR + 2 + zext(i, 10) * 3][2:0], 1'd0) + 2; }
+  proc count_up() {
+    let x = now() >> 2;
+    for i: u2 in 0 .. 3 {
+      if (chip[TSTR] >> i)[0] {
+        let k = divided(i);
+        let n = (x >> k) - (counted[i] >> k);
+        if n <= zext(count[i], 64) { count[i] = count[i] - n[31:0]; }
+        else {
+          let mode = TCOR + 2 + zext(i, 10) * 3;
+          let round = zext(chip[mode - 2], 64) + 1;
+          count[i] = chip[mode - 2] - ((n - zext(count[i], 64) - 1) % round)[31:0];
+          chip[mode] = chip[mode] | 0x100;
+        }
+      }
+      counted[i] = x;
+    }
+    count_at = 0xFFFFFFFFFFFFFFFF;
+    for i: u2 in 0 .. 3 {
+      if (chip[TSTR] >> i)[0] {
+        let k = divided(i);
+        let end = ((x >> k) + zext(count[i], 64) + 1) << (k + 2);
+        if end < count_at { count_at = end; }
+      }
+    }
+    choose();
+  }
+
+  proc chip_read(a: u32) {
+    let i = cat(a[23:19], a[6:2]);
+    bus = 0;
+    if a[31:24] == 0xFF {
+      bus = zext(chip[i], 64);
+      match a[23:0] {
+        0x000030 => { bus = 0x040205C1; }
+        0x000084 => { bus = zext(chip[0x3E0], 64); }
+        0x000088 => { bus = zext(chip[0x3E1], 64); }
+        0x100004 | 0x10000C => { bus = zext((measured + (chip[0x3E0][15] ? now() - measuring : 0))[47:32], 64); }
+        0x100008 | 0x100010 => { bus = zext((measured + (chip[0x3E0][15] ? now() - measuring : 0))[31:0], 64); }
+        0x800030 => { bus = zext(port_a, 64); }
+        0xD80004 => { bus = zext(chip[i][2:0], 64); }
+        0xD8000C | 0xD80018 | 0xD80024 => {
+          count_up();
+          bus = zext(count[a[5:4]], 64);
+        }
+        0xE80010 => { bus = 0x60; }
+        0xE8001C | 0xE80014 | 0xE80024 => { bus = 0; }
+        _ => {}
+      }
+    }
+  }
+  proc chip_write(a: u32, v: u32) {
+    let i = cat(a[23:19], a[6:2]);
+    if a[31:24] == 0xFF {
+      match a[23:0] {
+        0x000084 => {
+          measured = v[13] ? 0 : measured + (chip[0x3E0][15] ? now() - measuring : 0);
+          measuring = now();
+          chip[0x3E0] = v & 0xDFFF;
+        }
+        0x000088 => { chip[0x3E1] = v & 0xDFFF; }
+        0xD80004 | 0xD80008 | 0xD8000C | 0xD80010 | 0xD80014 | 0xD80018 | 0xD8001C | 0xD80020 | 0xD80024 | 0xD80028 => {
+          count_up();
+          if a[23:0] == 0xD8000C { count[0] = v; }
+          else if a[23:0] == 0xD80018 { count[1] = v; }
+          else if a[23:0] == 0xD80024 { count[2] = v; }
+          else if a[23:0] == 0xD80010 || a[23:0] == 0xD8001C || a[23:0] == 0xD80028 { chip[i] = (v & 0xFF) | (chip[i] & v & 0x300); }
+          else { chip[i] = v; }
+          count_up();
+        }
+        0xE8000C => {
+          serial[serial_n[11:0]] = v[7:0];
+          serial_n = serial_n + 1;
+        }
+        _ => {
+          // CHCR's bit TE and DMAOR's error bits are only cleared.
+          if a[23:6] == 0x28000 && a[3:2] == 3 { chip[i] = (v & 0xFFFFFFFD) | (chip[i] & v & 2); }
+          else { chip[i] = v; }
+          choose();
+          dma_plan();
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The DMA controller. The channels move by themselves only within `ram`, and channel 2 for the board.
+
+  fn channel_on(i: u2) -> u1 {
+    let h = chip[SAR + 3 + zext(cat(i, 2'd0), 10)];
+    return chip[DMAOR][2:0] == 1 && h[1:0] == 1 && h[11:10] == 1;
+  }
+  proc dma_plan() { dma_on = channel_on(0) || channel_on(1) || channel_on(2) || channel_on(3); }
+  proc channel_step(i: u2) {
+    let c = SAR + zext(cat(i, 2'd0), 10);
+    let h = chip[c + 3];
+    let by: u32 = h[6:4] == 0 ? 32'd8 : h[6:4] == 1 ? 32'd1 : h[6:4] == 2 ? 32'd2 : h[6:4] == 3 ? 32'd4 : 32'd32;
+    let from = place(cat(3'd0, chip[c][28:0]));
+    let to = place(cat(3'd0, chip[c + 1][28:0]));
+    if h[6:4] >= 4 {
+      if from[27:26] != 0 { move32(from[25:0] & 0x3FFFFE0, chip[c + 1][28:0] & 0x1FFFFFE0); }
+    } else if from[27:26] != 0 && to[27:26] == 1 {
+      match h[6:4] {
+        0 => { keep8(to[25:0], ram8(from[25:0])); }
+        1 => { ram[zext(to[25:0], 32)] = ram[zext(from[25:0], 32)]; }
+        2 => { keep2(to[25:0], ram2(from[25:0])); }
+        _ => { keep4(to[25:0], ram4(from[25:0])); }
+      }
+    }
+    chip[c] = chip[c] + (h[13:12] == 1 ? by : h[13:12] == 2 ? 0 - by : 0);
+    chip[c + 1] = chip[c + 1] + (h[15:14] == 1 ? by : h[15:14] == 2 ? 0 - by : 0);
+    let n = (chip[c + 2] - 1) & 0xFFFFFF;
+    chip[c + 2] = n;
+    if n == 0 {
+      chip[c + 3] = h | 2;
+      choose();
+      dma_plan();
+    }
+  }
+  proc dma_tick() {
+    if dma_on {
+      for k: u5 in 0 .. 16 {
+        if dma_on && burst_room() != 0 {
+          if channel_on(0) { channel_step(0); }
+          else if channel_on(1) { channel_step(1); }
+          else if channel_on(2) { channel_step(2); }
+          else { channel_step(3); }
+        }
+      }
+    }
+    moved_n = 0;
+    if units != 0 && chip[SAR + 11][1:0] == 1 && chip[DMAOR][2:0] == 1 {
+      for k: u5 in 0 .. 16 {
+        if zext(k, 24) < units && burst_room() != 0 && !chip[SAR + 11][1] {
+          let from = place(cat(3'd0, chip[SAR + 8][28:0]));
+          move32(from[25:0] & 0x3FFFFE0, units_to + zext(cat(k, 5'd0), 29));
+          moved_n = moved_n + 1;
+          chip[SAR + 8] = chip[SAR + 8] + 32;
+          let n = (chip[SAR + 10] - 1) & 0xFFFFFF;
+          chip[SAR + 10] = n;
+          if n == 0 {
+            chip[SAR + 11] = chip[SAR + 11] | 2;
+            choose();
+          }
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+
+  proc step() {
+    if irq && !slot && got == 0 { interrupt(); }
+    else {
+      let p = place(pc);
+      at = pc;
+      in_slot = slot;
+      ok = 1;
+      if pc[0] || p[27:26] == 0 {
+        chip[TEA] = pc;
+        except(0x0E0);
+      } else {
+        ir = ram2(p[25:0]);
+        pc = slot ? target : pc + 2;
+        slot = 0;
+        execute();
+        if again {
+          again = 0;
+          pc = at;
+          slot = in_slot;
+        } else if got != 0 { got = 0; }
+      }
+    }
+  }
+  proc takes(clocks: u8) { left = left - zext(clocks, 32); }
+
+  tick {
+    until = until + zext(CLOCKS, 64);
+    left = left + zext(CLOCKS, 32);
+    if reset { restart(); }
+    else {
+      if nmi != nmi_was {
+        nmi_was = nmi;
+        if nmi == chip[ICR][8] {
+          nmi_waits = 1;
+          choose();
+        }
+      }
+      if irl != irl_was {
+        irl_was = irl;
+        choose();
+      }
+      if until >= count_at { count_up(); }
+      dma_tick();
+      if ask && ready {
+        ask = 0;
+        if !ask_rw {
+          answers[got[0]] = din;
+          got = got + 1;
+        }
+      }
+      if ask || asleep { left = 0; }
+      run = !ask && !asleep && !left[31] && left != 0;
+      for i: u16 in 0 .. STEPS same_path(pc, slot, double, pairs, fr, rz, dn, no_float, ir) {
+        if run { step(); }
+      }
+    }
+  }
+
+  proc restart() {
+    pc = 0xA0000000;
+    vbr = 0;
+    set_sr(0x700000F0);
+    set_fpscr(0x00040001);
+    slot = 0;
+    got = 0;
+    ask = 0;
+    asleep = 0;
+    left = 0;
+    nmi_waits = 0;
+    burst_in = burst_out;
+    dma_on = 0;
+    count_at = 0xFFFFFFFFFFFFFFFF;
+    for i: u11 in 0 .. 1024 { chip[i[9:0]] = 0; }
+    for i: u2 in 0 .. 3 {
+      chip[TCOR + zext(i, 10) * 3] = 0xFFFFFFFF;
+      count[i] = 0xFFFFFFFF;
+    }
+    irl_was = 0;
+    choose();
+  }
+}
