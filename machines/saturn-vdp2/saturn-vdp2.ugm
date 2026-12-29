@@ -1,0 +1,1067 @@
+// The Sega Saturn's VDP2 (Sega 315-5690), the chip that makes the console's television picture: four scroll planes
+// (NBG0 to NBG3), up to two planes that turn (RBG0, RBG1), a colour for each line and for the backdrop, and the picture that the
+// sprite chip (machines/saturn-vdp1) has drawn, laid over each other by their priorities, with windows, mosaics, shadows and mixing.
+//
+// Memory, by the address less 05E00000: 000000-07FFFF its video memory (VRAM), 512 KiB; 100000-100FFF the colours; 180000-18011F the
+// registers. A word has the byte at address 4n on bits 31..24.
+//
+// Time. `clocks` says how many clocks of 28.63636 MHz (PAL: 28.4375 MHz) the tick has, 1820 to a line of the television, whatever the width of the
+// picture. A line is drawn whole in the tick in which its last dot is due, from what the registers and the memory then hold.
+//
+// The picture. Up to 704 dots a line and 512 lines (`picture`, `columns` to a row). `columns` and `rows` say how large it is.
+//
+// How a line is drawn. The lines of the windows and of the sprites come first, and from these `allowed`: which planes each dot may
+// show. Then the planes are laid in one after another, those that go below others of the same priority first, so that `top`, `next`
+// and `third` end up with the three highest at each dot. Last, `finish` mixes these.
+//
+// Sources: MAME's saturn_vdp2.cpp (BSD-3-Clause), the VDP2 header files of libyaul (MIT) and Saturnin (Apache-2.0).
+// Evidence: the claims in claims.json.
+//
+// Not described: the blur of one plane (CCCTL bit 15), the input of a second picture from outside (EXBG), the modes for monitors of
+// 31 kHz, the time that an access takes away from the picture, and planes that are drawn wrongly, and not only left out, when
+// the cycle patterns give them too little of the memory's time.
+
+component saturn_vdp2(PAL: u1 = 0) {
+  in go: u1;                // an access in this tick
+  in write: u1;
+  in at: u21;
+  in lanes: u4;
+  in value: u32;
+  out read: u32;
+
+  in clocks: u5;
+  out wide: u1;             // the picture has 352 or 704 dots a line, and the system runs on the faster clock
+
+  out hblank: u1;
+  out vblank: u1;
+  out line: u10;            // the line of the television, 0 the first of the picture
+  out line_end: u1;         // the horizontal blanking began in the tick before
+  out blank_begin: u1;      // the vertical blanking did
+  out blank_end: u1;        // it ended
+  out frame: u1;            // a picture (or, interlaced, a half of one) is whole
+  out columns: u10;
+  out rows: u10;
+
+  in latch: u1;             // the counters are kept, for a light gun
+
+  mem vram: u32[131072];
+  mem cram: u16[2048];
+  mem picture: u24[360448];
+  mem regs: u16[144];
+
+  // The sprite chip's two pictures, 512 words a line.
+  mem sprites: u16[262144];
+  in sprite_shown: u1;      // the one that is shown
+  in sprite_bytes: u1;      // its dots are bytes, 1,024 a line
+  in sprite_turns: u1;      // it is turned by parameters A
+
+  // Registers, by their number: the address / 2.
+  const TVMD: u8 = 0x00;
+  const EXTEN: u8 = 0x01;
+  const RAMCTL: u8 = 0x07;
+  const BGON: u8 = 0x10;
+  const MZCTL: u8 = 0x11;
+  const SFSEL: u8 = 0x12;
+  const SFCODE: u8 = 0x13;
+  const CHCTLA: u8 = 0x14;
+  const CHCTLB: u8 = 0x15;
+  const BMPNA: u8 = 0x16;
+  const BMPNB: u8 = 0x17;
+  const PNCN0: u8 = 0x18;
+  const PLSZ: u8 = 0x1D;
+  const MPOFN: u8 = 0x1E;
+  const MPOFR: u8 = 0x1F;
+  const MPABN0: u8 = 0x20;
+  const MPABRA: u8 = 0x28;
+  const SCXIN0: u8 = 0x38;
+  const ZMXIN0: u8 = 0x3C;
+  const SCXN2: u8 = 0x48;
+  const SCRCTL: u8 = 0x4D;
+  const VCSTAU: u8 = 0x4E;
+  const LSTA0U: u8 = 0x50;
+  const LCTAU: u8 = 0x54;
+  const BKTAU: u8 = 0x56;
+  const RPMD: u8 = 0x58;
+  const RPRCTL: u8 = 0x59;
+  const KTCTL: u8 = 0x5A;
+  const KTAOF: u8 = 0x5B;
+  const OVPNRA: u8 = 0x5C;
+  const RPTAU: u8 = 0x5E;
+  const WPSX0: u8 = 0x60;
+  const WCTLA: u8 = 0x68;
+  const LWTA0U: u8 = 0x6C;
+  const SPCTL: u8 = 0x70;
+  const SDCTL: u8 = 0x71;
+  const CRAOFA: u8 = 0x72;
+  const CRAOFB: u8 = 0x73;
+  const LNCLEN: u8 = 0x74;
+  const SFPRMD: u8 = 0x75;
+  const CCCTL: u8 = 0x76;
+  const SFCCMD: u8 = 0x77;
+  const PRISA: u8 = 0x78;
+  const PRINA: u8 = 0x7C;
+  const CCRSA: u8 = 0x80;
+  const CCRNA: u8 = 0x84;
+  const CCRLB: u8 = 0x87;
+  const CLOFEN: u8 = 0x88;
+  const CLOFSL: u8 = 0x89;
+  const COAR: u8 = 0x8A;
+
+  // The planes, by their number: the higher goes above the lower at the same priority. NBG0's place is RBG1's too.
+  const BACK: u3 = 0;
+  const RBG0: u3 = 5;
+  const SPRITE: u3 = 6;
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The television's beam
+
+  reg h: u11;
+  reg v: u10;
+  reg odd: u1 = 1;          // the half that is shown
+  reg in_h: u1;
+  reg in_v: u1 = 1;
+  reg ended: u1;
+  reg began: u1;
+  reg over: u1;
+  reg whole: u1;
+  reg latched: u1;
+  reg kept_h: u10;
+  reg kept_v: u10;
+  reg now_width: u10 = 320; // of the picture, as it began
+  reg now_double: u1;       // the halves show different lines
+
+  fn width() -> u10 { return cat(regs[TVMD][1], !regs[TVMD][1], 8'd0) + (regs[TVMD][0] ? (regs[TVMD][1] ? 10'd192 : 10'd96) : regs[TVMD][1] ? 10'd128 : 10'd64); }
+  fn height() -> u10 { return regs[TVMD][5:4] == 0 ? 10'd224 : regs[TVMD][5:4] == 1 || !PAL ? 10'd240 : 10'd256; }
+  fn interlaced() -> u1 { return regs[TVMD][7]; }
+  fn double() -> u1 { return regs[TVMD][7:6] == 3; }
+  fn lines() -> u10 { return PAL ? (interlaced() && !odd ? 10'd312 : 10'd313) : interlaced() && !odd ? 10'd262 : 10'd263; }
+  // From this line on the counter of the lines goes on so that the last line, the one before the picture, is 511.
+  fn last_counted() -> u10 { return PAL ? height() + 35 : regs[TVMD][5:4] == 0 ? 10'd237 : 10'd245; }
+  // The clock of a line at which the picture's dots end.
+  fn last_dot() -> u11 { return regs[TVMD][0] ? 11'd1408 : 11'd1364; }
+
+  comb {
+    wide = regs[TVMD][0];
+    hblank = in_h;
+    vblank = in_v || !regs[TVMD][15];
+    line = v;
+    line_end = ended;
+    blank_begin = began;
+    blank_end = over;
+    frame = whole;
+    columns = now_width;
+    rows = now_double ? height() << 1 : height();
+    read = !go ? 32'd0 : at[20] == 0 ? vram[at[18:2]] : at[19] == 0 ? cat(cram[cat(at[11:2], 1'd0)], cram[cat(at[11:2], 1'd1)])
+      : cat(register(cat(at[8:2], 1'd0)), register(cat(at[8:2], 1'd1)));
+  }
+
+  fn register(k: u8) -> u16 {
+    match k {
+      2 => { return cat(6'd0, latched, 1'd0, 4'd0, in_v || !regs[TVMD][15], in_h, !interlaced() || odd, PAL); }
+      4 => { return zext(kept_h, 16); }
+      5 => { return zext(kept_v, 16); }
+      _ => { return k < 144 ? regs[k] : 16'd0; }
+    }
+  }
+  fn joined(old: u16, new: u16, l: u2) -> u16 { return cat(l[1] ? new[15:8] : old[15:8], l[0] ? new[7:0] : old[7:0]); }
+
+  proc keep() {
+    latched = 1;
+    kept_h = h[10:1];
+    kept_v = (double() ? cat(v[8:0], odd) : v) + (v < last_counted() ? 10'd0 : 10'd512 - lines());
+  }
+
+  proc put() {
+    if at[20] == 0 {
+      let mask: u32 = cat(lanes[3] ? 8'hFF : 8'd0, lanes[2] ? 8'hFF : 8'd0, lanes[1] ? 8'hFF : 8'd0, lanes[0] ? 8'hFF : 8'd0);
+      vram[at[18:2]] = (vram[at[18:2]] & ~mask) | (value & mask);
+    } else if at[19] == 0 {
+      // With 1,024 colours, both halves of the memory take what is written.
+      for i: u2 in 0 .. 2 {
+        if i[0] == at[11] || regs[RAMCTL][13:12] == 0 {
+          let a = cat(i[0], at[10:2], 1'd0);
+          if lanes[3:2] != 0 { cram[a] = joined(cram[a], value[31:16], lanes[3:2]); }
+          if lanes[1:0] != 0 { cram[a | 1] = joined(cram[a | 1], value[15:0], lanes[1:0]); }
+        }
+      }
+    } else if at[8:2] < 72 {
+      let a = cat(at[8:2], 1'd0);
+      if lanes[3:2] != 0 { regs[a] = joined(regs[a], value[31:16], lanes[3:2]); }
+      if lanes[1:0] != 0 { regs[a | 1] = joined(regs[a | 1], value[15:0], lanes[1:0]); }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Memory
+
+  fn bit(w: u16, i: u4) -> u1 { return (w >> i)[0]; }
+
+  fn word(a: u19) -> u32 { return vram[a[18:2]]; }
+  fn half(a: u19) -> u16 { let w = vram[a[18:2]]; return a[1] ? w[15:0] : w[31:16]; }
+  fn byte(a: u19) -> u8 { return (vram[a[18:2]] >> cat(~a[1:0], 3'd0))[7:0]; }
+
+  // The memory's address in two registers, which count in words of 16 bits.
+  fn address(k: u8) -> u19 { return cat(regs[k][1:0], regs[k + 1], 1'd0); }
+
+  // A colour is 24 bits: red from bit 23 down, green from bit 15, blue from bit 7. Bit 24 is the bit above it in the memory.
+  fn from15(c: u16) -> u25 { return cat(c[15], c[4:0], 3'd0, c[9:5], 3'd0, c[14:10], 3'd0); }
+  fn colour(k: u11) -> u25 {
+    if regs[RAMCTL][13] {
+      let hi = cram[cat(k[9:0], 1'd0)];
+      let lo = cram[cat(k[9:0], 1'd1)];
+      return cat(hi[15], lo[7:0], lo[15:8], hi[7:0]);
+    }
+    return from15(cram[regs[RAMCTL][12] ? k : cat(1'd0, k[9:0])]);
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The line being drawn
+
+  reg row: u10;             // its number in the picture
+  reg field_row: u10;       // and in the half
+  reg across: u10;          // how many dots it has
+
+  // A dot of a plane: 23..0 its colour, 26..24 its priority, 29..27 its plane, 30 it is mixed with what is below, 35..31 how
+  // much, 36 a sprite that is only a shadow lies on it, 37 it is a sprite with a shadow on itself, 38 bits 45..39 take the place of the lowest
+  // bits of the line's colour
+  mem top: u46[704];
+  mem next: u46[704];
+  mem third: u46[704];
+  // Planes that a dot may show: bits 0..3 NBG0..3, 4 RBG0, 5 the sprites; 6 no mixing, 7 parameters B for RBG0.
+  mem allowed: u8[704];
+  reg some_window: u1;
+  reg block_row: u10;       // the first line of the mosaic's row of blocks, and how many lines are left
+  reg block_left: u4;
+
+  fn rank_of(dot: u46) -> u6 { return cat(dot[26:24], dot[29:27]); }
+  proc lay(x: u10, dot: u46) {
+    let rank = rank_of(dot);
+    if rank >= rank_of(top[x]) {
+      third[x] = next[x];
+      next[x] = top[x];
+      top[x] = dot;
+    } else if rank >= rank_of(next[x]) {
+      third[x] = next[x];
+      next[x] = dot;
+    } else if rank >= rank_of(third[x]) { third[x] = dot; }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The windows
+
+  // Where the line is inside of a window: from the first to the second dot, both included. Not at all when from is higher.
+  mem from: u10[2];
+  mem to: u10[2];
+  proc place_window(k: u1) {
+    let r = WPSX0 + zext(cat(k, 2'd0), 8);
+    let high = LWTA0U + zext(cat(k, 1'd0), 8);
+    var x0: u10 = regs[r][9:0];
+    var x1: u10 = regs[r + 2][9:0];
+    if regs[high][15] {
+      let w = word((address(high) & 19'h7FFFC) + zext(cat(row, 2'd0), 19));
+      // Numbers of 16 bits with a sign: a window may begin left of the picture and end right of it.
+      x0 = w[31] ? 10'd0 : w[30:26] != 0 ? 10'd1023 : w[25:16];
+      x1 = w[14:10] != 0 ? 10'd1023 : w[9:0];
+      if w[15] || (!w[31] && w[30:26] != 0) {
+        x0 = 1023;
+        x1 = 0;
+      }
+    }
+    if !regs[TVMD][1] {
+      x0 = x0 >> 1;
+      x1 = x1 >> 1;
+    }
+    from[k] = x0;
+    to[k] = x1;
+    let y = double() ? row : field_row;
+    if y < zext(regs[r + 1][8:0], 10) || y > zext(regs[r + 3][8:0], 10) {
+      from[k] = 1;
+      to[k] = 0;
+    }
+  }
+
+  // Whether the windows' control c closes a dot that is in the windows w: bit 0 window 0, 1 window 1, 2 the sprites'.
+  fn closed(c: u8, w: u3) -> u1 {
+    let uses = cat(c[5], c[3], c[1]);
+    let hits = (w ^ cat(c[4], c[2], c[0])) & uses;
+    return uses != 0 && (c[7] ? hits == uses : hits != 0);
+  }
+  fn control(k: u3) -> u8 { let r = regs[WCTLA + zext(k[2:1], 8)]; return k[0] ? r[15:8] : r[7:0]; }
+
+  proc open_windows() {
+    place_window(0);
+    place_window(1);
+    let used = regs[WCTLA] | regs[WCTLA + 1] | regs[WCTLA + 2] | regs[WCTLA + 3];
+    some_window = (used & 16'h2A2A) != 0;
+    if some_window {
+      for x: u10 in 0 .. 704 {
+        if x < across {
+          let w = cat(shape[x], x >= from[1] && x <= to[1], x >= from[0] && x <= to[0]);
+          var open: u8 = 0;
+          for k: u4 in 0 .. 8 {
+            if closed(control(k[2:0]) & (k == 6 ? 8'h8F : 8'hFF), w) == (k[2:1] == 3) { open = open | (8'd1 << k[2:0]); }
+          }
+          // The control bytes stand in the order NBG0 to NBG3, RBG0, sprites, parameters, mixing.
+          allowed[x] = cat(open[6], open[7], open[5:0]);
+        }
+      }
+    } else {
+      for x: u10 in 0 .. 704 { allowed[x] = 0x3F; }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The sprites
+
+  mem data: u16[704];
+  mem shape: u1[704];       // the dot is inside of the sprites' window
+
+  proc fetch_sprites() {
+    let windowed = regs[SPCTL][4] && regs[SPCTL][3:0] >= 2 && regs[SPCTL][3:0] < 8;
+    for x: u10 in 0 .. 704 {
+      if x < across {
+        var d: u16 = 0;
+        if sprite_turns {
+          let p = turned_sprite(x);
+          d = p[31] ? 16'd0 : sprites[cat(sprite_shown, p[16:0])];
+          if sprite_bytes { d = zext(p[30] ? d[7:0] : d[15:8], 16); }
+        } else if sprite_bytes {
+          let k = regs[TVMD][1] ? x : x << 1;
+          let w = sprites[cat(sprite_shown, field_row[7:0], k[9:1])];
+          d = cat(8'd0, k[0] ? w[7:0] : w[15:8]);
+        } else { d = sprites[cat(sprite_shown, field_row[7:0], regs[TVMD][1] ? x[9:1] : x[8:0])]; }
+        data[x] = d;
+        shape[x] = windowed && d[15];
+      }
+    }
+  }
+  fn turned_sprite(x: u10) -> u32 {
+    let px = begin_x[0] + step_x[0] * zext(x, 32);
+    let py = begin_y[0] + step_y[0] * zext(x, 32);
+    if sprite_bytes {
+      let away = px[31:25] != 0 || py[31:25] != 0;
+      return cat(away, px[16], 13'd0, py[24:17], px[25:17]);
+    }
+    let away = px[31:25] != 0 || py[31:24] != 0;
+    return cat(away, 14'd0, py[23:16], px[24:16]);
+  }
+
+  proc sprite_line() {
+    let c = regs[SPCTL];
+    let kind = c[3:0];
+    let base = cat(regs[CRAOFB][6:4], 8'd0);
+    let least = c[10:8];
+    let mixes = regs[CCCTL][6];
+    for x: u10 in 0 .. 704 {
+      if x < across && data[x] != 0 && allowed[x][5] {
+        let d = data[x];
+        if c[5] && d[15] {
+          let k = regs[PRISA][2:0];
+          if k != 0 && (!kind[3] || d[7:0] != 0) {
+            let how = c[13:12] == 0 ? k <= least : c[13:12] == 1 ? k == least : c[13:12] == 2 ? k >= least : 1'd1;
+            lay(x, cat(10'd0, regs[CCRSA][4:0], mixes && how, SPRITE, k, from15(d)[23:0]));
+          }
+        } else {
+          var p: u3 = 0;        // which priority register, and which one for the mixing
+          var m: u3 = 0;
+          var code: u11 = 0;
+          var all: u11 = 0x7FF;
+          match kind {
+            0 => { p = zext(d[15:14], 3); m = d[13:11]; code = d[10:0]; }
+            1 => { p = d[15:13]; m = zext(d[12:11], 3); code = d[10:0]; }
+            2 => { p = zext(d[14], 3); m = d[13:11]; code = d[10:0]; }
+            3 => { p = zext(d[14:13], 3); m = zext(d[12:11], 3); code = d[10:0]; }
+            4 => { p = zext(d[14:13], 3); m = d[12:10]; code = zext(d[9:0], 11); all = 0x3FF; }
+            5 => { p = d[14:12]; m = zext(d[11], 3); code = d[10:0]; }
+            6 => { p = d[14:12]; m = zext(d[11:10], 3); code = zext(d[9:0], 11); all = 0x3FF; }
+            7 => { p = d[14:12]; m = d[11:9]; code = zext(d[8:0], 11); all = 0x1FF; }
+            8 => { p = zext(d[7], 3); code = zext(d[6:0], 11); all = 0x7F; }
+            9 => { p = zext(d[7], 3); m = zext(d[6], 3); code = zext(d[5:0], 11); all = 0x3F; }
+            10 => { p = zext(d[7:6], 3); code = zext(d[5:0], 11); all = 0x3F; }
+            11 => { m = zext(d[7:6], 3); code = zext(d[5:0], 11); all = 0x3F; }
+            12 => { p = zext(d[7], 3); code = zext(d[7:0], 11); all = 0xFF; }
+            13 => { p = zext(d[7], 3); m = zext(d[6], 3); code = zext(d[7:0], 11); all = 0xFF; }
+            14 => { p = zext(d[7:6], 3); code = zext(d[7:0], 11); all = 0xFF; }
+            _ => { m = zext(d[7:6], 3); code = zext(d[7:0], 11); all = 0xFF; }
+          }
+          let shadows = kind >= 2 && kind < 8 && d[15] && !c[4];
+          let pr = regs[PRISA + zext(p[2:1], 8)];
+          let k = p[0] ? pr[10:8] : pr[2:0];
+          if k != 0 {
+            if code == all - 1 || (shadows && d[14:0] == 0) {
+              // A shadow only: the sprites are laid last, so what it falls on is there.
+              if (code != 0 || regs[SDCTL][8]) && cat(k, SPRITE) >= rank_of(top[x]) { top[x] = top[x] | (46'd1 << 36); }
+            } else if d[14:0] != 0 {
+              let rr = regs[CCRSA + zext(m[2:1], 8)];
+              let col = colour(base + code);
+              let how = c[13:12] == 0 ? k <= least : c[13:12] == 1 ? k == least : c[13:12] == 2 ? k >= least : col[24];
+              lay(x, cat(8'd0, shadows, 1'd0, (m[0] ? rr[12:8] : rr[4:0]), mixes && how, SPRITE, k, col[23:0]));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // What is common to the planes: how one of them finds a dot's colour
+
+  reg who: u3;              // the plane: 1 NBG3 ... 4 NBG0 or RBG1, 5 RBG0
+  reg bit_of: u3;           // its bit in the registers that have one for each plane
+  reg depth: u3;            // 0 4 bits a dot, 1 8, 2 11 of 16, 3 16, 4 32
+  reg bitmap: u1;
+  reg large: u1;            // characters of 2 by 2 cells
+  reg long: u1;             // two words for each character of the map
+  reg more: u1;             // more bits of the character's number in place of its flips
+  reg extra: u10;           // what a map of one word does not say
+  reg plane_wide: u1;       // a plane is two pages wide, or two high
+  reg plane_high: u1;
+  reg map_high: u3;
+  reg palette_from: u11;
+  reg priority: u3;
+  reg solid: u1;            // colour number 0 is shown too
+  reg mixing: u1;
+  reg share: u5;
+  reg order_kind: u2;       // SFPRMD and SFCCMD
+  reg mix_kind: u2;
+  reg codes: u8;            // for which numbers of a colour the character's own bits count
+  reg picture_size: u2;
+  reg picture_bits: u6;     // what a bitmap has in place of a map
+
+  // What the map says of the cell of the last dot.
+  reg cell: u19;            // where the cell's line begins
+  reg flip: u1;
+  reg palette: u7;
+  reg special_order: u1;
+  reg special_mix: u1;
+
+  proc prepare(n: u3) {
+    who = n;
+    bit_of = n == RBG0 ? 3'd4 : 3'd4 - n;
+    let i = zext(bit_of, 4);
+    let a = regs[CHCTLA];
+    let b = regs[CHCTLB];
+    var ctl: u7 = 0;        // colours, size of a bitmap, bitmap, size of a character
+    match n {
+      4 => { ctl = a[6:0]; }
+      3 => { ctl = cat(1'd0, a[13:8]); }
+      2 => { ctl = cat(2'd0, b[1], 3'd0, b[0]); }
+      1 => { ctl = cat(2'd0, b[5], 3'd0, b[4]); }
+      _ => { ctl = cat(b[14:12], 1'd0, b[10:8]); }
+    }
+    large = ctl[0];
+    bitmap = ctl[1];
+    picture_size = ctl[3:2];
+    depth = ctl[6:4];
+    let pn = regs[PNCN0 + zext(bit_of, 8)];
+    long = !pn[15];
+    more = pn[15] && pn[14];
+    extra = pn[9:0];
+    let bits = n == RBG0 ? regs[BMPNB][5:0] : bit_of[0] ? regs[BMPNA][13:8] : regs[BMPNA][5:0];
+    picture_bits = bits;
+    let sizes = (regs[PLSZ] >> (n == RBG0 ? 4'd8 : cat(1'd0, bit_of[1:0], 1'd0)))[1:0];
+    plane_wide = sizes[0];
+    plane_high = sizes == 3;
+    let maps = n == RBG0 ? regs[MPOFR] : regs[MPOFN];
+    map_high = (maps >> (n == RBG0 ? 4'd0 : cat(bit_of[1:0], 2'd0)))[2:0];
+    let shift = n == RBG0 ? 4'd0 : cat(bit_of[1:0], 2'd0);
+    palette_from = cat(((n == RBG0 ? regs[CRAOFB] : regs[CRAOFA]) >> shift)[2:0], 8'd0);
+    let pr = regs[PRINA + zext(bit_of[2:1], 8)];
+    priority = bit_of[0] ? pr[10:8] : pr[2:0];
+    solid = bit(regs[BGON], i + 8);
+    mixing = bit(regs[CCCTL], i);
+    let rr = regs[CCRNA + zext(bit_of[2:1], 8)];
+    share = bit_of[0] ? rr[12:8] : rr[4:0];
+    order_kind = (regs[SFPRMD] >> cat(bit_of, 1'd0))[1:0];
+    mix_kind = (regs[SFCCMD] >> cat(bit_of, 1'd0))[1:0];
+    codes = bit(regs[SFSEL], i) ? regs[SFCODE][15:8] : regs[SFCODE][7:0];
+    if bitmap {
+      palette = cat(picture_bits[2:0], 4'd0);
+      special_order = picture_bits[5];
+      special_mix = picture_bits[4];
+      flip = 0;
+    }
+  }
+
+  // Reads the map for the dot x, y of the page that begins at `page`.
+  proc find(page: u19, x: u9, y: u9) {
+    let k: u12 = large ? cat(2'd0, y[8:4], x[8:4]) : cat(y[8:3], x[8:3]);
+    var number: u15 = 0;
+    var down: u1 = 0;
+    let place_of = page + (long ? zext(cat(k, 2'd0), 19) : zext(cat(k, 1'd0), 19));
+    let readable = turning ? role(place_of[18:17]) == 2 : (map_banks >> place_of[18:17])[0];
+    if long || !readable {
+      let e = readable ? word(place_of) : 32'd0;
+      take_long(e);
+      down = e[31];
+      number = e[14:0];
+    } else {
+      let e = half(place_of);
+      take(e);
+      down = take_down(e);
+      number = short_number(e);
+    }
+    locate(number, down, x[3], y[3:0]);
+  }
+  proc take_long(e: u32) {
+    flip = e[30];
+    special_order = e[29];
+    special_mix = e[28];
+    palette = e[22:16];
+  }
+  fn take_down(e: u16) -> u1 { return !more && e[11]; }
+  fn short_number(e: u16) -> u15 {
+    return large ? (more ? cat(extra[4], e[11:0], extra[1:0]) : cat(extra[4:2], e[9:0], extra[1:0]))
+      : more ? cat(extra[4:2], e[11:0]) : cat(extra[4:0], e[9:0]);
+  }
+  // Finds the line of the cell of character `number`.
+  proc locate(number: u15, down: u1, right: u1, y: u4) {
+    let line_of = down ? ~y[2:0] : y[2:0];
+    var part: u2 = 0;
+    if large { part = cat(y[3] ^ down, right ^ flip); }
+    let bytes: u9 = (depth == 0 ? 9'd4 : depth == 1 ? 9'd8 : depth == 4 ? 9'd32 : 9'd16);
+    cell = cat(number, 5'd0)[18:0] + zext(part, 19) * (zext(bytes, 19) << 3) + zext(line_of, 19) * zext(bytes, 19);
+  }
+
+  // The dot k of what `cell` points at, as a number (or a colour) with bit 24 set when it is seen through.
+  fn sample(k: u11) -> u25 {
+    match depth {
+      0 => { let b = byte(cell + zext(k[10:1], 19)); let c = k[0] ? b[3:0] : b[7:4]; return cat(c == 0, 20'd0, c); }
+      1 => { let c = byte(cell + zext(k, 19)); return cat(c == 0, 16'd0, c); }
+      2 => { let c = half(cell + zext(cat(k, 1'd0), 19)); return cat(c[10:0] == 0, 13'd0, c[10:0]); }
+      3 => { let c = half(cell + zext(cat(k, 1'd0), 19)); return cat(!c[15], 8'd0, c); }
+      _ => { let c = word(cell + zext(cat(k, 2'd0), 19)); return cat(!c[31], c[23:0]); }
+    }
+  }
+
+  // Lays the dot whose number `sample` gave.
+  proc show(x: u10, d: u25, tint: u8) {
+    let picked = (codes >> d[3:1])[0];
+    var k: u3 = priority;
+    if order_kind == 1 { k = cat(priority[2:1], special_order); }
+    else if order_kind == 2 { k = cat(priority[2:1], special_order && picked && depth < 3); }
+    if k != 0 {
+      let col = depth == 4 ? cat(1'd1, d[7:0], d[15:8], d[23:16]) : depth == 3 ? from15(cat(1'd1, d[14:0]))
+        : colour(palette_from + (depth == 0 ? cat(palette, d[3:0]) : depth == 1 ? cat(palette[6:4], d[7:0]) : d[10:0]));
+      let how = mixing && (mix_kind == 0 || (mix_kind == 1 && special_mix) || (mix_kind == 2 && special_mix && picked) || (mix_kind == 3 && col[24]));
+      lay(x, cat(tint[6:0], tint[7], 2'd0, share, how, who, k, col[23:0]));
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The four scroll planes
+
+  // The page at the place in a plane, of the plane's number in the map register.
+  fn page_at(plane: u9, right: u1, down: u1) -> u19 {
+    let base = plane & ~(plane_high ? 9'd3 : plane_wide ? 9'd1 : 9'd0);
+    let page = zext(base, 11) + zext(cat(plane_high && down, plane_wide && right), 11);
+    return large ? (long ? cat(page[6:0], 12'd0) : cat(page[7:0], 11'd0)) : long ? cat(page[4:0], 14'd0) : cat(page[5:0], 13'd0);
+  }
+  fn plane_of(first: u8, k: u4) -> u9 { let r = regs[first + zext(k[3:1], 8)]; return cat(map_high, k[0] ? r[13:8] : r[5:0]); }
+
+  // NBG0 and NBG1: places in a plane, with 11 bits and 8 after the point.
+  mem down_at: u19[2];      // how far the lines have gone since the last vertical scroll of a table
+  mem line_down: u19[2];    // where the line is, by how much it goes sideways, and from dot to dot
+  mem line_across: u19[2];
+  mem line_step: u11[2];
+  mem lists: u19[2];        // their tables of a line's scroll
+  mem line_x: u19[2];
+  mem line_y: u19[2];
+  mem line_zoom: u11[2];
+  reg columns_at: u19;      // the table of the columns' scroll
+
+  fn picture_wide() -> u1 { return picture_size[1]; }
+
+  // Finds the cell of the place x, y of a scroll plane.
+  proc find_plain(x: u11, y: u11) {
+    if bitmap {
+      let base = cat(map_high[1:0], 17'd0);
+      let yy = picture_size[0] ? y[8:0] : zext(y[7:0], 9);
+      let lead = picture_size[1] ? zext(cat(yy, x[9:3], 3'd0), 22) : zext(cat(yy, x[8:3], 3'd0), 22);
+      cell = base + (depth == 0 ? lead >> 1 : depth == 1 ? lead : depth == 4 ? lead << 2 : lead << 1)[18:0];
+    } else {
+      let r = plane_wide ? x[10] : x[9];
+      let d = plane_high ? y[10] : y[9];
+      let plane = plane_of(MPABN0 + zext(cat(bit_of[1:0], 1'd0), 8), zext(cat(d, r), 4));
+      find(page_at(plane, x[9], y[9]), x[8:0], y[8:0]);
+    }
+  }
+
+  // The banks of the memory: whether plane n may read its map, or its characters, from the bank of an address.
+  fn slots(bank: u2) -> u32 {
+    let split = bank[1] ? regs[RAMCTL][9] : regs[RAMCTL][8];
+    let k = cat(bank[1], bank[0] && split);
+    return cat(regs[8'h08 + zext(cat(k, 1'd0), 8)], regs[8'h09 + zext(cat(k, 1'd0), 8)]);
+  }
+  fn asks(bank: u2, what: u4) -> u1 {
+    let s = slots(bank);
+    var yes: u1 = 0;
+    for i: u4 in 0 .. 8 { if (s >> cat(i[2:0], 2'd0))[3:0] == what && (!regs[TVMD][1] || i >= 4) { yes = 1; } }
+    return yes && given(bank) == 0;
+  }
+  // What a bank is for while RBG0 is shown: 1 its coefficients, 2 its map, 3 its characters, 0 the scroll planes.
+  fn given(bank: u2) -> u2 {
+    let split = bank[1] ? regs[RAMCTL][9] : regs[RAMCTL][8];
+    let k = cat(bank[1], bank[0] && split);
+    return regs[BGON][4] ? (regs[RAMCTL] >> cat(k, 1'd0))[1:0] : 2'd0;
+  }
+  // The same for the plane that is being drawn. RBG1, when it is shown, has the upper two banks: its characters in B0, its map in B1.
+  fn role(bank: u2) -> u2 {
+    if regs[BGON][5] && bank[1] { return who == RBG0 ? 2'd0 : bank[0] ? 2'd2 : 2'd3; }
+    return who == RBG0 ? given(bank) : 2'd0;
+  }
+  reg turning: u1;          // the plane is one of those that turn
+  reg map_banks: u4;
+  reg cell_banks: u4;
+
+  proc plain(n: u3) {
+    prepare(n);
+    turning = 0;
+    let i = bit_of[1:0];
+    if !bit(regs[BGON], zext(i, 4)) || (priority == 0 && order_kind == 0) { return; }
+    var sx: u19 = 0;
+    var sy: u19 = 0;
+    var zoom: u11 = 0x100;
+    let k = i[0];
+    let blocky = bit(regs[MZCTL], zext(i, 4));
+    if i[1] {
+      sx = cat(regs[SCXN2 + zext(cat(i[0], 1'd0), 8)][10:0], 8'd0);
+      sy = cat(regs[SCXN2 + 1 + zext(cat(i[0], 1'd0), 8)][10:0] + zext(blocky ? (double() ? cat(block_row[8:0], odd) : block_row) : row, 11), 8'd0);
+    } else {
+      let r = zext(cat(k, 3'd0), 8);
+      sx = cat(regs[SCXIN0 + r][10:0], regs[SCXIN0 + 1 + r][15:8]) + line_across[k];
+      sy = line_down[k];
+      zoom = line_step[k];
+    }
+    var cells: u1 = 0;      // each column of cells has a scroll of its own
+    if !i[1] { cells = bit(regs[SCRCTL], cat(k, 3'd0)); }
+    let size = zext(regs[MZCTL][11:8], 10) + 1;
+    // How many banks its reads may go to.
+    for b: u3 in 0 .. 4 {
+      map_banks = cat(asks(b[1:0], zext(i, 4)), map_banks[3:1]);
+      cell_banks = cat(asks(b[1:0], zext(i, 4) + 4), cell_banks[3:1]);
+    }
+    let both = regs[SCRCTL][0] && regs[SCRCTL][8];
+
+    if zoom == 0x100 && !(blocky && size != 1) {
+      // Cell by cell.
+      let lead = sx[10:8];
+      for c: u7 in 0 .. 89 {
+        if cat(c, 3'd0) < across + 8 {
+          let x = sx[18:8] + zext(cat(c, 3'd0), 11);
+          let y = cells ? (sy + column_scroll(both, k, c))[18:8] : sy[18:8];
+          find_plain(x, y);
+          let blank = !(cell_banks >> cell[18:17])[0];
+          if solid || (!blank && (depth > 1 || word(cell) != 0 || (depth == 1 && word(cell + 4) != 0))) {
+            for j: u4 in 0 .. 8 {
+              let at_x = zext(cat(c, j[2:0]), 11) - zext(lead, 11);
+              if at_x < zext(across, 11) {
+                let d = blank ? 25'h1000000 : sample(zext(j[2:0] ^ cat(flip, flip, flip), 11));
+                if (!d[24] || solid) && (allowed[at_x[9:0]] >> i)[0] { show(at_x[9:0], d, 0); }
+              }
+            }
+          }
+        }
+      }
+    } else {
+      var held: u9 = 0x1FF;
+      var held_c: u7 = 0x7F;
+      var pos: u19 = sx;
+      var seen: u19 = sx;
+      var left: u10 = 0;
+      for x: u10 in 0 .. 704 {
+        if x < across {
+          if left == 0 { seen = pos; left = blocky ? size : 10'd1; }
+          left = left - 1;
+          let c = cells ? x[9:3] : 7'd0;
+          if cat(1'd0, seen[18:11]) != held || c != held_c {
+            held = cat(1'd0, seen[18:11]);
+            held_c = c;
+            find_plain(seen[18:8], cells ? (sy + column_scroll(both, k, c))[18:8] : sy[18:8]);
+          }
+          let d = (cell_banks >> cell[18:17])[0] ? sample(zext(seen[10:8] ^ cat(flip, flip, flip), 11)) : 25'h1000000;
+          if (!d[24] || solid) && (allowed[x] >> i)[0] { show(x, d, 0); }
+          pos = pos + zext(zoom, 19);
+        }
+      }
+    }
+  }
+  fn column_scroll(both: u1, k: u1, c: u7) -> u19 {
+    let w = word(columns_at + (both ? zext(cat(c, k, 2'd0), 19) : zext(cat(c, 2'd0), 19)));
+    return w[26:8];
+  }
+
+  // Goes on to the next line of NBG0 and NBG1, whose lines may have a scroll and a size of their own.
+  proc scroll_lines(first: u1) {
+    columns_at = address(VCSTAU) & 19'h7FFFC;
+    for i: u2 in 0 .. 2 {
+      let k = i[0];
+      let r = zext(cat(k, 3'd0), 8);
+      let ctl = (regs[SCRCTL] >> cat(k, 3'd0))[5:0];
+      let scroll = cat(regs[SCXIN0 + 2 + r][10:0], regs[SCXIN0 + 3 + r][15:8]);
+      let step = zext(cat(regs[ZMXIN0 + 2 + r][2:0], regs[ZMXIN0 + 3 + r][15:8]), 19);
+      if first {
+        lists[k] = address(LSTA0U + zext(cat(k, 1'd0), 8)) & 19'h7FFFC;
+        line_x[k] = 0;
+        line_y[k] = 0;
+        line_zoom[k] = cat(regs[ZMXIN0 + r][2:0], regs[ZMXIN0 + 1 + r][15:8]);
+      }
+      let every = (4'd1 << ctl[5:4]) - 1;
+      let due = (field_row[3:0] & every) == 0;
+      if first || (ctl[2] && due) { down_at[k] = 0; }
+      else { down_at[k] = down_at[k] + (double() ? step << 1 : step); }
+      if !ctl[3] { line_zoom[k] = cat(regs[ZMXIN0 + r][2:0], regs[ZMXIN0 + 1 + r][15:8]); }
+      if due {
+        if ctl[1] {
+          line_x[k] = word(lists[k])[26:8];
+          lists[k] = lists[k] + 4;
+        }
+        if ctl[2] {
+          line_y[k] = word(lists[k])[26:8];
+          lists[k] = lists[k] + 4;
+        }
+        if ctl[3] {
+          line_zoom[k] = word(lists[k])[18:8];
+          lists[k] = lists[k] + 4;
+        }
+      }
+      if !bit(regs[MZCTL], zext(i, 4)) || field_row == block_row {
+        line_down[k] = scroll + line_y[k] + down_at[k] + (double() && odd ? step : 19'd0);
+        line_across[k] = line_x[k];
+        line_step[k] = line_zoom[k];
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The planes that turn. Numbers with a point have 16 bits after it.
+
+  mem table_x: u32[2];      // Xst, Yst and KAst of parameters A and B, as this line has them
+  mem table_y: u32[2];
+  mem table_k: u32[2];
+  mem begin_x: u32[2];      // where the line begins, turned, and what a dot adds
+  mem begin_y: u32[2];
+  mem step_x: u32[2];
+  mem step_y: u32[2];
+  mem centre_x: u32[2];
+  mem centre_y: u32[2];
+  mem scale_x: u32[2];
+  mem scale_y: u32[2];
+  mem begin_k: u32[2];
+  mem step_k: u32[2];
+
+  fn times(a: u32, b: u32) -> u32 { return (sext(a, 64) * sext(b, 64))[47:16]; }
+  // The sum of three products, which keeps 10 bits after the point.
+  fn turned_by(a: u32, x: u32, b: u32, y: u32, c: u32, z: u32) -> u32 {
+    let sum = sext(a, 64) * sext(x, 64) + sext(b, 64) * sext(y, 64) + sext(c, 64) * sext(z, 64);
+    return cat(sum[47:22], 6'd0);
+  }
+  fn entry(base: u19, k: u5) -> u32 { return word(base + zext(cat(k, 2'd0), 19)); }
+  fn whole_of(n: u14) -> u32 { return sext(cat(n, 16'd0), 32); }
+
+  proc turn(first: u1) {
+    for i: u2 in 0 .. 2 {
+      let k = i[0];
+      let base = address(RPTAU) & 19'h7FF7C | (k ? 19'h80 : 19'd0);
+      let again = (regs[RPRCTL] >> cat(k, 3'd0))[2:0];
+      if first || again[0] { table_x[k] = sext(cat(entry(base, 0)[28:6], 6'd0), 32); }
+      else { table_x[k] = table_x[k] + sext(cat(entry(base, 3)[18:6], 6'd0), 32); }
+      if first || again[1] { table_y[k] = sext(cat(entry(base, 1)[28:6], 6'd0), 32); }
+      else { table_y[k] = table_y[k] + sext(cat(entry(base, 4)[18:6], 6'd0), 32); }
+      if first || again[2] { table_k[k] = entry(base, 21); }
+      else { table_k[k] = table_k[k] + sext(cat(entry(base, 22)[25:6], 6'd0), 32); }
+      let zst = sext(cat(entry(base, 2)[28:6], 6'd0), 32);
+      let dx = sext(cat(entry(base, 5)[18:6], 6'd0), 32);
+      let dy = sext(cat(entry(base, 6)[18:6], 6'd0), 32);
+      let a = sext(cat(entry(base, 7)[19:6], 6'd0), 32);
+      let b = sext(cat(entry(base, 8)[19:6], 6'd0), 32);
+      let c = sext(cat(entry(base, 9)[19:6], 6'd0), 32);
+      let d = sext(cat(entry(base, 10)[19:6], 6'd0), 32);
+      let e = sext(cat(entry(base, 11)[19:6], 6'd0), 32);
+      let f = sext(cat(entry(base, 12)[19:6], 6'd0), 32);
+      let p0 = entry(base, 13);
+      let px = whole_of(p0[29:16]);
+      let py = whole_of(p0[13:0]);
+      let pz = whole_of(entry(base, 14)[29:16]);
+      let c0 = entry(base, 15);
+      let cx = whole_of(c0[29:16]);
+      let cy = whole_of(c0[13:0]);
+      let cz = whole_of(entry(base, 16)[29:16]);
+      let mx = sext(cat(entry(base, 17)[29:6], 6'd0), 32);
+      let my = sext(cat(entry(base, 18)[29:6], 6'd0), 32);
+      scale_x[k] = sext(entry(base, 19)[23:0], 32);
+      scale_y[k] = sext(entry(base, 20)[23:0], 32);
+      step_k[k] = sext(cat(entry(base, 23)[25:6], 6'd0), 32);
+      begin_k[k] = table_k[k];
+      if k == 0 && sprite_turns {
+        // The sprites' picture takes only where the line begins and its steps.
+        begin_x[0] = table_x[0];
+        begin_y[0] = table_y[0];
+      }
+      let x = table_x[k] - px;
+      let y = table_y[k] - py;
+      let z = zst - pz;
+      begin_x[k] = turned_by(a, x, b, y, c, z);
+      begin_y[k] = turned_by(d, x, e, y, f, z);
+      step_x[k] = turned_by(a, dx, b, dy, 0, 0);
+      step_y[k] = turned_by(d, dx, e, dy, 0, 0);
+      centre_x[k] = turned_by(a, px - cx, b, py - cy, c, pz - cz) + cx + mx;
+      centre_y[k] = turned_by(d, px - cx, e, py - cy, f, pz - cz) + cy + my;
+    }
+  }
+
+  // The coefficient that parameters k read at the place ka: bits 23..0 signed, 16 of them after the point; 30..24 a line's colour;
+  // 31 nothing is shown.
+  fn coefficient(k: u1, ka: u32) -> u32 {
+    let small = bit(regs[KTCTL], cat(k, 3'd1));
+    let high = (regs[KTAOF] >> cat(k, 3'd0))[2:0];
+    let n = ka[31:16];
+    let where = small ? cat(high[1:0], n, 1'd0) : cat(high[0], n, 2'd0);
+    if regs[RAMCTL][15] {
+      let i = where[10:1];
+      if small { let c = cram[cat(1'd1, i)]; return cat(c[15], 7'd0, c[14], c[14], c[14], c[14:0], 6'd0); }
+      return cat(cram[cat(1'd1, i[9:1], 1'd0)], cram[cat(1'd1, i[9:1], 1'd1)]);
+    }
+    if given(where[18:17]) != 1 || (regs[BGON][5] && where[18]) { return 32'h80000000; }
+    if small { let c = half(where); return cat(c[15], 7'd0, c[14], c[14], c[14], c[14:0], 6'd0); }
+    return word(where);
+  }
+
+  reg over_kind: u2;
+  reg over_name: u16;
+  reg map_first: u8;
+
+  // Sets what parameters k say of the map.
+  proc choose(k: u1) {
+    let sizes = k ? regs[PLSZ][13:12] : regs[PLSZ][9:8];
+    plane_wide = sizes[0];
+    plane_high = sizes == 3;
+    over_kind = k ? regs[PLSZ][15:14] : regs[PLSZ][11:10];
+    map_high = k ? regs[MPOFR][6:4] : regs[MPOFR][2:0];
+    map_first = MPABRA + (k ? 8'd8 : 8'd0);
+    over_name = regs[OVPNRA + zext(k, 8)];
+  }
+
+  proc turned(second: u1) {
+    prepare(second ? 3'd4 : RBG0);
+    turning = 1;
+    if priority == 0 && order_kind == 0 { return; }
+    if second { bitmap = 0; }
+    let mode = regs[RPMD][1:0];
+    let blocky = bit(regs[MZCTL], second ? 4'd0 : 4'd4);
+    let size = zext(regs[MZCTL][11:8], 10) + 1;
+    var set: u2 = 2;
+    var held_x: u32 = 0xFFFFFFFF;
+    var held_y: u32 = 0xFFFFFFFF;
+    for x: u10 in 0 .. 704 {
+      if x < across {
+        let h_at = zext(blocky ? x - x % size : x, 32);
+        var k: u1 = second || mode == 1;
+        if !second && mode == 3 { k = allowed[x][7]; }
+        var c: u32 = 0;
+        var use: u1 = 0;
+        if bit(regs[KTCTL], cat(k, 3'd0)) {
+          use = 1;
+          c = coefficient(k, begin_k[k] + step_k[k] * h_at);
+        }
+        if !second && mode == 2 && use && c[31] {
+          k = 1;
+          use = regs[KTCTL][8];
+          c = use ? coefficient(1, begin_k[1] + step_k[1] * h_at) : 32'd0;
+        }
+        if !(use && c[31]) && (second ? allowed[x][0] : allowed[x][4]) {
+          let how = (regs[KTCTL] >> cat(k, 3'd2))[1:0];
+          let value_of = sext(c[23:0], 32);
+          let kx = use && (how == 0 || how == 1) ? value_of : scale_x[k];
+          let ky = use && (how == 0 || how == 2) ? value_of : scale_y[k];
+          let cx = use && how == 3 ? sext(c[23:0], 32) << 8 : centre_x[k];
+          let px = times(kx, begin_x[k] + step_x[k] * h_at) + cx;
+          let py = times(ky, begin_y[k] + step_y[k] * h_at) + centre_y[k];
+          if set != zext(k, 2) {
+            set = zext(k, 2);
+            choose(k);
+            held_x = 0xFFFFFFFF;
+          }
+          turned_dot(x, px, py, held_x != cat(3'd0, px[31:19], 16'd0) || held_y != cat(3'd0, py[31:16], 13'd0),
+            use && bit(regs[KTCTL], cat(k, 3'd4)) ? cat(1'd1, c[30:24]) : 8'd0);
+          held_x = cat(3'd0, px[31:19], 16'd0);
+          held_y = cat(3'd0, py[31:16], 13'd0);
+        }
+      }
+    }
+  }
+
+  reg outside: u1;          // the cell found is not of the map
+  proc turned_dot(x: u10, px: u32, py: u32, new: u1, tint: u8) {
+    if new {
+      if bitmap {
+        outside = over_kind != 0 && (px[31:16] >= 512 || py[31:16] >= (picture_size[0] && over_kind != 3 ? 16'd512 : 16'd256));
+        cell = cat(map_high[1:0], 17'd0);
+        let yy = picture_size[0] ? py[24:16] : zext(py[23:16], 9);
+        let lead = zext(cat(yy, px[24:19], 3'd0), 22);
+        cell = cell + (depth == 0 ? lead >> 1 : depth == 1 ? lead : depth == 4 ? lead << 2 : lead << 1)[18:0];
+      } else {
+        let wx = plane_wide ? px[31:28] != 0 : px[31:27] != 0;
+        let wy = plane_high ? py[31:28] != 0 : py[31:27] != 0;
+        outside = 0;
+        if over_kind == 3 && (px[31:25] != 0 || py[31:25] != 0) || over_kind == 2 && (wx || wy) { outside = 1; }
+        else if over_kind == 1 && (wx || wy) {
+          let e = over_name;
+          take(e);
+          locate(short_number(e), take_down(e), px[19], py[19:16]);
+        } else {
+          let r = plane_wide ? px[27:26] : px[26:25];
+          let d = plane_high ? py[27:26] : py[26:25];
+          find(page_at(plane_of(map_first, cat(d, r)), px[25], py[25]), px[24:16], py[24:16]);
+        }
+      }
+    }
+    if !outside {
+      let d = role(cell[18:17]) != 3 ? 25'h1000000 : sample(zext(px[18:16] ^ cat(flip, flip, flip), 11));
+      if !d[24] || solid { show(x, d, tint); }
+    }
+  }
+  // What a map of one word says beside the character's number.
+  proc take(e: u16) {
+    flip = !more && e[10];
+    special_order = extra[9];
+    special_mix = extra[8];
+    palette = depth == 0 ? cat(extra[7:5], e[15:12]) : cat(e[14:12], 4'd0);
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The end of a line: the highest dots are mixed
+
+  reg line_colour: u11;
+  reg back_colour: u24;
+
+  fn mixed(a: u8, b: u8, r: u5) -> u8 { return ((zext(a, 14) * zext(~r, 14) + zext(b, 14) * (zext(r, 14) + 1)) >> 5)[7:0]; }
+  fn mix(a: u24, b: u24, r: u5) -> u24 { return cat(mixed(a[23:16], b[23:16], r), mixed(a[15:8], b[15:8], r), mixed(a[7:0], b[7:0], r)); }
+  fn capped(s: u10) -> u8 { return s[9] ? 8'd0 : s[8] ? 8'd255 : s[7:0]; }
+  fn added(a: u24, b: u24) -> u24 {
+    return cat(capped(zext(a[23:16], 10) + zext(b[23:16], 10)), capped(zext(a[15:8], 10) + zext(b[15:8], 10)), capped(zext(a[7:0], 10) + zext(b[7:0], 10)));
+  }
+  fn halved(a: u24) -> u24 { return cat(1'd0, a[23:17], 1'd0, a[15:9], 1'd0, a[7:1]); }
+  // The bit of a plane in the registers in which NBG0 has bit 0: SDCTL, LNCLEN, CLOFEN.
+  fn place(n: u3) -> u4 { return n == SPRITE ? 4'd6 : n == RBG0 ? 4'd4 : n == BACK ? 4'd5 : 4'd4 - zext(n, 4); }
+
+  fn moved(c: u24, n: u3) -> u24 {
+    let i = place(n);
+    if !bit(regs[CLOFEN], i) { return c; }
+    let k = bit(regs[CLOFSL], i) ? 8'd3 : 8'd0;
+    return cat(capped(zext(c[23:16], 10) + sext(regs[COAR + k][8:0], 10)), capped(zext(c[15:8], 10) + sext(regs[COAR + 1 + k][8:0], 10)),
+      capped(zext(c[7:0], 10) + sext(regs[COAR + 2 + k][8:0], 10)));
+  }
+
+  proc finish() {
+    let start = zext(row, 19) * zext(now_width, 19);
+    let ctl = regs[CCCTL];
+    let back_share = regs[CCRLB][12:8];
+    let line_share = regs[CCRLB][4:0];
+    let deep = ctl[10] && !regs[TVMD][1];
+    for x: u10 in 0 .. 704 {
+      if x < across {
+        let a = top[x];
+        let b = next[x];
+        let c = third[x];
+        let dark = a[37] || (a[36] && bit(regs[SDCTL], place(a[29:27])));
+        var out_colour: u24 = a[23:0];
+        let lined = a[29:27] == SPRITE ? regs[LNCLEN][5] : a[29:27] != BACK && bit(regs[LNCLEN], place(a[29:27]));
+        if a[30] && !allowed[x][6] {
+          let tint = colour(a[38] ? cat(line_colour[10:7], a[45:39]) : line_colour)[23:0];
+          var below: u24 = lined ? tint : b[23:0];
+          if deep {
+            if lined { if ctl[5] { below = mix(tint, bit(ctl, place(b[29:27])) ? mix(b[23:0], c[23:0], 15) : b[23:0], 15); } }
+            else if b[29:27] != BACK && bit(ctl, place(b[29:27])) { below = mix(b[23:0], c[23:0], 15); }
+          }
+          out_colour = ctl[8] ? added(a[23:0], below) : mix(a[23:0], below, !ctl[9] ? a[35:31] : lined ? line_share : b[35:31]);
+        }
+        out_colour = moved(out_colour, a[29:27]);
+        picture[start + zext(x, 19)] = dark ? halved(out_colour) : out_colour;
+      }
+    }
+  }
+
+  proc draw() {
+    across = now_width;
+    field_row = v;
+    row = now_double ? cat(v[8:0], odd) : v;
+    let lines_colour = address(LCTAU);
+    let back = address(BKTAU);
+    let own = zext(cat(double() ? row : v, 1'd0), 19);
+    if v == 0 || regs[LCTAU][15] { line_colour = half(lines_colour + (regs[LCTAU][15] ? own : 19'd0))[10:0]; }
+    back_colour = from15(half(back + (regs[BKTAU][15] ? own : 19'd0)))[23:0];
+    let bottom: u46 = cat(10'd0, regs[CCRLB][12:8], 1'd0, BACK, 3'd0, back_colour);
+    for x: u10 in 0 .. 704 {
+      top[x] = bottom;
+      next[x] = bottom;
+      third[x] = bottom;
+    }
+    if v == 0 || block_left == 0 {
+      block_row = v;
+      block_left = regs[MZCTL][15:12];
+    } else { block_left = block_left - 1; }
+    scroll_lines(v == 0);
+    if regs[BGON][5:4] != 0 || sprite_turns { turn(v == 0); }
+    fetch_sprites();
+    open_windows();
+    let on = regs[BGON];
+    let n0 = regs[CHCTLA][6:4];
+    let n1 = regs[CHCTLA][13:12];
+    if on[5] { turned(1); }
+    else {
+      if !(on[0] && n0 >= 4) {
+        if !(on[1] && n1 >= 2) { plain(1); }
+        if !(on[0] && n0 >= 2) { plain(2); }
+        plain(3);
+      }
+      plain(4);
+    }
+    if on[4] { turned(0); }
+    sprite_line();
+    finish();
+  }
+
+  proc black() {
+    let start = zext(now_double ? cat(v[8:0], odd) : v, 19) * zext(now_width, 19);
+    let back = from15(half(address(BKTAU)))[23:0];
+    for x: u10 in 0 .. 704 { if x < now_width { picture[start + zext(x, 19)] = regs[TVMD][8] ? back : 24'd0; } }
+  }
+
+  tick {
+    ended = 0;
+    began = 0;
+    over = 0;
+    whole = 0;
+    if go && write { put(); }
+    if latch || (go && !write && at[20:19] == 3 && at[8:2] == 0 && lanes[1:0] != 0 && !regs[EXTEN][9]) { keep(); }
+    let was = h;
+    var to_h: u12 = zext(h, 12) + zext(clocks, 12);
+    if zext(was, 12) < zext(last_dot(), 12) && to_h >= zext(last_dot(), 12) {
+      if v < height() { if regs[TVMD][15] { draw(); } else { black(); } }
+      in_h = 1;
+      ended = 1;
+    }
+    if to_h >= 1820 {
+      to_h = to_h - 1820;
+      in_h = 0;
+      v = v + 1;
+      if v == height() {
+        in_v = 1;
+        began = 1;
+        whole = 1;
+        odd = !odd;
+      }
+      if v == lines() - 1 {
+        in_v = 0;
+        over = 1;
+      }
+      if v >= lines() {
+        v = 0;
+        now_width = width();
+        now_double = double();
+      }
+    }
+    h = to_h[10:0];
+  }
+}
