@@ -1,37 +1,65 @@
 // The words that have a meaning in GLSL, in the order of their numbers, and what is declared before each program: the variables that begin with gl_, and
 // those of its functions that are written in GLSL itself.
 
-const GLSL_WORDS_BYTES: u32 = 1283;
+const GLSL_WORDS_BYTES: u32 = 3013;
 const GLSL_WORDS: u8[GLSL_WORDS_BYTES] = [
-  "void float vec2 vec3 vec4 int ivec2 ivec3 ivec4 uint uvec2 uvec3 uvec4 bool bvec2 bvec3 bvec4 mat2x2 mat2x3 mat2x4 mat3x2 mat3x3", 10,
-  "mat3x4 mat4x2 mat4x3 mat4x4 sampler2D sampler3D samplerCube sampler2DArray sampler2DShadow sampler2DArrayShadow samplerCubeShadow", 10,
-  "sampler1D mat2 mat3 mat4 const uniform varying attribute in out inout centroid flat smooth noperspective invariant highp mediump", 10,
-  "lowp precision layout struct if else for while do return break continue discard switch case default true false length main define", 10,
-  "undef ifdef ifndef elif endif version extension pragma line error defined __VERSION__ __LINE__ GL_ES es texture2D texture", 10,
-  "texture2DProj textureProj texture2DLod textureLod texture2DProjLod textureProjLod texelFetch textureSize texture3D textureCube", 10,
-  "texture2DArray texture1D texture3DLod textureCubeLod texture2DArrayLod textureGrad textureOffset sin cos tan asin acos atan exp log", 10,
-  "exp2 log2 sqrt inversesqrt floor ceil fract trunc round roundEven sinh cosh tanh asinh acosh atanh radians degrees dFdx dFdy fwidth", 10,
-  "abs sign floatBitsToInt floatBitsToUint intBitsToFloat uintBitsToFloat isnan isinf not pow mod min max step clamp mix smoothstep", 10,
-  "dot distance normalize any all lessThan lessThanEqual greaterThan greaterThanEqual equal notEqual matrixCompMult transpose", 10,
+  "void float vec2 vec3 vec4 int ivec2 ivec3 ivec4 uint uvec2 uvec3 uvec4 bool bvec2 bvec3 bvec4 mat2x2 mat2x3 mat2x4 mat3x2 mat3x3 mat3x4", 10,
+  "mat4x2 mat4x3 mat4x4 sampler2D sampler3D samplerCube sampler2DArray sampler2DShadow sampler2DArrayShadow samplerCubeShadow sampler1D mat2", 10,
+  "mat3 mat4 const uniform varying attribute in out inout centroid flat smooth noperspective invariant highp mediump lowp precision layout", 10,
+  "struct if else for while do return break continue discard switch case default true false length main define undef ifdef ifndef elif endif", 10,
+  "version extension pragma line error defined __VERSION__ __LINE__ GL_ES es texture2D texture texture2DProj textureProj texture2DLod", 10,
+  "textureLod texture2DProjLod textureProjLod texelFetch textureSize texture3D textureCube texture2DArray texture1D texture3DLod textureCubeLod", 10,
+  "texture2DArrayLod textureGrad textureOffset sin cos tan asin acos atan exp log exp2 log2 sqrt inversesqrt floor ceil fract trunc round", 10,
+  "roundEven sinh cosh tanh asinh acosh atanh radians degrees dFdx dFdy fwidth abs sign floatBitsToInt floatBitsToUint intBitsToFloat", 10,
+  "uintBitsToFloat isnan isinf not pow mod min max step clamp mix smoothstep dot distance normalize any all lessThan lessThanEqual greaterThan", 10,
+  "greaterThanEqual equal notEqual matrixCompMult transpose isampler2D isampler3D isamplerCube isampler2DArray usampler2D usampler3D", 10,
+  "usamplerCube usampler2DArray texture2DLodEXT texture2DProjLodEXT textureCubeLodEXT texture2DGradEXT texture2DProjGradEXT textureCubeGradEXT", 10,
+  "textureProjOffset textureLodOffset textureProjLodOffset texelFetchOffset textureGradOffset textureProjGrad textureProjGradOffset", 10,
+  "GL_FRAGMENT_PRECISION_HIGH GL_OES_standard_derivatives GL_EXT_shader_texture_lod GL_EXT_frag_depth GL_EXT_draw_buffers location std140", 10,
+  "shared packed row_major column_major gl_FragColor gl_FragData gl_FragCoord gl_FrontFacing gl_PointCoord gl_VertexID gl_InstanceID", 10,
+  "gl_Position gl_PointSize gl_FragDepth gl_FragDepthEXT require enable warn disable STDGL optimize debug on off", 10,
+  "asm class union enum typedef template this goto inline noinline volatile public static extern external interface long short double half", 10,
+  "fixed unsigned superp input output hvec2 hvec3 hvec4 dvec2 dvec3 dvec4 fvec2 fvec3 fvec4 sampler1DShadow sampler2DRect sampler3DRect", 10,
+  "sampler2DRectShadow sizeof cast namespace using coherent restrict readonly writeonly resource atomic_uint patch sample subroutine common", 10,
+  "partition active filter image1D image2D image3D imageCube iimage1D iimage2D iimage3D iimageCube uimage1D uimage2D uimage3D uimageCube", 10,
+  "image1DArray image2DArray iimage1DArray iimage2DArray uimage1DArray uimage2DArray image1DShadow image2DShadow image1DArrayShadow", 10,
+  "image2DArrayShadow imageBuffer iimageBuffer uimageBuffer sampler1DArray sampler1DArrayShadow isampler1D isampler1DArray usampler1D", 10,
+  "usampler1DArray isampler2DRect usampler2DRect samplerBuffer isamplerBuffer usamplerBuffer sampler2DMS isampler2DMS usampler2DMS", 10,
+  "sampler2DMSArray isampler2DMSArray usampler2DMSArray gl_MaxDrawBuffers gl_DepthRange", 10,
 ];
 
-const W_VOID: u32 = 1; const W_FLOAT: u32 = 2; const W_VEC2: u32 = 3; const W_VEC3: u32 = 4; const W_VEC4: u32 = 5; const W_INT: u32 = 6; const W_IVEC2: u32 = 7; const W_IVEC3: u32 = 8; const W_IVEC4: u32 = 9; const W_UINT: u32 = 10; const W_UVEC2: u32 = 11; const W_UVEC3: u32 = 12; const W_UVEC4: u32 = 13; const W_BOOL: u32 = 14; const W_BVEC2: u32 = 15; const W_BVEC3: u32 = 16; const W_BVEC4: u32 = 17; const W_MAT2X2: u32 = 18; const W_MAT2X3: u32 = 19; const W_MAT2X4: u32 = 20; const W_MAT3X2: u32 =
-21; const W_MAT3X3: u32 = 22; const W_MAT3X4: u32 = 23; const W_MAT4X2: u32 = 24; const W_MAT4X3: u32 = 25; const W_MAT4X4: u32 = 26; const W_SAMPLER2_D: u32 = 27; const W_SAMPLER3_D: u32 = 28; const W_SAMPLER_CUBE: u32 = 29; const W_SAMPLER2_DARRAY: u32 = 30; const W_SAMPLER2_DSHADOW: u32 = 31; const W_SAMPLER2_DARRAY_SHADOW: u32 = 32;
-const W_SAMPLER_CUBE_SHADOW: u32 = 33; const W_SAMPLER1_D: u32 = 34; const W_MAT2: u32 = 35; const W_MAT3: u32 = 36; const W_MAT4: u32 = 37; const W_CONST: u32 = 38;
-const W_UNIFORM: u32 = 39; const W_VARYING: u32 = 40; const W_ATTRIBUTE: u32 = 41; const W_IN: u32 = 42; const W_OUT: u32 = 43; const W_INOUT: u32 = 44; const W_CENTROID:
-u32 = 45; const W_FLAT: u32 = 46; const W_SMOOTH: u32 = 47; const W_NOPERSPECTIVE: u32 = 48; const W_INVARIANT: u32 = 49; const W_HIGHP: u32 = 50; const W_MEDIUMP: u32 =
-51; const W_LOWP: u32 = 52; const W_PRECISION: u32 = 53; const W_LAYOUT: u32 = 54; const W_STRUCT: u32 = 55; const W_IF: u32 = 56; const W_ELSE: u32 = 57; const W_FOR:
-u32 = 58; const W_WHILE: u32 = 59; const W_DO: u32 = 60; const W_RETURN: u32 = 61; const W_BREAK: u32 = 62; const W_CONTINUE: u32 = 63; const W_DISCARD: u32 = 64; const W_SWITCH: u32 = 65; const W_CASE: u32 = 66; const W_DEFAULT: u32 = 67; const W_TRUE: u32 = 68; const W_FALSE: u32 = 69; const W_LENGTH: u32 = 70; const W_MAIN: u32 = 71;
-const W_DEFINE: u32 = 72; const W_UNDEF: u32 = 73; const W_IFDEF: u32 = 74; const W_IFNDEF: u32 = 75; const W_ELIF: u32 = 76; const W_ENDIF: u32 = 77; const W_THIS_VERSION: u32 = 78; const W_EXTENSION: u32 = 79; const W_PRAGMA: u32 = 80; const W_LINE_IS: u32 = 81; const W_ERROR: u32 = 82; const W_DEFINED: u32 = 83; const W_VERSION: u32 = 84; const W_LINE: u32 = 85; const W_GL_ES: u32 = 86; const W_ES: u32 = 87; const W_TEXTURE2_D: u32 = 88; const W_TEXTURE: u32 = 89; const W_TEXTURE2_DPROJ: u32 = 90; const W_TEXTURE_PROJ: u32 = 91; const W_TEXTURE2_DLOD: u32 = 92; const W_TEXTURE_LOD: u32 = 93; const W_TEXTURE2_DPROJ_LOD: u32 = 94; const W_TEXTURE_PROJ_LOD: u32 = 95; const W_TEXEL_FETCH: u32 = 96; const W_TEXTURE_SIZE: u32 = 97; const W_TEXTURE3_D: u32 = 98; const W_TEXTURE_CUBE: u32 = 99; const W_TEXTURE2_DARRAY: u32 = 100; const W_TEXTURE1_D: u32 = 101; const W_TEXTURE3_DLOD: u32 = 102; const W_TEXTURE_CUBE_LOD: u32 = 103; const W_TEXTURE2_DARRAY_LOD: u32 =
-104; const W_TEXTURE_GRAD: u32 = 105; const W_TEXTURE_OFFSET: u32 = 106; const W_SIN: u32 = 107; const W_COS: u32 = 108; const W_TAN: u32 = 109; const W_ASIN: u32 = 110;
-const W_ACOS: u32 = 111; const W_ATAN: u32 = 112; const W_EXP: u32 = 113; const W_LOG: u32 = 114; const W_EXP2: u32 = 115; const W_LOG2: u32 = 116; const W_SQRT: u32 =
-117; const W_INVERSESQRT: u32 = 118; const W_FLOOR: u32 = 119; const W_CEIL: u32 = 120; const W_FRACT: u32 = 121; const W_TRUNC: u32 = 122; const W_ROUND: u32 = 123;
-const W_ROUND_EVEN: u32 = 124; const W_SINH: u32 = 125; const W_COSH: u32 = 126; const W_TANH: u32 = 127; const W_ASINH: u32 = 128; const W_ACOSH: u32 = 129; const W_ATANH: u32 = 130; const W_RADIANS: u32 = 131; const W_DEGREES: u32 = 132; const W_D_FDX: u32 = 133; const W_D_FDY: u32 = 134; const W_FWIDTH: u32 = 135; const W_ABS:
-u32 = 136; const W_SIGN: u32 = 137; const W_FLOAT_BITS_TO_INT: u32 = 138; const W_FLOAT_BITS_TO_UINT: u32 = 139; const W_INT_BITS_TO_FLOAT: u32 = 140; const W_UINT_BITS_TO_FLOAT: u32 = 141; const W_ISNAN: u32 = 142; const W_ISINF: u32 = 143; const W_NOT: u32 = 144; const W_POW: u32 = 145; const W_MOD: u32 = 146; const W_MIN:
-u32 = 147; const W_MAX: u32 = 148; const W_STEP: u32 = 149; const W_CLAMP: u32 = 150; const W_MIX: u32 = 151; const W_SMOOTHSTEP: u32 = 152; const W_DOT: u32 = 153; const W_DISTANCE: u32 = 154; const W_NORMALIZE: u32 = 155; const W_ANY: u32 = 156; const W_ALL: u32 = 157; const W_LESS_THAN: u32 = 158; const W_LESS_THAN_EQUAL: u32 = 159;
-const W_GREATER_THAN: u32 = 160; const W_GREATER_THAN_EQUAL: u32 = 161; const W_EQUAL: u32 = 162; const W_NOT_EQUAL: u32 = 163; const W_MATRIX_COMP_MULT: u32 = 164; const W_TRANSPOSE: u32 = 165;
+const GLW_VOID: u32 = 1; const GLW_FLOAT: u32 = 2; const GLW_VEC2: u32 = 3; const GLW_VEC3: u32 = 4; const GLW_VEC4: u32 = 5; const GLW_INT: u32 = 6; const GLW_IVEC2: u32 = 7; const GLW_IVEC3: u32 = 8; const GLW_IVEC4: u32 = 9; const GLW_UINT: u32 = 10; const GLW_UVEC2: u32 = 11; const GLW_UVEC3: u32 = 12; const GLW_UVEC4: u32 = 13; const GLW_BOOL: u32 = 14; const GLW_BVEC2: u32 = 15; const GLW_BVEC3: u32 = 16; const GLW_BVEC4: u32 = 17; const GLW_MAT2X2: u32 = 18; const GLW_MAT2X3: u32 = 19; const GLW_MAT2X4: u32 = 20; const GLW_MAT3X2: u32 =
+21; const GLW_MAT3X3: u32 = 22; const GLW_MAT3X4: u32 = 23; const GLW_MAT4X2: u32 = 24; const GLW_MAT4X3: u32 = 25; const GLW_MAT4X4: u32 = 26; const GLW_SAMPLER2_D: u32 = 27; const GLW_SAMPLER3_D: u32 = 28; const GLW_SAMPLER_CUBE: u32 = 29; const GLW_SAMPLER2_DARRAY: u32 = 30; const GLW_SAMPLER2_DSHADOW: u32 = 31; const GLW_SAMPLER2_DARRAY_SHADOW: u32 = 32;
+const GLW_SAMPLER_CUBE_SHADOW: u32 = 33; const GLW_SAMPLER1_D: u32 = 34; const GLW_MAT2: u32 = 35; const GLW_MAT3: u32 = 36; const GLW_MAT4: u32 = 37; const GLW_CONST: u32 = 38;
+const GLW_UNIFORM: u32 = 39; const GLW_VARYING: u32 = 40; const GLW_ATTRIBUTE: u32 = 41; const GLW_IN: u32 = 42; const GLW_OUT: u32 = 43; const GLW_INOUT: u32 = 44; const GLW_CENTROID:
+u32 = 45; const GLW_FLAT: u32 = 46; const GLW_SMOOTH: u32 = 47; const GLW_NOPERSPECTIVE: u32 = 48; const GLW_INVARIANT: u32 = 49; const GLW_HIGHP: u32 = 50; const GLW_MEDIUMP: u32 =
+51; const GLW_LOWP: u32 = 52; const GLW_PRECISION: u32 = 53; const GLW_LAYOUT: u32 = 54; const GLW_STRUCT: u32 = 55; const GLW_IF: u32 = 56; const GLW_ELSE: u32 = 57; const GLW_FOR:
+u32 = 58; const GLW_WHILE: u32 = 59; const GLW_DO: u32 = 60; const GLW_RETURN: u32 = 61; const GLW_BREAK: u32 = 62; const GLW_CONTINUE: u32 = 63; const GLW_DISCARD: u32 = 64; const GLW_SWITCH: u32 = 65; const GLW_CASE: u32 = 66; const GLW_DEFAULT: u32 = 67; const GLW_TRUE: u32 = 68; const GLW_FALSE: u32 = 69; const GLW_LENGTH: u32 = 70; const GLW_MAIN: u32 = 71;
+const GLW_DEFINE: u32 = 72; const GLW_UNDEF: u32 = 73; const GLW_IFDEF: u32 = 74; const GLW_IFNDEF: u32 = 75; const GLW_ELIF: u32 = 76; const GLW_ENDIF: u32 = 77; const GLW_THIS_VERSION: u32 = 78; const GLW_EXTENSION: u32 = 79; const GLW_PRAGMA: u32 = 80; const GLW_LINE_IS: u32 = 81; const GLW_ERROR: u32 = 82; const GLW_DEFINED: u32 = 83; const GLW_VERSION: u32 = 84; const GLW_LINE: u32 = 85; const GLW_GL_ES: u32 = 86; const GLW_ES: u32 = 87; const GLW_TEXTURE2_D: u32 = 88; const GLW_TEXTURE: u32 = 89; const GLW_TEXTURE2_DPROJ: u32 = 90; const GLW_TEXTURE_PROJ: u32 = 91; const GLW_TEXTURE2_DLOD: u32 = 92; const GLW_TEXTURE_LOD: u32 = 93; const GLW_TEXTURE2_DPROJ_LOD: u32 = 94; const GLW_TEXTURE_PROJ_LOD: u32 = 95; const GLW_TEXEL_FETCH: u32 = 96; const GLW_TEXTURE_SIZE: u32 = 97; const GLW_TEXTURE3_D: u32 = 98; const GLW_TEXTURE_CUBE: u32 = 99; const GLW_TEXTURE2_DARRAY: u32 = 100; const GLW_TEXTURE1_D: u32 = 101; const GLW_TEXTURE3_DLOD: u32 = 102; const GLW_TEXTURE_CUBE_LOD: u32 = 103; const GLW_TEXTURE2_DARRAY_LOD: u32 =
+104; const GLW_TEXTURE_GRAD: u32 = 105; const GLW_TEXTURE_OFFSET: u32 = 106; const GLW_SIN: u32 = 107; const GLW_COS: u32 = 108; const GLW_TAN: u32 = 109; const GLW_ASIN: u32 = 110;
+const GLW_ACOS: u32 = 111; const GLW_ATAN: u32 = 112; const GLW_EXP: u32 = 113; const GLW_LOG: u32 = 114; const GLW_EXP2: u32 = 115; const GLW_LOG2: u32 = 116; const GLW_SQRT: u32 =
+117; const GLW_INVERSESQRT: u32 = 118; const GLW_FLOOR: u32 = 119; const GLW_CEIL: u32 = 120; const GLW_FRACT: u32 = 121; const GLW_TRUNC: u32 = 122; const GLW_ROUND: u32 = 123;
+const GLW_ROUND_EVEN: u32 = 124; const GLW_SINH: u32 = 125; const GLW_COSH: u32 = 126; const GLW_TANH: u32 = 127; const GLW_ASINH: u32 = 128; const GLW_ACOSH: u32 = 129; const GLW_ATANH: u32 = 130; const GLW_RADIANS: u32 = 131; const GLW_DEGREES: u32 = 132; const GLW_D_FDX: u32 = 133; const GLW_D_FDY: u32 = 134; const GLW_FWIDTH: u32 = 135; const GLW_ABS:
+u32 = 136; const GLW_SIGN: u32 = 137; const GLW_FLOAT_BITS_TO_INT: u32 = 138; const GLW_FLOAT_BITS_TO_UINT: u32 = 139; const GLW_INT_BITS_TO_FLOAT: u32 = 140; const GLW_UINT_BITS_TO_FLOAT: u32 = 141; const GLW_ISNAN: u32 = 142; const GLW_ISINF: u32 = 143; const GLW_NOT: u32 = 144; const GLW_POW: u32 = 145; const GLW_MOD: u32 = 146; const GLW_MIN:
+u32 = 147; const GLW_MAX: u32 = 148; const GLW_STEP: u32 = 149; const GLW_CLAMP: u32 = 150; const GLW_MIX: u32 = 151; const GLW_SMOOTHSTEP: u32 = 152; const GLW_DOT: u32 = 153; const GLW_DISTANCE: u32 = 154; const GLW_NORMALIZE: u32 = 155; const GLW_ANY: u32 = 156; const GLW_ALL: u32 = 157; const GLW_LESS_THAN: u32 = 158; const GLW_LESS_THAN_EQUAL: u32 = 159;
+const GLW_GREATER_THAN: u32 = 160; const GLW_GREATER_THAN_EQUAL: u32 = 161; const GLW_EQUAL: u32 = 162; const GLW_NOT_EQUAL: u32 = 163; const GLW_MATRIX_COMP_MULT: u32 = 164; const GLW_TRANSPOSE: u32 = 165;
+const GLW_ISAMPLER2_D: u32 = 166; const GLW_ISAMPLER3_D: u32 = 167; const GLW_ISAMPLER_CUBE: u32 = 168; const GLW_ISAMPLER2_DARRAY: u32 = 169; const GLW_USAMPLER2_D: u32 = 170;
+const GLW_USAMPLER3_D: u32 = 171; const GLW_USAMPLER_CUBE: u32 = 172; const GLW_USAMPLER2_DARRAY: u32 = 173; const GLW_TEXTURE2_DLOD_EXT: u32 = 174;
+const GLW_TEXTURE2_DPROJ_LOD_EXT: u32 = 175; const GLW_TEXTURE_CUBE_LOD_EXT: u32 = 176; const GLW_TEXTURE2_DGRAD_EXT: u32 = 177; const GLW_TEXTURE2_DPROJ_GRAD_EXT: u32 = 178;
+const GLW_TEXTURE_CUBE_GRAD_EXT: u32 = 179; const GLW_TEXTURE_PROJ_OFFSET: u32 = 180; const GLW_TEXTURE_LOD_OFFSET: u32 = 181; const GLW_TEXTURE_PROJ_LOD_OFFSET: u32 = 182;
+const GLW_TEXEL_FETCH_OFFSET: u32 = 183; const GLW_TEXTURE_GRAD_OFFSET: u32 = 184; const GLW_TEXTURE_PROJ_GRAD: u32 = 185; const GLW_TEXTURE_PROJ_GRAD_OFFSET: u32 = 186;
+const GLW_GL_FRAGMENT_PRECISION_HIGH: u32 = 187; const GLW_GL_OES_STANDARD_DERIVATIVES: u32 = 188; const GLW_GL_EXT_SHADER_TEXTURE_LOD: u32 = 189;
+const GLW_GL_EXT_FRAG_DEPTH: u32 = 190; const GLW_GL_EXT_DRAW_BUFFERS: u32 = 191; const GLW_LOCATION: u32 = 192; const GLW_STD140: u32 = 193; const GLW_SHARED: u32 = 194;
+const GLW_PACKED: u32 = 195; const GLW_ROW_MAJOR: u32 = 196; const GLW_COLUMN_MAJOR: u32 = 197; const GLW_GL_FRAG_COLOR: u32 = 198; const GLW_GL_FRAG_DATA: u32 = 199;
+const GLW_GL_FRAG_COORD: u32 = 200; const GLW_GL_FRONT_FACING: u32 = 201; const GLW_GL_POINT_COORD: u32 = 202; const GLW_GL_VERTEX_ID: u32 = 203;
+const GLW_GL_INSTANCE_ID: u32 = 204; const GLW_GL_POSITION: u32 = 205; const GLW_GL_POINT_SIZE: u32 = 206; const GLW_GL_FRAG_DEPTH: u32 = 207;
+const GLW_GL_FRAG_DEPTH_EXT: u32 = 208; const GLW_REQUIRE: u32 = 209; const GLW_ENABLE: u32 = 210; const GLW_WARN: u32 = 211; const GLW_DISABLE: u32 = 212;
+const GLW_STDGL: u32 = 213; const GLW_OPTIMIZE: u32 = 214; const GLW_DEBUG: u32 = 215; const GLW_ON: u32 = 216; const GLW_OFF: u32 = 217;
+// The words that both versions of GLSL ES keep for later, and those that only version 3.00 does.
+const GLW_ASM: u32 = 218; const GLW_USING: u32 = 259; const GLW_COHERENT: u32 = 260; const GLW_USAMPLER2_DMSARRAY: u32 = 314;
+const GLW_GL_MAX_DRAW_BUFFERS: u32 = 315; const GLW_GL_DEPTH_RANGE: u32 = 316;
 
-const GLSL_DECLARATIONS_BYTES: u32 = 2650;
+const GLSL_DECLARATIONS_BYTES: u32 = 4371;
 const GLSL_DECLARATIONS: u8[GLSL_DECLARATIONS_BYTES] = [
   "in vec4 gl_FragCoord;", 10,
   "in bool gl_FrontFacing;", 10,
@@ -49,9 +77,11 @@ const GLSL_DECLARATIONS: u8[GLSL_DECLARATIONS_BYTES] = [
   "vec2 reflect(vec2 i, vec2 n) { return i - 2.0 * dot(n, i) * n; }", 10,
   "vec3 reflect(vec3 i, vec3 n) { return i - 2.0 * dot(n, i) * n; }", 10,
   "vec4 reflect(vec4 i, vec4 n) { return i - 2.0 * dot(n, i) * n; }", 10,
+  "float refract(float i, float n, float e) { float d = n * i; float k = 1.0 - e * (e * (1.0 - d * d)); return k < 0.0 ? 0.0 : e * i - (e * d + sqrt(k)) * n; }", 10,
   "vec2 refract(vec2 i, vec2 n, float e) { float d = dot(n, i); float k = 1.0 - e * (e * (1.0 - d * d)); return k < 0.0 ? vec2(0.0) : e * i - (e * d + sqrt(k)) * n; }", 10,
   "vec3 refract(vec3 i, vec3 n, float e) { float d = dot(n, i); float k = 1.0 - e * (e * (1.0 - d * d)); return k < 0.0 ? vec3(0.0) : e * i - (e * d + sqrt(k)) * n; }", 10,
   "vec4 refract(vec4 i, vec4 n, float e) { float d = dot(n, i); float k = 1.0 - e * (e * (1.0 - d * d)); return k < 0.0 ? vec4(0.0) : e * i - (e * d + sqrt(k)) * n; }", 10,
+  "float faceforward(float n, float i, float r) { return r * i < 0.0 ? n : -n; }", 10,
   "vec2 faceforward(vec2 n, vec2 i, vec2 r) { return dot(r, i) < 0.0 ? n : -n; }", 10,
   "vec3 faceforward(vec3 n, vec3 i, vec3 r) { return dot(r, i) < 0.0 ? n : -n; }", 10,
   "vec4 faceforward(vec4 n, vec4 i, vec4 r) { return dot(r, i) < 0.0 ? n : -n; }", 10,
@@ -78,4 +108,36 @@ const GLSL_DECLARATIONS: u8[GLSL_DECLARATIONS_BYTES] = [
   "  }", 10,
   "  return r / dot(m[0], vec4(r[0][0], r[1][0], r[2][0], r[3][0]));", 10,
   "}", 10,
+  "float modf(float x, out float i) { i = trunc(x); return x - i; }", 10,
+  "vec2 modf(vec2 x, out vec2 i) { i = trunc(x); return x - i; }", 10,
+  "vec3 modf(vec3 x, out vec3 i) { i = trunc(x); return x - i; }", 10,
+  "vec4 modf(vec4 x, out vec4 i) { i = trunc(x); return x - i; }", 10,
+  "uint packUnorm2x16(vec2 v) { uvec2 u = uvec2(round(clamp(v, 0.0, 1.0) * 65535.0)); return u.x | u.y << 16; }", 10,
+  "vec2 unpackUnorm2x16(uint u) { return vec2(u & 65535u, u >> 16) / 65535.0; }", 10,
+  "uint packSnorm2x16(vec2 v) { ivec2 u = ivec2(round(clamp(v, -1.0, 1.0) * 32767.0)); return uint(u.x & 65535) | uint(u.y) << 16; }", 10,
+  "vec2 unpackSnorm2x16(uint u) { return clamp(vec2(int(u << 16) >> 16, int(u) >> 16) / 32767.0, -1.0, 1.0); }", 10,
+  "uint gl_half(float x) {", 10,
+  "  uint b = floatBitsToUint(x); uint s = b >> 16 & 32768u; uint a = b & 2147483647u;", 10,
+  "  if (a > 2139095040u) return s | 32256u;", 10,
+  "  if (a >= 1199570944u) return s | 31744u;", 10,
+  "  if (a < 947912704u) return s | uint(roundEven(uintBitsToFloat(a) * 16777216.0));", 10,
+  "  uint h = (a - 939524096u) >> 13; uint l = a & 8191u;", 10,
+  "  return s | h + (l > 4096u || l == 4096u && (h & 1u) == 1u ? 1u : 0u);", 10,
+  "}", 10,
+  "uint packHalf2x16(vec2 v) { return gl_half(v.x) | gl_half(v.y) << 16; }", 10,
+  "float gl_whole(uint h) {", 10,
+  "  uint s = (h & 32768u) << 16; uint e = h >> 10 & 31u; uint m = h & 1023u;", 10,
+  "  if (e == 0u) return (s == 0u ? 1.0 : -1.0) * float(m) / 16777216.0;", 10,
+  "  return uintBitsToFloat(s | (e == 31u ? 255u : e + 112u) << 23 | m << 13);", 10,
+  "}", 10,
+  "vec2 unpackHalf2x16(uint u) { return vec2(gl_whole(u & 65535u), gl_whole(u >> 16)); }", 10,
+];
+// What only GLSL ES has: how much of everything there is, as machines/opengl-es has it.
+const GLSL_ES_DECLARATIONS_BYTES: u32 = 581;
+const GLSL_ES_DECLARATIONS: u8[GLSL_ES_DECLARATIONS_BYTES] = [
+  "const int gl_MaxVertexAttribs = 16; const int gl_MaxVertexUniformVectors = 960; const int gl_MaxVaryingVectors = 15; const int gl_MaxVertexTextureImageUnits = 16;", 10,
+  "const int gl_MaxCombinedTextureImageUnits = 32; const int gl_MaxTextureImageUnits = 16; const int gl_MaxFragmentUniformVectors = 960;", 10,
+  "const int gl_MaxVertexOutputVectors = 16; const int gl_MaxFragmentInputVectors = 15; const int gl_MinProgramTexelOffset = -8; const int gl_MaxProgramTexelOffset = 7;", 10,
+  "struct gl_DepthRangeParameters { float near; float far; float diff; };", 10,
+  "uniform gl_DepthRangeParameters gl_DepthRange;", 10,
 ];
