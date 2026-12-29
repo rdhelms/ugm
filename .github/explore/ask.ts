@@ -27,12 +27,12 @@ const extra: Sheet = { name: 'extra', make(p) {
   for (const [form, caps] of [[22, 0x2040], [22, 0x2840], [22, 0x6040], [75, 0x20000], [75, 0x20800], [80, 0x20000], [80, 0x20800], [21, 0x1000], [21, 0x1800], [22, 0x1000]]) { on.tells('DDraw', on.ddraw, 'CreateSurface', on.description(48, 48, form, caps), z, 0); p.end(`surface ${form} ${caps.toString(16)}`); }
   on.finish();
 } };
-for (const sheet of [extra, ...DIRECT3D7, ...(process.env.SOFT ? [] : [MODELS, ...MODELS_ALONE, ...VALUES.filter((s) => s.name.includes('number '))])]) {
+for (const sheet of [extra, ...DIRECT3D7, ...(process.env.SOFT ? [] : [MODELS, ...VALUES.filter((s) => s.name.includes('number '))])]) {
   const p = new Program(known); sheet.make(p);
   const home = mkdtempSync(join(tmpdir(), 'ugm-')); const file = join(home, 'program.exe'); writeFileSync(file, p.build());
   let end = 'ended'; try { execFileSync(file, [], { cwd: home, timeout: 60_000, stdio: 'ignore' }); } catch (e) { end = `failed ${(e as any).status ?? (e as any).code}`; }
   const told = existsSync(join(home, OUT)) ? readFileSync(join(home, OUT)) : Buffer.alloc(0);
   console.log(sheet.name, end, told.length, 'of', p.cases.at(-1)!.to);
-  writeFileSync(join(folder, `${sheet.name.replaceAll(':', '')}.bin`), told);
+  writeFileSync(join(folder, `${sheet.name.replaceAll(`"`, "q").replaceAll(':', '')}.bin`), told);
   if (sheet === extra) for (const c of p.cases) console.log(' ', c.name, [...new Uint32Array(new Uint8Array(told.subarray(c.from, c.to & ~3)).buffer)].slice(0, 260).map((x) => x.toString(16)).join(' '));
 }

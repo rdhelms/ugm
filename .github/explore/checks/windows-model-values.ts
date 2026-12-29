@@ -74,7 +74,7 @@ const CASES: [string, (f: Files, p: Program) => void][] = [
     f.bytes(it, 4, 'c');
     f.bytes(it, 0, 'z');
   }],
-  ...['0.1', '-1.5', '3', '1e3', '-2.5E-2', '.5', '7.', '123456789.125', '0.000001', '+4.0', '1.5f', '0x10'].map((n): (typeof CASES)[number] => [`the number ${n}`, (f) => {
+  ...['0.1', '-1.5', '3', '1e3', '-2.5E-2', '.5', '7.', '123456789.125', '0.000001', '+4.0', '1.5f', '0x10', '1.0e3', '1.5e-2', '1E3', '2.5E2', '2.5E+2', '+3', '-.5', '1.#QNAN0', '-1.#IND00', '1.', '00012.5', '5e'].map((n): (typeof CASES)[number] => [`the number ${n}`, (f) => {
     f.templates(`template Real { ${id(8)} FLOAT v; }`);
     f.bytes(f.next(f.open(`Real { ${n}; }`)), 4);
   }]),
