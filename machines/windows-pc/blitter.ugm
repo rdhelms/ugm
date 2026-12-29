@@ -214,7 +214,7 @@ extend windows_pc {
     s_step_y = 0;
     s_turn = 0;
     if what[J_SHAPE] == 1 {
-      find_glyph(jobs[q + J_OTHER] >> 16, jobs[q + J_OTHER] & 0xFFFF);
+      find_glyph(jobs[q + J_OTHER] >> 20, jobs[q + J_OTHER] & 0xFFFFF);
       let g: u32 = got;
       jobs[q + J_X] = jobs[q + J_X] + gl_x[g];
       jobs[q + J_Y] = jobs[q + J_Y] - gl_y[g];

@@ -2786,13 +2786,16 @@ const calledOf = (list: OpenedFile[], files: OpenedFile[]): string | null => (li
 async function contentsOf(list: OpenedFile[], known: Machine[]): Promise<OpenedFile[] | null> {
   const knownWhole = (f: OpenedFile) => known.some((m) => m.setups?.setups.some((s) => Object.values(s.storages).some((st) => st.given !== null && !st.sameForEveryGame && checkedBy(st.knownBy, f) !== null)));
   const files: OpenedFile[] = [];
-  // A folder stands for the archive of it, where a machine's rules know that.
+  // A folder, and an archive of another kind, stands for the .zip of its files, where a machine's rules know that.
+  const zipOf = async (name: string, holds: OpenedFile[]): Promise<OpenedFile | null> => {
+    const archive = (bytes: Uint8Array): OpenedFile => ({ name: `${name}.zip`, bytes, holds });
+    if (!knownWhole(archive(zip(holds.map((f) => ({ name: f.name, bytes: new Uint8Array(0) })))))) return null;
+    return archive(zip(await Promise.all(holds.map(async (f) => ({ name: f.name, bytes: await whole(f.bytes) })))));
+  };
   const [folder] = list[0].name.split('/');
   if (list.every((f) => f.name.startsWith(`${folder}/`))) {
-    const archive = (bytes: Uint8Array): OpenedFile => ({ name: `${folder}.zip`, bytes, holds: list });
-    if (knownWhole(archive(zip(list.map((f) => ({ name: f.name, bytes: new Uint8Array(0) })))))) {
-      list.splice(0, list.length, archive(zip(await Promise.all(list.map(async (f) => ({ name: f.name, bytes: await whole(f.bytes) }))))));
-    }
+    const zipped = await zipOf(folder, [...list]);
+    if (zipped) list.splice(0, list.length, zipped);
   }
   for (const f of list) {
     try {
@@ -2803,6 +2806,11 @@ async function contentsOf(list: OpenedFile[], known: Machine[]): Promise<OpenedF
       const { files: entries, comment } = await unpacked(f);
       if (knownWhole({ ...f, holds: entries })) {
         files.push({ ...f, holds: entries });
+        continue;
+      }
+      const zipped = /\.zip$/i.test(f.name) ? null : await zipOf(f.name.replace(/\.\w+$/, ''), entries);
+      if (zipped) {
+        files.push(zipped);
         continue;
       }
       // A game made in UGM (exportGame), which becomes the person's own copy.

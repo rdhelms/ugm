@@ -263,6 +263,12 @@ describe('the machine for a file', () => {
     const holding = (f: { name: string; bytes: Uint8Array }): OpenedFile => ({ name: 'game.zip', bytes: zip([f]), holds: [f] });
     assert.deepEqual(machinesFor(holding(windows)), ['windows-pc']);
     assert.deepEqual(machinesFor(holding(dos)), []); // the page then takes the files that it holds
+    // One whose texts are Japanese, in code page 932 or in Unicode, is for the Windows of Japan.
+    for (const text of [[0x82, 0xdc, 0x82, 0xb9, 0x82, 0xf1], [0x7e, 0x30, 0x5b, 0x30, 0x93, 0x30]]) {
+      const japanese = { ...windows, bytes: windows.bytes.slice() };
+      japanese.bytes.set(text, 2000);
+      assert.deepEqual([found(windows), found(japanese), found(holding(japanese))].map((w) => w.map((x) => x.setup.name)), [['A program'], ['A Japanese program'], ['A Japanese program']]);
+    }
   });
 
   test('an archive gives each game in it, a folder of DOS programs is the PCs\', and a program beside a cartridge does not hide it', async () => {

@@ -554,6 +554,21 @@ extend windows_pc {
       _ => { give(E_NOT_HERE); }
     }
   }
+  proc synth_number(p: u32) { p32(p, 0x58C2B4D0); p32(p + 4, 0x11D146E7); p32(p + 8, 0xA000AC89); p32(p + 12, 0x294105C9); }
+  const SYNTH: u8[30] = ["Microsoft Software Synthesizer"];
+  proc port_told(p: u32) {             // a DMUS_PORTCAPS
+    for i: u32 in 1..76 { if (i << 2) < g32(p) { p32(p + (i << 2), 0); } }
+    p32(p + 4, 0xF05);
+    synth_number(p + 8);
+    p32(p + 24, 1);
+    p32(p + 28, 1);
+    p32(p + 32, NEVER);
+    p32(p + 36, 1000);
+    p32(p + 40, 1000);
+    p32(p + 44, 2);
+    p32(p + 48, 1);
+    for i: u32 in 0..30 { p16(p + 52 + (i << 1), zext(SYNTH[i], 32)); }
+  }
   proc music_call() {
     if call < MPerf_Init { loader_call(); }
     else if call < MSeg_GetLength { player_call(); }
@@ -567,7 +582,15 @@ extend windows_pc {
         MPath_ConvertPChannel => { p32(arg(2), arg(1)); give(0); }
         MObj_GetDescriptor => { p32(arg(1) + 4, 0); give(0); }
         MObj_SetDescriptor => { give(0); }
-        Music_EnumPort => { give(1); }
+        // One port plays music: Microsoft's own synthesizer.
+        Music_EnumPort => { if arg(1) != 0 { give(1); return; } port_told(arg(2)); give(0); }
+        Music_GetDefaultPort => { synth_number(arg(1)); give(0); }
+        Music_CreatePort => { make_com(C_MPORT); p32(got + C_A, 1); p32(arg(3), got); give(got == 0 ? E_NOT_HERE : 0); }
+        MPort_GetCaps => { port_told(arg(1)); give(0); }
+        MPort_SetNumChannelGroups => { p32(arg(0) + C_A, arg(1)); give(0); }
+        MPort_GetNumChannelGroups => { p32(arg(1), g32(arg(0) + C_A)); give(0); }
+        MPort_GetRunningStats => { for i: u32 in 1..7 { if (i << 2) < g32(arg(1)) { p32(arg(1) + (i << 2), 0); } } give(0); }
+        MPort_Activate | MPort_SetDirectSound | MPort_Compact | MPort_SetChannelPriority | MPort_UnloadInstrument | MPort_PlayBuffer => { give(0); }
         Music_SetDirectSound | Music_Activate | Music_SetMasterClock | Music_SetExternalMasterClock => { give(0); }
         _ => { give(E_NOT_HERE); }
       }

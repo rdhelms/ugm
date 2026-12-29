@@ -434,7 +434,14 @@ extend windows_pc {
     }
   }
   proc create_device() {
-    if step == 1 { p32(arg(6), k[0]); give(0); return; }
+    if step == 1 {
+      p32(arg(6), k[0]);
+      // A device that has the whole screen brings its window there, though the program never showed it.
+      if d3_whole == 1 && win_of(d3_window) != 0 { api2(ShowWindow, d3_window, 5, 2); return; }
+      give(0);
+      return;
+    }
+    if step == 2 { give(0); return; }
     if arg(1) != 0 || arg(5) == 0 || arg(6) == 0 { give(D3_WRONG); return; }
     p32(arg(6), 0);
     if arg(2) != 1 { give(D3_NOT_HERE); return; }

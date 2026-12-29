@@ -3,7 +3,7 @@
 // letters that all have one width. A letter's shape is worked out once, as how much of each dot it covers.
 
 extend windows_pc {
-  const FONT_BYTES: u32 = 4718592;
+  const FONT_BYTES: u32 = LANGUAGE == 0x411 ? 12582912 : 4718592;
   mem font: u8[FONT_BYTES];
   const FACES: u32 = 16;
   reg faces_n: u32;
@@ -18,6 +18,9 @@ extend windows_pc {
   mem fa_rise: u32[FACES];     // how far letters go up and down, for the cell of a line
   mem fa_fall: u32[FACES];
   mem fa_mean: u32[FACES];     // the width of a letter on average
+  mem fa_japan: u1[FACES];     // it has the letters of Japanese
+  mem fa_sizes: u32[FACES];    // letters already drawn as dots, for some sizes: the table of the sizes, and the dots
+  mem fa_dots: u32[FACES];
   mem fa_kind: u4[FACES];      // 3..2: 0 without serifs, 1 with, 2 all of one width; 1 it leans, 0 it is bold
   fn b16(a: u32) -> u32 { return cat(16'd0, font[a], font[a + 1]); }
   fn sb16(a: u32) -> u32 { return sext(cat(font[a], font[a + 1]), 32); }
@@ -28,8 +31,8 @@ extend windows_pc {
   }
   proc read_faces() {
     var a: u32 = 0;
-    for i: u32 in 0..64 {
-      if faces_n < FACES && a + 1024 < FONT_BYTES {
+    for i: u32 in 0..256 {
+      if faces_n < FACES - 1 && a + 1024 < FONT_BYTES {
         // An archive's entry has "ustar" at 257 and its size, in octal digits, at 124.
         let in_tar: u1 = b32(a + 257) == 0x75737461;
         let f: u32 = in_tar == 1 ? a + 512 : a;
@@ -58,11 +61,17 @@ extend windows_pc {
               if b16(codes + 4 + l * 8) == 3 && b16(c) == 4 { fa_codes[n] = c; }
             }
           }
+          fa_sizes[n] = font_part(f, 0x45424C43);
+          fa_dots[n] = font_part(f, 0x45424454);
+          fa_japan[n] = glyph_of(n, 0x3042) != 0;
+          // It stands for MS Gothic, whose lines are as high as its letters.
+          if fa_japan[n] == 1 { fa_rise[n] = (fa_units[n] * 55) >> 6; fa_fall[n] = fa_units[n] - fa_rise[n]; }
           faces_n = n + 1;
         }
         var size: u32 = 0;
         for l: u32 in 0..11 { size = size * 8 + zext(font[a + 124 + l][2:0], 32); }
-        a = in_tar == 1 ? a + 512 + ((size + 511) & 0xFFFFFE00) : FONT_BYTES;
+        // An archive ends with blocks that are all 0; another file may follow it.
+        a = in_tar == 1 ? a + 512 + ((size + 511) & 0xFFFFFE00) : (b32(a) == 0 ? a + 512 : FONT_BYTES);
       }
     }
   }
@@ -83,6 +92,60 @@ extend windows_pc {
     return g == 0 ? 0 : (g + b16(s + n)) & 0xFFFF;
   }
 
+  // The letter with which a look shows a character, below the face that has it (at 16): its own, or the first other that does. In a look
+  // whose letters are fitted it is the character itself, below FITTED.
+  const FITTED: u32 = 15;
+  fn letter_of(l: u32, c: u16) -> u32 { return lk_extra[l][4] == 1 ? (FITTED << 16) | zext(c, 32) : letter_in(lk_face[l], c); }
+  fn letter_in(own: u32, c: u16) -> u32 {
+    let g: u32 = glyph_of(own, c);
+    if g != 0 || c < 0x80 { return (own << 16) | g; }
+    for f: u32 in 0..FACES { if f < faces_n { let e: u32 = glyph_of(f, c); if e != 0 { return (f << 16) | e; } } }
+    return own << 16;
+  }
+
+  // MS PGothic and MS UI Gothic, whose letters are as wide as they need: how wide, in parts of 256 of the size, as Microsoft's Windows
+  // tells programs that ask; 0 stands for 256. First the characters 0x20 to 0x7E, 0xA1 to 0xFF, 0x3000 to 0x30FF and 0xFF01 to 0xFF9F of
+  // the one, then the kana from 0x3041 to 0x30FE of the other, which has the rest alike. Others are as wide as the size.
+  const P_WIDE: u8[605] = [
+    78, 56, 128, 128, 128, 128, 152, 52, 78, 78, 128, 128, 52, 128, 52, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 52, 52,
+    128, 128, 128, 116, 171, 162, 163, 170, 166, 145, 141, 174, 164, 63, 139, 153, 138, 190, 164, 181, 158, 181, 160, 154, 151, 164,
+    162, 190, 154, 151, 145, 86, 129, 86, 106, 78, 106, 122, 127, 128, 127, 128, 78, 118, 128, 54, 56, 118, 54, 188, 128, 130, 127, 127,
+    89, 118, 90, 128, 122, 166, 118, 122, 117, 60, 60, 60, 106, 56, 128, 171, 131, 151, 58, 0, 128, 171, 91, 171, 164, 129, 171, 171, 0,
+    0, 61, 61, 128, 129, 128, 52, 52, 61, 91, 171, 131, 131, 131, 116, 162, 162, 162, 162, 162, 162, 171, 170, 145, 145, 145, 145, 86,
+    74, 111, 86, 166, 164, 171, 171, 171, 171, 171, 0, 171, 164, 164, 164, 164, 151, 139, 139, 122, 122, 122, 122, 122, 122, 171, 128,
+    128, 128, 128, 128, 75, 75, 111, 92, 131, 128, 130, 130, 130, 130, 130, 0, 130, 128, 128, 128, 128, 122, 127, 122, 170, 170, 170, 0,
+    0, 0, 0, 0, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 0, 0, 128, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 202, 202, 202, 202, 202, 202, 0, 0, 0, 0, 0, 0, 0, 0, 202, 202, 202, 0, 0, 0, 0, 202, 0, 191, 241, 206, 242, 154, 181, 192,
+    231, 206, 242, 0, 0, 216, 231, 151, 209, 242, 251, 204, 229, 196, 226, 196, 196, 246, 251, 0, 0, 236, 246, 236, 236, 221, 231, 206,
+    244, 245, 231, 231, 196, 226, 231, 241, 0, 0, 0, 0, 0, 0, 246, 246, 246, 0, 0, 0, 0, 0, 0, 0, 0, 0, 228, 0, 251, 251, 206, 216, 0,
+    216, 251, 186, 221, 206, 191, 221, 0, 216, 221, 0, 0, 0, 219, 246, 211, 211, 211, 0, 0, 0, 0, 128, 128, 188, 179, 0, 0, 194, 230,
+    167, 211, 193, 241, 190, 229, 207, 239, 211, 236, 246, 247, 206, 241, 238, 246, 204, 228, 0, 0, 230, 230, 231, 247, 234, 251, 206,
+    226, 196, 236, 233, 246, 188, 221, 236, 227, 246, 166, 181, 241, 233, 211, 238, 181, 0, 0, 0, 196, 221, 221, 206, 226, 226, 242,
+    242, 242, 236, 244, 244, 231, 171, 250, 184, 230, 206, 251, 208, 246, 161, 186, 207, 191, 0, 218, 221, 196, 241, 0, 0, 206, 221,
+    246, 186, 199, 233, 246, 247, 236, 128, 246, 191, 191, 0, 0, 0, 0, 0, 0, 0, 0, 128, 128, 0, 0, 170, 0, 170, 0, 175, 175, 175, 175,
+    175, 175, 175, 175, 175, 175, 128, 128, 0, 0, 0, 0, 0, 183, 199, 190, 194, 182, 162, 198, 197, 70, 155, 193, 161, 239, 197, 206,
+    182, 206, 194, 190, 158, 197, 183, 251, 167, 166, 166, 128, 0, 128, 128, 0, 128, 147, 154, 144, 154, 144, 76, 148, 159, 64, 64, 152,
+    64, 240, 159, 155, 155, 154, 97, 146, 86, 159, 131, 199, 133, 127, 130, 128, 0, 128, 0, 128, 128, 113, 113, 113, 113, 113, 140, 134,
+    114, 123, 120, 132, 134, 129, 112, 128, 164, 158, 145, 160, 153, 163, 144, 167, 138, 159, 134, 170, 151, 163, 165, 142, 135, 154,
+    154, 154, 118, 165, 153, 148, 166, 126, 163, 132, 140, 157, 164, 155, 116, 169, 130, 156, 170, 164, 133, 143, 131, 168, 145, 143,
+    151, 144, 64, 59
+  ];
+  const UI_WIDE: u8[190] = [
+    163, 209, 169, 209, 121, 153, 161, 201, 169, 209, 209, 213, 193, 205, 129, 161, 209, 213, 177, 197, 177, 197, 185, 185, 217, 217,
+    217, 217, 191, 204, 201, 201, 195, 201, 161, 201, 209, 201, 209, 161, 189, 219, 201, 217, 227, 209, 219, 219, 219, 209, 213, 213,
+    209, 209, 209, 209, 209, 209, 219, 219, 219, 193, 227, 209, 209, 195, 177, 217, 169, 219, 153, 193, 177, 161, 195, 227, 195, 177,
+    217, 219, 219, 193, 209, 211, 172, 173, 0, 0, 0, 0, 128, 128, 188, 179, 0, 0, 150, 193, 145, 185, 150, 190, 153, 193, 169, 196, 183,
+    205, 209, 213, 177, 197, 201, 209, 177, 197, 209, 213, 209, 213, 196, 209, 209, 213, 193, 205, 177, 185, 201, 201, 148, 188, 205,
+    196, 209, 181, 185, 205, 191, 185, 209, 169, 217, 217, 213, 167, 181, 189, 173, 193, 193, 209, 209, 209, 209, 213, 209, 193, 153,
+    209, 177, 193, 169, 209, 169, 209, 129, 161, 177, 150, 209, 193, 185, 149, 193, 209, 209, 181, 191, 201, 148, 169, 233, 246, 247,
+    236, 128, 209, 191, 191
+  ];
+  fn fitted_units(c: u32, ui: u1) -> u32 {
+    let v: u8 = ui == 1 && c >= 0x3041 && c < 0x30FF ? UI_WIDE[c - 0x3041]
+      : (c >= 0x20 && c < 0x7F ? P_WIDE[c - 0x20] : (c >= 0xA1 && c < 0x100 ? P_WIDE[c - 66] : (c >= 0x3000 && c < 0x3100 ? P_WIDE[c - 0x2F42] : (c >= 0xFF01 && c < 0xFFA0 ? P_WIDE[c - 0xFD43] : 0))));
+    return v == 0 ? 256 : zext(v, 32);
+  }
+
   // ----- looks: a face at a size ------------------------------------------------------------------------------------
 
   const LOOKS: u32 = 64;
@@ -94,7 +157,9 @@ extend windows_pc {
   mem lk_fall: u32[LOOKS];
   mem lk_across: u32[LOOKS];           // dots for a unit of the face, in parts of 65536
   mem lk_down: u32[LOOKS];
-  mem lk_extra: u4[LOOKS];             // 0 it is made to lean, 1 made bold, 2 a line under it, 3 one through it
+  mem lk_set: u8[LOOKS];               // the set of characters that it was asked for with, as SHIFTJIS_CHARSET, 128
+  mem lk_latin: u32[LOOKS];            // for such a look the face of its letters of Latin
+  mem lk_extra: u6[LOOKS];             // 4 its letters are fitted: as wide as they need, though the face's all have one width, 5 like MS UI Gothic's; 0 it is made to lean, 1 made bold, 2 a line under it, 3 one through it
   reg looks_n: u32;
   fn rounded(v: u32, a: u32, b: u32) -> u32 { return (v * a + (b >> 1)) / b; }
   // The look of a font object: got.
@@ -109,28 +174,41 @@ extend windows_pc {
     let lean: u1 = g8(p + 20) != 0;
     let family: u32 = g8(p + 27);
     if height == 0 { height = 16; }
+    let set: u32 = g8(p + 23);
     // Names tell more than the family does.
     var kind: u2 = family[7:4] == 1 ? 1 : (family[1:0] == 1 || family[7:4] == 3 ? 2 : 0);
-    let n0: u32 = g32(p + 28) & 0xDFDFDFDF;
+    let n0: u32 = cat(g8(p + 34)[7:0], g8(p + 32)[7:0], g8(p + 30)[7:0], g8(p + 28)[7:0]) & 0xDFDFDFDF;
+    var named: u1 = 1;
     match n0 {
       0x52554F43 | 0x4F534E43 | 0x4946584C | 0x4D524554 | 0x59535846 => { kind = 2; }      // COUR.., CONS.., FIXED.., TERM..
       0x454D4954 | 0x524F4547 | 0x41524147 => { kind = 1; }                                  // TIME.., GEOR.., GARA..
       0x41495241 | 0x44524556 | 0x4F484154 => { kind = 0; }                                  // ARIA.., VERD.., TAHO..
-      _ => {}
+      _ => { named = 0; }
     }
-    // The fonts for Japanese that programs ask for, by their names in code page 932, have letters of one width.
-    if g8(p + 28) == 0x82 || g8(p + 28) == 0x83 { kind = g8(p + 28 + 2) == 0x82 && g8(p + 28 + 1) == 0x6C && g8(p + 28 + 3) == 0x6F ? 0 : 2; }
+    // The fonts for Japanese that programs ask for: MS and a space, then G for Gothic or M for Mincho, after a P or UI when their letters
+    // are as wide as they need. In the Japanese names these are characters as wide as others of Japanese.
+    let micro: u1 = (g16(p + 28) == 0xFF2D && g16(p + 30) == 0xFF33) || (n0 & 0xFFFF) == 0x534D;
+    let c3: u32 = g16(p + 34);
+    let c4: u32 = g16(p + 36);
+    let sized: u1 = micro & (c3 == 0xFF30 || (c3 == 80 && (c4 == 71 || c4 == 77)) || (c3 == 85 && c4 == 73));
+    let mono: u1 = micro & ~sized & (c3 == 0x30B4 || c3 == 0x660E || ((c3 == 71 || c3 == 77) && c4 != 0 && c4 != 97));
+    let japan: u1 = sized == 1 || mono == 1 || set == 128 || (language == JAPANESE && named == 0 && micro == 0);
+    let fitted: u1 = sized == 1 || (mono == 0 && family[1:0] != 1 && kind != 2);
     var best: u32 = 0;
     var good: u32 = 0;
+    var latin: u32 = 0;
+    var latin_good: u32 = 0;
     for f: u32 in 0..FACES {
       if f < faces_n {
-        let v: u32 = (fa_kind[f][3:2] == kind ? 32'd8 : 32'd0) + (fa_kind[f][0] == bold ? 32'd2 : 32'd0) + (fa_kind[f][1] == lean ? 32'd1 : 32'd0) + 1;
+        let v: u32 = (fa_japan[f] == japan ? 32'd16 : 32'd0) + (fa_kind[f][3:2] == kind ? 32'd8 : 32'd0) + (fa_kind[f][0] == bold ? 32'd2 : 32'd0) + (fa_kind[f][1] == lean ? 32'd1 : 32'd0) + 1;
         if v > good { good = v; best = f; }
+        let e: u32 = (fa_japan[f] == 0 ? 32'd8 : 32'd0) + (fa_kind[f][3:2] == 0 ? 32'd4 : 32'd0) + (fa_kind[f][0] == bold ? 32'd2 : 32'd0) + (fa_kind[f][1] == lean ? 32'd1 : 32'd0) + 1;
+        if e > latin_good { latin_good = e; latin = f; }
       }
     }
-    let extra: u4 = cat(g8(p + 22) != 0, g8(p + 21) != 0, bold & ~fa_kind[best][0], lean & ~fa_kind[best][1]);
+    let extra: u6 = cat(micro & (c3[7:0] == 85), fitted & fa_japan[best], g8(p + 22) != 0, g8(p + 21) != 0, bold & ~fa_kind[best][0], lean & ~fa_kind[best][1]);
     for l: u32 in 0..LOOKS {
-      if l < looks_n { if lk_face[l] == best && lk_height[l] == height && lk_width[l] == width && lk_extra[l] == extra { o[(i << 3) + 1] = l + 1; got = l; return; } }
+      if l < looks_n { if lk_face[l] == best && lk_height[l] == height && lk_width[l] == width && lk_extra[l] == extra && zext(lk_set[l], 32) == set { o[(i << 3) + 1] = l + 1; got = l; return; } }
     }
     if looks_n == LOOKS { looks_n = 0; forget_letters(); }
     let l: u32 = looks_n;
@@ -138,9 +216,11 @@ extend windows_pc {
     let units: u32 = faces_n == 0 ? 2048 : fa_units[best];
     let cell: u32 = faces_n == 0 ? 2048 : fa_rise[best] + fa_fall[best];
     lk_face[l] = best;
+    lk_latin[l] = latin;
     lk_height[l] = height;
     lk_width[l] = width;
     lk_extra[l] = extra;
+    lk_set[l] = set[7:0];
     // A height above 0 is that of a line, one below it that of the letters alone.
     let em: u32 = max(height[31] == 1 ? 0 - height : rounded(height, units, cell), 1);
     lk_em[l] = em;
@@ -152,19 +232,33 @@ extend windows_pc {
     if i >= FIRST_OBJECT { o[(i << 3) + 1] = l + 1; }
     got = l;
   }
-  fn step_of(l: u32, g: u32) -> u32 {          // how far a letter goes on, in dots
-    let f: u32 = lk_face[l];
-    if faces_n == 0 { return lk_em[l] >> 1; }
-    let v: u32 = b16(fa_hmtx[f] + (g < fa_steps[f] ? g : fa_steps[f] - 1) * 4);
-    return (v * lk_across[l] + 32768) >> 16;
+  // The code page of texts of bytes that are shown with it.
+  fn look_page(l: u32) -> u16 { return lk_set[l] == 128 ? 932 : (lk_set[l] <= 1 || lk_set[l] == 255 ? ansi_page() : 1252); }
+  // Dots for a unit of face f, which may have another number of units for the size of its letters than the look's own face.
+  fn units_scaled(l: u32, f: u32, v: u32) -> u32 { return f == lk_face[l] ? v : ((zext(v, 64) * zext(fa_units[lk_face[l]], 64)) / zext(fa_units[f], 64))[31:0]; }
+  fn letter_units(p: u32) -> u32 { let f: u32 = p >> 16; let g: u32 = p & 0xFFFF; return b16(fa_hmtx[f] + (g < fa_steps[f] ? g : fa_steps[f] - 1) * 4); }
+  fn fa_narrow(f: u32, g: u32) -> u1 {
+    return g == glyph_of(f, 0x3000) || g == glyph_of(f, 0xA7) || g == glyph_of(f, 0xA8) || g == glyph_of(f, 0xB0) || g == glyph_of(f, 0xB1)
+      || g == glyph_of(f, 0xB4) || g == glyph_of(f, 0xB6) || g == glyph_of(f, 0xD7) || g == glyph_of(f, 0xF7);
   }
-  fn char_step(l: u32, c: u16) -> u32 { return step_of(l, glyph_of(lk_face[l], c)) + zext(lk_extra[l][1], 32); }
+  fn step_of(l: u32, p: u32) -> u32 {          // how far a letter goes on, in dots
+    let f: u32 = p >> 16;
+    let g: u32 = p & 0xFFFF;
+    if faces_n == 0 { return lk_em[l] >> 1; }
+    if f == FITTED { return ((fitted_units(g, lk_extra[l][5]) * fa_units[lk_face[l]] >> 8) * lk_across[l] + 32768) >> 16; }
+    let v: u32 = letter_units(p);
+    let n: u32 = (v * units_scaled(l, f, lk_across[l]) + 32768) >> 16;
+    // In MS Gothic, for which this face stands, a letter of the whole width is as wide as two of half, but a space and the signs that
+    // Latin has too are not.
+    return fa_japan[f] == 1 && v == fa_units[f] && n[0] == 1 && lk_em[l][0] == 1 && lk_width[l] == 0 && fa_narrow(f, g) == 0 ? n + 1 : n;
+  }
+  fn char_step(l: u32, c: u16) -> u32 { return step_of(l, letter_of(l, c)) + zext(lk_extra[l][1], 32); }
 
   // ----- letters whose shapes are known -----------------------------------------------------------------------------
 
   const GLYPHS: u32 = 2048;
   const COVER: u32 = 1048576;
-  mem gl_key: u32[GLYPHS];             // the look and the letter, plus 1
+  mem gl_key: u32[GLYPHS];             // the look, the face and the letter, plus 1
   mem gl_at: u32[GLYPHS];              // where in `cover`; its rows have gl_w bytes
   mem gl_w: u32[GLYPHS];
   mem gl_h: u32[GLYPHS];
@@ -179,7 +273,7 @@ extend windows_pc {
     glyphs_n = 0;
   }
   proc find_glyph(l: u32, g: u32) {            // got
-    let key: u32 = cat(l[15:0], g[15:0]) + 1;
+    let key: u32 = (l << 20 | g) + 1;
     var i: u32 = (g * 7 + l * 131) & (GLYPHS - 1);
     for s: u32 in 0..GLYPHS {
       if gl_key[i] == key { got = i; return; }
@@ -218,10 +312,10 @@ extend windows_pc {
     return (v >> s)[31:0];
   }
   proc outline(l: u32, g0: u32) {
-    let f: u32 = lk_face[l];
+    let f: u32 = g0 >> 16;
     ol_n = 0;
     ls_n = 1;
-    ls_g[0] = g0;
+    ls_g[0] = g0 & 0xFFFF;
     ls_m[0] = 16384;
     ls_m[1] = 0;
     ls_m[2] = 0;
@@ -273,16 +367,18 @@ extend windows_pc {
             if simple_done == 1 { p = FONT_BYTES; }
           }
         } else {
-          simple(l, a, n, ma, mb, mc, md, dx, dy);
+          simple(l, f, a, n, ma, mb, mc, md, dx, dy);
         }
       }
     }
   }
   reg simple_done: u1;
-  proc simple(l: u32, a: u32, n: u32, ma: u32, mb: u32, mc: u32, md: u32, dx: u32, dy: u32) {
+  proc simple(l: u32, f: u32, a: u32, n: u32, ma: u32, mb: u32, mc: u32, md: u32, dx: u32, dy: u32) {
     let count: u32 = b16(a + 10 + (n - 1) * 2) + 1;
     let base: u32 = ol_n;
     if base + count > POINTS { return; }
+    let across: u32 = fit_to != 0 ? (fit_to << 16) / max(letter_units(fit_letter), 1) : units_scaled(l, f, lk_across[l]);
+    let down: u32 = units_scaled(l, f, lk_down[l]);
     for i: u32 in 0..POINTS { if i < count { ol_last[base + i] = 0; } }
     for i: u32 in 0..256 { if i < n { ol_last[base + b16(a + 10 + i * 2)] = 1; } }
     var p: u32 = a + 10 + n * 2;
@@ -324,8 +420,8 @@ extend windows_pc {
         let tx: u32 = smul(ma, ux, 14) + smul(mc, y, 14) + dx;
         let ty: u32 = smul(mb, ux, 14) + smul(md, y, 14) + dy;
         let lean: u32 = lk_extra[l][0] == 1 ? smul(ty, 13, 6) : 0;
-        ol_x[base + i] = smul(tx + lean, lk_across[l], 10);
-        ol_y[base + i] = smul(ty, lk_down[l], 10);
+        ol_x[base + i] = smul(tx + lean, across, 10);
+        ol_y[base + i] = smul(ty, down, 10);
       }
     }
     ol_n = base + count;
@@ -415,13 +511,27 @@ extend windows_pc {
   }
   const PARTS: u32 = 4;                // heights that are looked at for each row of dots
   mem row_sum: u32[1024];
-  proc shape(i: u32, l: u32, g: u32) {
+  reg fit_to: u32;                     // how many dots the letter that is worked out is to go on, or 0: as many as its face says
+  reg fit_letter: u32;
+  proc shape(i: u32, l: u32, p: u32) {
     gl_at[i] = cover_n;
     gl_w[i] = 0;
     gl_h[i] = 0;
     gl_x[i] = 0;
     gl_y[i] = 0;
     if faces_n == 0 { return; }
+    var g: u32 = p;
+    fit_to = 0;
+    if p >> 16 == FITTED {
+      let c: u16 = p[15:0];
+      g = glyph_of(lk_latin[l], c) != 0 && c < 0x100 ? (lk_latin[l] << 16) | glyph_of(lk_latin[l], c) : letter_in(lk_face[l], c);
+      fit_to = step_of(l, p);
+      fit_letter = g;
+    }
+    if fa_sizes[g >> 16] != 0 && lk_extra[l][0] == 0 && lk_across[l] == lk_down[l] {
+      drawn_letter(i, l, g);
+      if drawn_done == 1 { return; }
+    }
     outline(l, g);
     if ol_n == 0 { return; }
     lines();
@@ -462,6 +572,59 @@ extend windows_pc {
       for n: u32 in 0..1024 { if n < w { cover[cover_n + row * w + n] = min(row_sum[n], 255)[7:0]; } }
     }
   }
+  fn dot_of_row(d: u32, e: u32) -> u1 { return (font[d + (e >> 3)] >> (7 - e[2:0]))[0]; }
+  // A letter that the face has as dots for this very size: drawn_done. The parts of the table that say where they are lie in the order of the
+  // letters' numbers.
+  reg drawn_done: u1;
+  proc drawn_letter(i: u32, l: u32, p: u32) {
+    let f: u32 = p >> 16;
+    let g: u32 = p & 0xFFFF;
+    let a: u32 = fa_sizes[f];
+    drawn_done = 0;
+    var parts: u32 = 0;
+    var n: u32 = 0;
+    for s: u32 in 0..64 { let q: u32 = a + 8 + s * 48; if s < b32(a + 4) { if zext(font[q + 45], 32) == lk_em[l] && font[q + 46] == 1 { parts = a + b32(q); n = b32(q + 8); } } }
+    var lo: u32 = 0;
+    var hi: u32 = n;
+    for s: u32 in 0..16 { if lo < hi { let m: u32 = (lo + hi) >> 1; if b16(parts + m * 8 + 2) >= g { hi = m; } else { lo = m + 1; } } }
+    if lo == n { return; }
+    let first: u32 = b16(parts + lo * 8);
+    if g < first { return; }
+    let chunk: u32 = parts + b32(parts + lo * 8 + 4);
+    let form: u32 = b16(chunk);
+    let kind: u32 = b16(chunk + 2);
+    var d: u32 = fa_dots[f] + b32(chunk + 4);        // its dots, row after row; before them, unless the part gives them for all, its measures
+    var m: u32 = chunk + 12;
+    match form {
+      1 => { d = d + b32(chunk + 8 + (g - first) * 4); }
+      2 => { d = d + b32(chunk + 8) * (g - first); }
+      3 => { d = d + b16(chunk + 8 + (g - first) * 2); }
+      _ => { return; }
+    }
+    if kind <= 2 { m = d; d = d + 5; } else if kind != 5 || form != 2 { return; }
+    let h: u32 = zext(font[m], 32);
+    let w: u32 = zext(font[m + 1], 32);
+    let more: u32 = zext(lk_extra[l][1], 32);
+    let row: u32 = kind == 1 ? (w + 7) & 0xF8 : w;
+    gl_w[i] = w + more;
+    gl_h[i] = h;
+    // A fitted letter stands in the middle of its place.
+    gl_x[i] = fit_to != 0 ? half(fit_to - w) : sext(font[m + 2], 32);
+    gl_y[i] = sext(font[m + 3], 32);
+    for y: u32 in 0..256 {
+      if y < h {
+        for x: u32 in 0..256 {
+          if x < w + more {
+            let e: u32 = y * row + x;
+            let on: u1 = (x < w && dot_of_row(d, e) == 1) || (more == 1 && x != 0 && dot_of_row(d, e - 1) == 1);
+            cover[cover_n + y * (w + more) + x] = on == 1 ? 255 : 0;
+          }
+        }
+      }
+    }
+    cover_n = cover_n + (w + more) * h;
+    drawn_done = 1;
+  }
   fn down64(v: u32) -> u32 { return sar(v, 6); }
   proc add_span(a: u32, b: u32, w: u32) {      // from a to b, in parts of 64 of a dot
     let p: u32 = a >> 6;
@@ -480,28 +643,50 @@ extend windows_pc {
     for i: u32 in 0..TEXT { if i >= n { return w; } w = w + char_step(l, t[(s << 10) + from + i]) + dc_v(D_MORE); }
     return w;
   }
-  // Draws them with their upper left corner at x, y of the bitmap; steps: the address of how far each goes on, or 0.
+  // How far they go on in all, with `steps`, the address of how far each does, or 0.
+  fn steps_width(l: u32, s: u32, from: u32, n: u32, steps: u32) -> u32 {
+    if steps == 0 { return text_width(l, s, from, n); }
+    var w: u32 = 0;
+    var u: u32 = 0;
+    for i: u32 in 0..TEXT { if i >= n { return w; } let e: u16 = t[(s << 10) + from + i]; w = w + given_step(steps, u, e); u = u + text_units(e); }
+    return w;
+  }
+  // Draws them with their upper left corner at x, y of the bitmap.
   proc text_run(l: u32, s: u32, from: u32, n: u32, x: u32, y: u32, steps: u32) {
     let c: u32 = dc_v(D_TEXT);
     var a: u32 = x;
-    var w: u32 = 0;
-    for i: u32 in 0..TEXT { if i < n { w = w + (steps != 0 ? g32(steps + (i << 2)) : char_step(l, t[(s << 10) + from + i]) + dc_v(D_MORE)); } }
+    let w: u32 = steps_width(l, s, from, n, steps);
+    var u: u32 = 0;
     if dc_v(D_MODE) != 1 { start_fill(x, y, w, lk_rise[l] + lk_fall[l], dc_v(D_BACK), PATCOPY); }
     for i: u32 in 0..TEXT {
       if i < n {
-        let g: u32 = glyph_of(lk_face[l], t[(s << 10) + from + i]);
-        if t[(s << 10) + from + i] != 32 && faces_n != 0 {
+        let e: u16 = t[(s << 10) + from + i];
+        let g: u32 = letter_of(l, e);
+        if e != 32 && e != 0x3000 && faces_n != 0 {
           add_job(1 << J_SHAPE, drawn(), a, y + lk_rise[l], 0, 0, c);
-          job_more((l << 16) | g, 0, 0, 0, 0, 0);
+          job_more((l << 20) | g, 0, 0, 0, 0, 0);
         }
-        a = a + (steps != 0 ? g32(steps + (i << 2)) : step_of(l, g) + zext(lk_extra[l][1], 32) + dc_v(D_MORE));
+        a = a + (steps != 0 ? given_step(steps, u, e) : step_of(l, g) + zext(lk_extra[l][1], 32) + dc_v(D_MORE));
+        u = u + text_units(e);
       }
     }
     let thick: u32 = max(lk_em[l] >> 4, 1);
     if lk_extra[l][2] == 1 { start_fill(x, y + lk_rise[l] + thick, w, thick, c, PATCOPY); }
     if lk_extra[l][3] == 1 { start_fill(x, y + ((lk_rise[l] * 11) >> 4), w, thick, c, PATCOPY); }
   }
-  proc take_text(s: u32, p: u32, n: u32) { load_text_n(s, p, n, wide); if wide == 0 && n < TEXT && n != NEVER { tn[s] = min(n, tn[s]); } }
+  // The text of a call that draws or measures. Its bytes, if it has bytes, are in the code page of the font. The call counts in units of
+  // a byte or of 16 bits, and gives a step for each; a character of two bytes goes on by both.
+  reg text_page: u16;          // 0: 16 bits
+  proc take_text(s: u32, p: u32, n: u32) {
+    look_of(dc_v(D_FONT));
+    text_page = wide == 1 ? 0 : look_page(got);
+    load_text_of(s, p, n, text_page);
+  }
+  fn text_units(c: u16) -> u32 { return text_page == 932 && to_page(932, c) > 0xFF ? 2 : 1; }
+  fn given_step(steps: u32, u: u32, c: u16) -> u32 { return g32(steps + (u << 2)) + (text_units(c) == 2 ? g32(steps + (u << 2) + 4) : 0); }
+  // The character with number v in what a call asks for.
+  fn asked_letter(l: u32, v: u32) -> u16 { return wide == 1 ? v[15:0] : from_page(look_page(l), look_page(l) == 932 ? v[15:0] : v[15:0] & 0xFF); }
+  const PLAIN_GOTHIC: u8[10] = ["MS PGothic"];
   proc font_measures(p: u32) {         // a TEXTMETRIC at p
     look_of(dc_v(D_FONT));
     let l: u32 = got;
@@ -514,18 +699,19 @@ extend windows_pc {
     p32(p + 8, lk_fall[l]);
     p32(p + 12, inner);
     p32(p + 16, 0);
-    p32(p + 20, faces_n == 0 ? lk_em[l] >> 1 : (fa_mean[f] * lk_across[l] + 32768) >> 16);
-    p32(p + 24, lk_em[l]);
+    p32(p + 20, faces_n == 0 ? lk_em[l] >> 1 : (lk_extra[l][4] == 1 ? (lk_em[l] * 107 + 128) >> 8 : (fa_mean[f] * lk_across[l] + 32768) >> 16) + zext(lk_extra[l][1], 32));
+    p32(p + 24, (fa_japan[f] == 1 ? (lk_em[l] * 505 + 128) >> 8 : lk_em[l]) + zext(lk_extra[l][1], 32));
     p32(p + 28, fa_kind[f][0] == 1 || lk_extra[l][1] == 1 ? 700 : 400);
-    p32(p + 32, zext(lk_extra[l][1], 32));
     p32(p + 36, 96);
     p32(p + 40, 96);
-    put_char(q, 0, 32);
-    put_char(q, 1, 255);
-    put_char(q, 2, 31);
-    put_char(q, 3, 32);
+    let whole: u1 = fa_japan[f] & wide;
+    put_raw(q, 0, fa_japan[f] == 1 ? 0 : 32);
+    put_raw(q, 1, whole == 1 ? 0xFFEE : 255);
+    put_raw(q, 2, fa_japan[f] == 1 ? 1 : 31);
+    put_raw(q, 3, fa_japan[f] == 1 ? 2 : 32);
     let e: u32 = q + 4 * char_n();
     p8(e, fa_kind[f][1] == 1 ? 255 : 0);
-    p8(e + 3, fa_kind[f][3:2] == 2 ? 0x36 : (fa_kind[f][3:2] == 1 ? 0x17 : 0x27));
+    p8(e + 4, look_page(l) == 932 ? 128 : (lk_set[l] == 1 ? 0 : zext(lk_set[l], 32)));
+    p8(e + 3, fa_japan[f] == 1 ? (lk_extra[l][4] == 1 ? 0x27 : 0x36) : fa_kind[f][3:2] == 2 ? 0x36 : (fa_kind[f][3:2] == 1 ? 0x17 : 0x27));
   }
 }

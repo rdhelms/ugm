@@ -38,12 +38,13 @@ extend windows_pc {
   const C_GPLACE: u32 = 28;
   const C_GAUDIO: u32 = 29;
   const C_GWINDOW: u32 = 30;
-  const C_KINDS: u32 = 31;
+  const C_MPORT: u32 = 31;             // music.ugm
+  const C_KINDS: u32 = 32;
   const C_FIRST: u16[C_KINDS] = [0, DDraw_Compact, DDraw_Compact, Surface_AddAttachedSurface, Clipper_GetClipList, Palette_GetCaps, DSound_CreateSoundBuffer, Sound_GetCaps, Notify_SetNotificationPositions, DInput_CreateDevice, Device_GetCapabilities,
     D3_RegisterSoftwareDevice, D3Device_TestCooperativeLevel, D3Texture_GetDevice, D3Surface_GetDevice, D3Buffer_GetDevice, D3Buffer_GetDevice,
     MLoad_GetObject, MPerf_Init, MSeg_GetLength, MState_GetRepeats, MPath_GetObjectInPath, MObj_GetDescriptor, Music_EnumPort,
-    Graph_AddFilter, GControl_GetTypeInfoCount, GEvent_GetTypeInfoCount, GSeek_GetCapabilities, GPlace_GetTypeInfoCount, GAudio_GetTypeInfoCount, GWindow_GetTypeInfoCount];
-  const C_COUNT: u8[C_KINDS] = [0, 27, 27, 46, 6, 4, 9, 21, 1, 7, 24, 13, 94, 16, 8, 11, 11, 12, 50, 28, 7, 4, 3, 10, 15, 13, 13, 17, 15, 8, 43];
+    Graph_AddFilter, GControl_GetTypeInfoCount, GEvent_GetTypeInfoCount, GSeek_GetCapabilities, GPlace_GetTypeInfoCount, GAudio_GetTypeInfoCount, GWindow_GetTypeInfoCount, MPort_PlayBuffer];
+  const C_COUNT: u8[C_KINDS] = [0, 27, 27, 46, 6, 4, 9, 21, 1, 7, 24, 13, 94, 16, 8, 11, 11, 12, 50, 28, 7, 4, 3, 10, 15, 13, 13, 17, 15, 8, 43, 17];
   mem c_table: u32[C_KINDS];           // where the table of a kind lies, once one was made
   // The words of an object:
   const C_KIND: u32 = 4;
@@ -144,6 +145,7 @@ extend windows_pc {
           0xC87631F5 => { to = C_MPATH; }
           0xD2AC28B5 => { to = C_MOBJECT; }
           0x6536115A | 0x2D3629F7 => { to = C_MUSIC; }
+          0x08F2D8C9 => { to = C_MPORT; }
           _ => {}
         }
         if kind == C_GRAPH && graph_kind(id) != 0 {
@@ -309,9 +311,10 @@ extend windows_pc {
       DDraw_GetScanLine => { p32(arg(1), (view_t * (screen_h + 40)) / PICTURE_TICKS); give(0); }
       DDraw_GetVerticalBlankStatus => { p32(arg(1), view_t < 3000 ? 1 : 0); give(0); }
       DDraw_SetCooperativeLevel => {
+        if step == 1 { give(0); return; }
         dd_window = win_of(arg(1));
         dd_whole = arg(2)[0];
-        if dd_whole == 1 { cover_screen(); }
+        if dd_whole == 1 { cover_screen(); if dd_window != 0 && style(dd_window, WS_VISIBLE) == 0 { api2(ShowWindow, arg(1), 5, 1); return; } }
         give(0);
       }
       DDraw_SetDisplayMode | DDraw_SetDisplayMode1 => {
@@ -763,12 +766,12 @@ extend windows_pc {
         give(0);
       }
       DInput_EnumDevices => {
-        // Which kinds: all, a mouse, a keyboard; numbered differently in DirectInput 8.
+        // Which kinds: 0 all, 2 a mouse, 3 a keyboard; and in DirectInput 8, which calls those classes, also 0x12 and 0x13 of its kinds.
         if step == 0 { take_block(1104); k[1] = got; k[0] = 0; step = 1; return; }
         if step == 2 && result == 0 { k[0] = 2; }
         for i: u32 in 0..2 {
           let which: u32 = 1 - k[0];
-          if k[0] < 2 && !(arg(1) == 0 || (eight == 1 ? arg(1) == 4 || arg(1) == (which == 0 ? 0x13 : 0x12) : arg(1) == (which == 0 ? 3 : 2))) { k[0] = k[0] + 1; }
+          if k[0] < 2 && arg(1) != 0 && arg(1) != 3 - which && (eight == 0 || arg(1) != 0x13 - which) { k[0] = k[0] + 1; }
         }
         if k[0] >= 2 { free_block_at(k[1]); give(0); return; }
         describe_device(k[1], 1 - k[0], 1);

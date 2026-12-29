@@ -241,7 +241,7 @@ extend windows_pc {
         if i == MENU_ITEMS { give(0); return; }
         load_text(0, mi_text[i], 1);
         if arg(2) != 0 { store_text(0, arg(2), arg(3), wide); }
-        give(tn[0]);
+        give(given_n(0));
       }
       GetMenuItemID => { let i: u32 = item_at(m, arg(1)); give(i == MENU_ITEMS || mi_flags[i][4] == 1 ? NEVER : mi_id[i]); }
       GetMenuItemCount => { give(m == 0 ? NEVER : items_in(m)); }

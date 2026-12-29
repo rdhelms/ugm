@@ -5,6 +5,11 @@
       "url": "https://src.fedoraproject.org/repo/pkgs/liberation-fonts/liberation-fonts-ttf-2.1.5.tar.gz/sha512/b9f178fae43c9214ba6de36c6da613fcf59bd98084058afaaa9151d00f2406942bc360430be0a8f35ea6b5529146eef371c7cf75bdd7910403d449254f943fed/liberation-fonts-ttf-2.1.5.tar.gz",
       "bytes": 2385008,
       "sha256": "7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0"
+    },
+    "sazanami_fonts": {
+      "url": "https://src.fedoraproject.org/repo/pkgs/sazanami-fonts/sazanami-20061016.tar.bz2/b312f77829011547b19fc16956dc6f12/sazanami-20061016.tar.bz2",
+      "bytes": 8959133,
+      "sha256": "31d738456b2b2ffd5ebe6eb97623db179f54db25ade4bc168b92cd86ae75994c"
     }
   },
   "served": {
@@ -41,6 +46,162 @@
               ],
               "bytes": 4414,
               "sha256": "93fed46019c38bbe566b479d22148e2e8a1e85ada614accb0211c37b2c61c19b"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "japanese_fonts": {
+      "name": "Liberation Fonts 2.1.5 and Sazanami Gothic",
+      "about": "The fonts of the computer, with one for Japanese",
+      "file": {
+        "path": "liberation-and-sazanami-gothic.bin",
+        "from": "liberation_fonts",
+        "steps": [
+          {
+            "gzip": true
+          },
+          {
+            "append": "sazanami_fonts",
+            "steps": [
+              {
+                "bzip2": true
+              },
+              {
+                "tar": "sazanami-20061016/sazanami-gothic.ttf"
+              }
+            ]
+          }
+        ],
+        "bytes": 11943368,
+        "sha256": "d8ce3440adb69c0131c85e8cceacfe1b253ae094979bd974d49c8c88b8fd17fe"
+      },
+      "parts": [
+        {
+          "name": "Liberation Fonts",
+          "licence": "OFL-1.1",
+          "notice": "Liberation Fonts 2.1.5. Digitized data copyright (c) 2010 Google Corporation with Reserved Font Arimo, Tinos and Cousine. Copyright (c) 2012 Red Hat, Inc. with Reserved Font Name Liberation. Free under the SIL Open Font License, version 1.1 (its LICENSE), with no warranty. The fonts are as their makers published them.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "liberation_fonts",
+              "steps": [
+                {
+                  "gzip": true
+                },
+                {
+                  "tar": "liberation-fonts-ttf-2.1.5/LICENSE"
+                }
+              ],
+              "bytes": 4414,
+              "sha256": "93fed46019c38bbe566b479d22148e2e8a1e85ada614accb0211c37b2c61c19b"
+            }
+          ],
+          "source": []
+        },
+        {
+          "name": "Sazanami Gothic",
+          "licence": "BSD-3-Clause",
+          "notice": "Sazanami Gothic of 16 October 2006. Copyright (c) 1990-2003 Wada Laboratory, the University of Tokyo; copyright (c) 2003-2004 Electronic Font Open Laboratory (/efont/). All rights reserved. Free under the BSD 3-Clause License (its README, in Japanese and English), with no warranty. The letters made of dots in it are from the free fonts Shinonome, Ayu, Kappa, M+, Misaki and Oradano, whose own terms are here as well. The font is as its makers published it.",
+          "licence_files": [
+            {
+              "path": "sazanami/README",
+              "from": "sazanami_fonts",
+              "steps": [
+                {
+                  "bzip2": true
+                },
+                {
+                  "tar": "sazanami-20061016/README"
+                }
+              ],
+              "bytes": 7374,
+              "sha256": "a74b381afb202e5db3d481dab992243e62bdb70a16d3987d2480f25ad463fd3c"
+            },
+            {
+              "path": "sazanami/ayu.txt",
+              "from": "sazanami_fonts",
+              "steps": [
+                {
+                  "bzip2": true
+                },
+                {
+                  "tar": "sazanami-20061016/doc/ayu/README.txt"
+                }
+              ],
+              "bytes": 802,
+              "sha256": "9bf02869cbd54bbb659ac26947b1050c0e05b394a4cf88305b196a47b0261cd7"
+            },
+            {
+              "path": "sazanami/kappa.txt",
+              "from": "sazanami_fonts",
+              "steps": [
+                {
+                  "bzip2": true
+                },
+                {
+                  "tar": "sazanami-20061016/doc/kappa/README"
+                }
+              ],
+              "bytes": 24992,
+              "sha256": "b459fa3e206d544cad17186865c3953148e5c96ab24ff8040cf65d0f5e2453f2"
+            },
+            {
+              "path": "sazanami/misaki.txt",
+              "from": "sazanami_fonts",
+              "steps": [
+                {
+                  "bzip2": true
+                },
+                {
+                  "tar": "sazanami-20061016/doc/misaki/misakib8.txt"
+                }
+              ],
+              "bytes": 2799,
+              "sha256": "d43b8c769dd613a8ebc92110dc03f5babaddf22059f2a20286aac16965950089"
+            },
+            {
+              "path": "sazanami/mplus.txt",
+              "from": "sazanami_fonts",
+              "steps": [
+                {
+                  "bzip2": true
+                },
+                {
+                  "tar": "sazanami-20061016/doc/mplus/LICENSE_J"
+                }
+              ],
+              "bytes": 289,
+              "sha256": "9223208c5c02381199a391de55aa08b7e6f91a0c4077e65bc92d76347061016c"
+            },
+            {
+              "path": "sazanami/oradano.txt",
+              "from": "sazanami_fonts",
+              "steps": [
+                {
+                  "bzip2": true
+                },
+                {
+                  "tar": "sazanami-20061016/doc/oradano/README.txt"
+                }
+              ],
+              "bytes": 1658,
+              "sha256": "5ed1e7c02b657f6a316a300b7fccc33b356cfc02219c31a6367c3b8a843a4ea5"
+            },
+            {
+              "path": "sazanami/shinonome.txt",
+              "from": "sazanami_fonts",
+              "steps": [
+                {
+                  "bzip2": true
+                },
+                {
+                  "tar": "sazanami-20061016/doc/shinonome/LICENSE"
+                }
+              ],
+              "bytes": 659,
+              "sha256": "86fbc28a39b01c4c0368e60b5234508353e860aeb10786057bf8ceb9b280afda"
             }
           ],
           "source": []
@@ -94,6 +255,200 @@
         },
         "fonts": {
           "served": "liberation_fonts"
+        }
+      }
+    },
+    {
+      "name": "A Japanese program",
+      "about": "The same PC with the Windows of Japan, for a program that shows Japanese: its .exe file, or a .zip of the folder that holds it with the files beside it. Its letters come from a free font whose letters are as wide as those that such programs expect. Nothing of Windows itself is needed.",
+      "roots": [
+        "windows_pc"
+      ],
+      "root_by": [
+        {
+          "root": "windows_pc(LANGUAGE = 0x411)"
+        }
+      ],
+      "storages": {
+        "program": {
+          "given": "the program (.exe), or a .zip of its folder",
+          "known_by": [
+            {
+              "named": [
+                "*.exe"
+              ],
+              "holds": [
+                {
+                  "hex": "504500004c01",
+                  "at_least": 1,
+                  "range": [
+                    64,
+                    4096
+                  ]
+                },
+                {
+                  "hex": "82dc82b982f1",
+                  "at_least": 1
+                }
+              ]
+            },
+            {
+              "named": [
+                "*.exe"
+              ],
+              "holds": [
+                {
+                  "hex": "504500004c01",
+                  "at_least": 1,
+                  "range": [
+                    64,
+                    4096
+                  ]
+                },
+                {
+                  "hex": "7e305b309330",
+                  "at_least": 1
+                }
+              ]
+            },
+            {
+              "named": [
+                "*.exe"
+              ],
+              "holds": [
+                {
+                  "hex": "504500004c01",
+                  "at_least": 1,
+                  "range": [
+                    64,
+                    4096
+                  ]
+                },
+                {
+                  "hex": "826c8272208353",
+                  "at_least": 1
+                }
+              ]
+            },
+            {
+              "named": [
+                "*.exe"
+              ],
+              "holds": [
+                {
+                  "hex": "504500004c01",
+                  "at_least": 1,
+                  "range": [
+                    64,
+                    4096
+                  ]
+                },
+                {
+                  "hex": "826c827220826f",
+                  "at_least": 1
+                }
+              ]
+            },
+            {
+              "named": [
+                "*.zip"
+              ],
+              "zip_holds": {
+                "named": [
+                  "*.exe"
+                ],
+                "holds": [
+                  {
+                    "hex": "504500004c01",
+                    "at_least": 1,
+                    "range": [
+                      64,
+                      4096
+                    ]
+                  },
+                  {
+                    "hex": "82dc82b982f1",
+                    "at_least": 1
+                  }
+                ]
+              }
+            },
+            {
+              "named": [
+                "*.zip"
+              ],
+              "zip_holds": {
+                "named": [
+                  "*.exe"
+                ],
+                "holds": [
+                  {
+                    "hex": "504500004c01",
+                    "at_least": 1,
+                    "range": [
+                      64,
+                      4096
+                    ]
+                  },
+                  {
+                    "hex": "7e305b309330",
+                    "at_least": 1
+                  }
+                ]
+              }
+            },
+            {
+              "named": [
+                "*.zip"
+              ],
+              "zip_holds": {
+                "named": [
+                  "*.exe"
+                ],
+                "holds": [
+                  {
+                    "hex": "504500004c01",
+                    "at_least": 1,
+                    "range": [
+                      64,
+                      4096
+                    ]
+                  },
+                  {
+                    "hex": "826c8272208353",
+                    "at_least": 1
+                  }
+                ]
+              }
+            },
+            {
+              "named": [
+                "*.zip"
+              ],
+              "zip_holds": {
+                "named": [
+                  "*.exe"
+                ],
+                "holds": [
+                  {
+                    "hex": "504500004c01",
+                    "at_least": 1,
+                    "range": [
+                      64,
+                      4096
+                    ]
+                  },
+                  {
+                    "hex": "826c827220826f",
+                    "at_least": 1
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "fonts": {
+          "served": "japanese_fonts"
         }
       }
     }

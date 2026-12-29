@@ -44,6 +44,8 @@ extend windows_pc {
       gl_call();
     } else if call < FIRST_WINSPOOL {
       direct3d_call();
+    } else if call >= FIRST_MSVFW32 {
+      media_window_call();
     } else if call >= FIRST_MSACM32 {
       pack_call();
     } else {
@@ -99,9 +101,9 @@ extend windows_pc {
   fn max(a: u32, b: u32) -> u32 { return a > b ? a : b; }
   // Gives back text s in the room that the call has for it: its length, or, when it does not fit, the room that it needs.
   proc give_text(s: u32, p: u32, room: u32) {
-    if tn[s] >= room { give(tn[s] + 1); return; }
+    if given_n(s) >= room { give(given_n(s) + 1); return; }
     store_text(s, p, room, wide);
-    give(tn[s]);
+    give(given_n(s));
   }
   proc set_text8(s: u32, p: u32) { load_text(s, p, 0); }
 
@@ -114,13 +116,13 @@ extend windows_pc {
       for i: u32 in 0..32 { if API_TEXT[q + i] == 58 { add_words(s, W_DLL); return; } add_char(s, zext(API_TEXT[q + i], 16)); }
     }
   }
-  const WORDS_N: u32 = 311;
+  const WORDS_N: u32 = 321;
   const WORDS: u8[WORDS_N] = [
     "C:", 92, "WINDOWS", 92, "system32", 92, 0, ".dll", 0, "C:", 92, "WINDOWS", 0, "C:", 92, "WINDOWS", 92, "system32", 0, "C:", 92, 0, "FAT32", 0, "UGM", 0, "Player", 0, "TEMP", 0,
     "Sunday", 0, "Monday", 0, "Tuesday", 0, "Wednesday", 0, "Thursday", 0, "Friday", 0, "Saturday", 0,
     "January", 0, "February", 0, "March", 0, "April", 0, "May", 0, "June", 0, "July", 0, "August", 0, "September", 0, "October", 0,
     "November", 0, "December", 0, "A.D.", 0, "M/d/yyyy", 0, "dddd, MMMM d, yyyy", 0, "h:mm:ss tt", 0,
-    "playing", 0, "paused", 0, "stopped", 0, "true", 0, "milliseconds", 0
+    "playing", 0, "paused", 0, "stopped", 0, "true", 0, "milliseconds", 0, "not ready", 0
   ];
   const W_LIBRARIES: u32 = 0;
   const W_DLL: u32 = 1;
@@ -142,6 +144,7 @@ extend windows_pc {
   const W_STOPPED: u32 = 34;
   const W_TRUE: u32 = 35;
   const W_MILLISECONDS: u32 = 36;
+  const W_NOT_READY: u32 = 37;
   proc add_words(s: u32, n: u32) {      // the nth of WORDS
     var i: u32 = 0;
     var left: u32 = n;
@@ -182,7 +185,7 @@ extend windows_pc {
       GetModuleFileName => {
         module_text(0, arg(0) == 0 ? m_base[0] : arg(0));
         store_text(0, arg(1), arg(2), wide);
-        give(min(tn[0], arg(2)));
+        give(min(given_n(0), arg(2)));
       }
       GetProcAddress => {
         let h: u32 = arg(0);
@@ -211,7 +214,7 @@ extend windows_pc {
         give(0);
       }
       GetEnvironmentStrings | GetEnvironmentStringsEither => {
-        for i: u32 in 0..SETTINGS_N { p8(settings_at + i, zext(to_ansi(settings[i]), 32)); p16(settings_w + (i << 1), zext(settings[i], 32)); }
+        for i: u32 in 0..SETTINGS_N { p8(settings_at + i, zext(to_page(1252, settings[i]), 32)); p16(settings_w + (i << 1), zext(settings[i], 32)); }
         give(wide == 1 ? settings_w : settings_at);
       }
       FreeEnvironmentStrings => { give(1); }
@@ -384,7 +387,7 @@ extend windows_pc {
       72 => { add_number(0, h, min(n, 2)); }
       109 => { add_number(0, zext(c[47:32], 32), min(n, 2)); }
       115 => { add_number(0, zext(c[31:16], 32), min(n, 2)); }
-      116 => { add_char(0, h < 12 ? 65 : 80); if n > 1 { add_char(0, 77); } }
+      116 => { if spoken == JAPANESE { japan_text(0, h < 12 ? 0x28 : 0x29); return; } add_char(0, h < 12 ? 65 : 80); if n > 1 { add_char(0, 77); } }
       100 => { if n < 3 { add_number(0, zext(c[95:80], 32), n); } else { add_name(W_DAYS + zext(c[79:64], 32), n); } }
       77 => { if n < 3 { add_number(0, zext(c[111:96], 32), n); } else { add_name(W_MONTHS + zext(c[111:96], 32) - 1, n); } }
       121 => { if n < 3 { add_number(0, zext(c[127:112], 32) % 100, n); } else { add_number(0, zext(c[127:112], 32), 4); } }
@@ -392,6 +395,10 @@ extend windows_pc {
     }
   }
   proc add_name(word: u32, n: u32) {   // three letters of it, or all
+    if spoken == JAPANESE {
+      if word >= W_MONTHS { japan_text(0, (n == 3 ? 0x44 : 0x38) + word - W_MONTHS); } else { japan_text(0, (n == 3 ? 0x31 : 0x2A) + (word - W_DAYS + 6) % 7); }
+      return;
+    }
     let was: u32 = tn[0];
     add_words(0, word);
     if n == 3 { tn[0] = was + 3; }
@@ -444,9 +451,15 @@ extend windows_pc {
         give(0);
       }
       GetDateFormat | GetTimeFormat => {
-        // Without a form, those that a computer in the United States shows.
-        let c: u128 = arg(2) == 0 ? calendar(time_100ns()) : get_calendar(arg(2));
-        if arg(3) != 0 { load_text(1, arg(3), wide); } else { words(1, call == GetTimeFormat ? W_TIME : (arg(1)[1] == 1 ? W_LONG_DATE : W_DATE)); }
+        // Without a form, those that a computer in the language's country shows.
+        // The weekday is that of the date, whichever the program gives.
+        let given: u128 = arg(2) == 0 ? calendar(time_100ns()) : get_calendar(arg(2));
+        let c: u128 = day_there(given) == 1 ? calendar(from_calendar(given)) : given;
+        tn[1] = 0;
+        spoken = language_of(arg(0));
+        if arg(3) != 0 { load_text(1, arg(3), wide); }
+        else if spoken == JAPANESE { japan_text(1, call == GetTimeFormat ? 0x1003 : (arg(1)[1] == 1 ? 0x20 : 0x1F)); }
+        else { words(1, call == GetTimeFormat ? W_TIME : (arg(1)[1] == 1 ? W_LONG_DATE : W_DATE)); }
         tn[0] = 0;
         var i: u32 = 0;
         var quoted: u1 = 0;
@@ -461,7 +474,7 @@ extend windows_pc {
           }
         }
         if arg(5) != 0 { store_text(0, arg(4), arg(5), wide); }
-        give(tn[0] + 1);
+        give(given_n(0) + 1);
       }
       _ => { no_call(); }
     }

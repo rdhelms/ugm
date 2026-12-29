@@ -597,9 +597,9 @@ extend windows_pc {
       WM_GETTEXT => {
         window_text(0, w);
         store_text(0, lp, wp, wide);
-        give(wp == 0 ? 0 : min(tn[0], wp - 1));
+        give(wp == 0 ? 0 : min(given_n(0), wp - 1));
       }
-      WM_GETTEXTLENGTH => { window_text(0, w); give(tn[0]); }
+      WM_GETTEXTLENGTH => { window_text(0, w); give(given_n(0)); }
       WM_NCCALCSIZE => {        // the rectangle of a window becomes that of its own area
         let e: u32 = edge_of(w_style[w], w_ex[w]);
         put_rect(lp, g32(lp) + w_cx[w], g32(lp + 4) + w_cy[w], g32(lp + 8) - e, g32(lp + 12) - e);

@@ -215,9 +215,9 @@ extend windows_pc {
     look_of(dc_v(D_FONT));
     let l: u32 = got;
     let c: u32 = arg(1) + k[0];
-    let c16: u16 = wide == 1 ? c[15:0] : from_ansi(c[7:0]);
+    let c16: u16 = asked_letter(l, c);
     let far_n: u32 = char_step(l, c16);
-    find_glyph(l, glyph_of(lk_face[l], c16));
+    find_glyph(l, letter_of(l, c16));
     let g: u32 = got;
     let w: u32 = gl_w[g];
     let h: u32 = gl_h[g];

@@ -118,8 +118,8 @@ extend windows_pc {
       crt__strlwr | crt__strupr => {
         for i: u32 in 0..TEXT_MOST {
           let c: u32 = char_raw(p, i);
-          let e: u16 = from_ansi(c[7:0]);
-          let d: u32 = every_letter == 1 && wide == 0 ? zext(to_ansi(call == crt__strlwr ? lower(e) : upper(e)), 32) : (call == crt__strlwr ? c_lower(c) : c_upper(c));
+          let e: u16 = from_page(1252, c[15:0] & 0xFF);
+          let d: u32 = every_letter == 1 && wide == 0 ? zext(to_page(1252, call == crt__strlwr ? lower(e) : upper(e)), 32) : (call == crt__strlwr ? c_lower(c) : c_upper(c));
           if c == 0 { give(p); return; }
           if c != d { put_raw(p, i, d); }
         }

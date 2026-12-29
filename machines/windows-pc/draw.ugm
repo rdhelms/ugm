@@ -477,7 +477,7 @@ extend windows_pc {
         for i: u32 in 0..5 { p32(p + (i << 2), arg(i)); }
         for i: u32 in 0..8 { p8(p + 20 + i, arg(5 + i)); }
         load_text(0, arg(13), wide);
-        store_text(0, p + 28, 32, 0);
+        store_text(0, p + 28, 32, 1);
         make_object(O_FONT, p, 0, 0);
         give(got);
       }
@@ -486,7 +486,7 @@ extend windows_pc {
         let p: u32 = got;
         for i: u32 in 0..7 { p32(p + (i << 2), g32(h + (i << 2))); }
         load_text(0, h + 28, wide);
-        store_text(0, p + 28, 32, 0);
+        store_text(0, p + 28, 32, 1);
         make_object(O_FONT, p, 0, 0);
         give(got);
       }
@@ -497,12 +497,20 @@ extend windows_pc {
         look_of(dc_v(D_FONT));
         let l: u32 = got;
         let to: u32 = call == GetTextExtentExPoint ? arg(6) : arg(3);
-        p32(to, text_width(l, 0, 0, min(arg(2), tn[0])));
+        p32(to, text_width(l, 0, 0, tn[0]));
         p32(to + 4, lk_rise[l] + lk_fall[l]);
         if call == GetTextExtentExPoint {
           var w: u32 = 0;
           var fit: u32 = 0;
-          for i: u32 in 0..TEXT { if i < tn[0] { w = w + char_step(l, t[i]) + dc_v(D_MORE); if arg(5) != 0 { p32(arg(5) + (i << 2), w); } if w <= arg(3) { fit = i + 1; } } }
+          var u: u32 = 0;
+          for i: u32 in 0..TEXT {
+            if i < tn[0] {
+              w = w + char_step(l, t[i]) + dc_v(D_MORE);
+              let has_room: u1 = w <= arg(3) || arg(4) == 0;       // a program that does not ask how many fit gets all
+              for m: u32 in 0..2 { if m < text_units(t[i]) { if arg(5) != 0 && has_room == 1 { p32(arg(5) + (u << 2), w); } u = u + 1; } }
+              if has_room == 1 { fit = u; }
+            }
+          }
           p32_if(arg(4), fit);
         }
         give(1);
@@ -510,9 +518,13 @@ extend windows_pc {
       GetTextMetrics => { dc = context_of(h); font_measures(arg(1)); give(1); }
       GetTextFace => {
         let p: u32 = o[object_at(dcs[context_of(h) + D_FONT]) << 3];
-        load_text(0, p + 28, 0);
+        load_text(0, p + 28, 1);
+        if tn[0] == 0 {              // of a font without a name, that of the one that stands for it
+          look_of(dcs[context_of(h) + D_FONT]);
+          if fa_japan[lk_face[got]] == 1 { for i: u32 in 0..10 { add_char(0, zext(PLAIN_GOTHIC[i], 16)); } }
+        }
         if arg(2) != 0 { store_text(0, arg(2), arg(1), wide); }
-        give(tn[0]);
+        give(given_n(0));
       }
       GetCharWidth | GetCharWidth32 | GetCharABCWidths => {
         dc = context_of(h);
@@ -520,7 +532,7 @@ extend windows_pc {
         let l: u32 = got;
         for i: u32 in 0..1024 {
           if arg(1) + i <= arg(2) {
-            let c: u16 = wide == 1 ? (arg(1) + i)[15:0] : from_ansi((arg(1) + i)[7:0]);
+            let c: u16 = asked_letter(l, arg(1) + i);
             if call == GetCharABCWidths {
               p32(arg(3) + i * 12, 0);
               p32(arg(3) + i * 12 + 4, char_step(l, c));
@@ -656,7 +668,7 @@ extend windows_pc {
         n = wide == 1 ? 92 : 60;
         if p != 0 {
           for l: u32 in 0..7 { p32(p + (l << 2), g32(o[i] + (l << 2))); }
-          load_text(0, o[i] + 28, 0);
+          load_text(0, o[i] + 28, 1);
           store_text(0, p + 28, 32, wide);
         }
       }
@@ -755,12 +767,12 @@ extend windows_pc {
     let ex: u1 = call == ExtTextOut;
     draw_on(arg(0));
     take_text(0, ex == 1 ? arg(5) : arg(3), ex == 1 ? arg(6) : arg(4));
-    let n: u32 = min(tn[0], ex == 1 ? arg(6) : arg(4));
+    let n: u32 = tn[0];
     look_of(dc_v(D_FONT));
     let l: u32 = got;
     let steps: u32 = ex == 1 ? arg(7) : 0;
     let how: u32 = dc_v(D_ALIGN);
-    let whole: u32 = n == 0 ? 0 : text_width(l, 0, 0, n);
+    let whole: u32 = n == 0 ? 0 : steps_width(l, 0, 0, n, steps);
     var x: u32 = px(arg(1));
     var y: u32 = py(arg(2));
     if how[0] == 1 { x = px(dc_v(D_CX)); y = py(dc_v(D_CY)); }
@@ -784,7 +796,7 @@ extend windows_pc {
     dc = context_of(arg(0));
     look_of(dc_v(D_FONT));
     let l: u32 = got;
-    let g: u32 = kind[7] == 1 ? arg(1) : glyph_of(lk_face[l], wide == 1 ? arg(1)[15:0] : from_ansi(arg(1)[7:0]));
+    let g: u32 = kind[7] == 1 ? (lk_face[l] << 16) | (arg(1) & 0xFFFF) : letter_of(l, asked_letter(l, arg(1)));
     find_glyph(l, g);
     let i: u32 = got;
     let p: u32 = arg(3);
@@ -819,12 +831,19 @@ extend windows_pc {
     }
     give(row * h);
   }
-  const FAMILIES: u8[119] = ["Arial;Courier New;Times New Roman;MS Sans Serif;Verdana;Tahoma;Fixedsys;System;Terminal;MS Gothic;MS PGothic;MS Mincho;"];
+  const FAMILIES: u8[143] = ["Arial;Courier New;Times New Roman;MS Sans Serif;Verdana;Tahoma;Fixedsys;System;Terminal;MS Gothic;MS PGothic;MS UI Gothic;MS Mincho;MS PMincho;"];
+  const LATIN_N: u32 = 88;          // before the fonts of Japanese, whose names in Japan are:
+  const NAMES_JAPAN: u16[43] = [
+    0xFF2D, 0xFF33, 0x20, 0x30B4, 0x30B7, 0x30C3, 0x30AF, 0x3B, 0xFF2D, 0xFF33, 0x20, 0xFF30, 0x30B4, 0x30B7, 0x30C3, 0x30AF, 0x3B,
+    0x4D, 0x53, 0x20, 0x55, 0x49, 0x20, 0x47, 0x6F, 0x74, 0x68, 0x69, 0x63, 0x3B, 0xFF2D, 0xFF33, 0x20, 0x660E, 0x671D, 0x3B, 0xFF2D,
+    0xFF33, 0x20, 0xFF30, 0x660E, 0x671D, 0x3B
+  ];
   proc list_fonts() {
     let ex: u1 = call == EnumFontFamiliesEx;
     let f: u32 = ex == 1 ? arg(2) : arg(2);
     if step == 0 {
       k[0] = 0;
+      k[3] = 0;
       take_block(420);
       k[1] = got;
       tn[1] = 0;
@@ -837,16 +856,27 @@ extend windows_pc {
     } else {
       // The next name of the list.
       tn[0] = 0;
-      for i: u32 in 0..32 { if k[0] < 119 { if FAMILIES[k[0]] != 59 { add_char(0, zext(FAMILIES[k[0]], 16)); k[0] = k[0] + 1; } } }
+      let japan: u1 = k[0] >= LATIN_N;
+      for i: u32 in 0..32 { if k[0] < 143 { if FAMILIES[k[0]] != 59 { add_char(0, zext(FAMILIES[k[0]], 16)); k[0] = k[0] + 1; } } }
       k[0] = k[0] + 1;
       if tn[0] == 0 { free_block_at(k[1]); give(1); return; }
-      if k[2] != 0 && k[2] != text_sum(0) { return; }
+      var asked_for: u1 = k[2] == 0 || k[2] == text_sum(0);
+      let mono: u1 = t[4] != 80 && t[4] != 85 && t[3] != 80 && t[3] != 85;
+      if japan == 1 && language == JAPANESE {
+        tn[0] = 0;
+        for i: u32 in 0..16 { if k[3] < 43 { if NAMES_JAPAN[k[3]] != 59 { add_char(0, NAMES_JAPAN[k[3]]); k[3] = k[3] + 1; } } }
+        k[3] = k[3] + 1;
+        if k[2] == text_sum(0) { asked_for = 1; }
+      }
+      let set: u32 = ex == 1 ? g8(arg(1) + 23) : 1;
+      if asked_for == 0 || (set == 128 && japan == 0) { return; }
       let p: u32 = k[1];
       for i: u32 in 0..105 { p32(p + (i << 2), 0); }
       p32(p, 16);
       p32(p + 4, 7);
       p32(p + 16, 400);
-      p8(p + 27, 0x22);
+      p8(p + 27, japan == 1 && mono == 1 ? 0x31 : 0x22);
+      if japan == 1 { p8(p + 23, 128); }
       store_text(0, p + 28, 32, wide);
       store_text(0, p + 28 + 32 * char_n(), 64, wide);
       let m: u32 = p + 350;

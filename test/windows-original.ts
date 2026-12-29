@@ -13,6 +13,7 @@ import { DIRECT3D } from '../checks/windows-d3d-cases.ts';
 import { TOLD as DIRECT3D_TOLD } from '../checks/windows-d3d-results.ts';
 import { OPENGL } from '../checks/windows-gl-cases.ts';
 import { TOLD as OPENGL_TOLD } from '../checks/windows-gl-results.ts';
+import { FONTS } from '../checks/windows-japanese-cases.ts';
 import { lessened, lines, toldOnWindows } from '../checks/windows-pictures.ts';
 import { libraries, OUT, type Program, type Sheet } from '../checks/windows-program.ts';
 import { resultsOf } from '../checks/windows-recorded.ts';
@@ -44,7 +45,7 @@ async function told(sheet: Sheet, others: (p: Program, told: Uint8Array) => stri
 }
 
 const results: typeof RESULTS = {};
-for (const sheet of SHEETS) {
+for (const sheet of [...SHEETS, FONTS]) {
   const is = await told(sheet, (p, told) => {
     const got = resultsOf(p, told);
     return p.cases.filter((_, i) => got[i] === null || got[i] !== RESULTS[sheet.name][i]).map((c) => c.name);

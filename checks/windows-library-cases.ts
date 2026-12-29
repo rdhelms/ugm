@@ -292,4 +292,61 @@ const processor: Sheet = {
   },
 };
 
-export const LIBRARY: Sheet[] = [strings, numbers, values, mathematics, libraryFiles, times, processor];
+// MMX and CMPXCHG8B, which programs may use when CPUID tells of them.
+const packed: Sheet = {
+  name: 'instructions of the Pentium II',
+  make(p) {
+    const c = chance(43);
+    const [corners, any] = [[0, 0xFFFFFFFF, 0x80008000, 0x7FFF7FFF, 0x80808080, 0x7F7F7F7F, 0x00010001, 0x80000000, 0x01020304], () => c.below(0x10000) * 0x10000 + c.below(0x10000)];
+    const numbers = Array.from({ length: 24 }, (_, i) => Array.from({ length: 4 }, () => (i < 12 ? c.one(corners) : any())));
+    const tellOf = (at: number, a: number[], b: number[]): void => { p.call(at, a[0], a[1], b[0], b[1], p.tell(8)); };
+    // movq mm0, [esp + 4]; movq mm1, [esp + 12]; the instruction; mov eax, [esp + 20]; movq [eax], mm0; emms; ret
+    const two = (...code: number[]): number => p.routine(0x0F, 0x6F, 0x44, 0x24, 0x04, 0x0F, 0x6F, 0x4C, 0x24, 0x0C, ...code, 0x8B, 0x44, 0x24, 0x14, 0x0F, 0x7F, 0x00, 0x0F, 0x77, 0xC3);
+    const OPS = [0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6B, 0x6F, 0x74, 0x75, 0x76, 0xD5, 0xD8, 0xD9, 0xDB, 0xDC, 0xDD, 0xDF, 0xE5, 0xE8, 0xE9, 0xEB, 0xEC, 0xED, 0xEF, 0xF5, 0xF8, 0xF9, 0xFA, 0xFC, 0xFD, 0xFE];
+    for (const op of OPS) {
+      const [plain, near] = [two(0x0F, op, 0xC1), two(0x0F, op, 0x44, 0x24, 0x0C)];  // the second from a register, and from memory
+      for (const v of numbers) { tellOf(plain, v, v.slice(2)); tellOf(near, v.slice(2), v); }
+      p.end(`0F ${op.toString(16).toUpperCase()}`);
+    }
+    for (const op of [0xD1, 0xD2, 0xD3, 0xE1, 0xE2, 0xF1, 0xF2, 0xF3]) {
+      const shift = two(0x0F, op, 0xC1);
+      for (const [i, v] of numbers.entries()) tellOf(shift, v, i < 20 ? [i * 4 % 67, 0] : [1, i]);
+      p.end(`0F ${op.toString(16).toUpperCase()}, by a register`);
+    }
+    for (const [op, kinds] of [[0x71, [2, 4, 6]], [0x72, [2, 4, 6]], [0x73, [2, 6]]] as const) for (const kind of kinds) {
+      for (const n of [0, 1, 7, 15, 16, 31, 32, 33, 63, 64, 255]) { const shift = two(0x0F, op, 0xC0 + kind * 8, n); for (const v of numbers.slice(9, 15)) tellOf(shift, v, v.slice(2)); }
+      p.end(`0F ${op.toString(16).toUpperCase()} /${kind}, by a number`);
+    }
+    // mov ecx, [esp + 4]; movd mm3, ecx; movq mm2, mm3; movd eax, mm2; ret, with the 32 bits above those it moves
+    p.value(p.routine(0x8B, 0x4C, 0x24, 0x04, 0x0F, 0x6E, 0xD9, 0x0F, 0x6F, 0xD3, 0x0F, 0x7E, 0xD0, 0x0F, 0x77, 0xC3), 0x89ABCDEF);
+    p.call(two(0x0F, 0x6E, 0x44, 0x24, 0x0C), 1, 2, 0x89ABCDEF, 4, p.tell(8));
+    p.end('MOVD');
+    // The registers are those of the floating-point unit: fninit; fld1; fld1; movq mm3, [esp + 4]; fnstenv [mem]; the words of its
+    // state and its tags; emms; again; and MM0 as a number of 80 bits.
+    const env = p.space(32);
+    const at = [0, 8, 16, 24].map((b) => (env >>> b) & 255);
+    const state = (...code: number[]): number => p.routine(0xDB, 0xE3, 0xD9, 0xE8, 0xD9, 0xE8, 0x0F, 0x6F, 0x44, 0x24, 0x04, ...code, 0xC3);
+    p.call(state(0xD9, 0x35, ...at, 0x0F, 0x77), 5, 6);
+    p.copy(env + 4, 2);
+    p.copy(env + 8, 2);
+    p.call(state(0x0F, 0x77, 0xD9, 0x35, ...at), 5, 6);
+    p.copy(env + 4, 2);
+    p.copy(env + 8, 2);
+    p.call(state(0xDB, 0x3D, ...at, 0x0F, 0x77), 0x12345678, 0x9ABCDEF0);
+    p.copy(env, 10);
+    p.end('EMMS and the floating-point unit');
+    // push ebx; push esi; xor esi, esi; mov esi, [esp + 12]; mov eax, edx, ebx and ecx, [esp + 16] to [esp + 28]; cmpxchg8b [esi];
+    // pushfd; pop ecx; mov esi, [esp + 32]; mov [esi], eax; mov [esi + 4], edx; and ecx, 0x8D5; mov [esi + 8], ecx; pop esi; pop ebx; ret
+    const exchange = p.routine(0x53, 0x56, 0x31, 0xF6, 0x8B, 0x74, 0x24, 0x0C, 0x8B, 0x44, 0x24, 0x10, 0x8B, 0x54, 0x24, 0x14, 0x8B, 0x5C, 0x24, 0x18, 0x8B, 0x4C, 0x24, 0x1C, 0x0F, 0xC7, 0x0E,
+      0x9C, 0x59, 0x8B, 0x74, 0x24, 0x20, 0x89, 0x06, 0x89, 0x56, 0x04, 0x81, 0xE1, 0xD5, 0x08, 0x00, 0x00, 0x89, 0x4E, 0x08, 0x5E, 0x5B, 0xC3);
+    for (const [low, high] of [[1, 2], [1, 3], [0, 2], [7, 7]]) {
+      const there = p.space(8);
+      p.put(there, words(1, 2));
+      p.call(exchange, there, low, high, 0x11111111, 0x22222222, p.tell(12));
+      p.copy(there, 8);
+    }
+    p.end('CMPXCHG8B');
+  },
+};
+
+export const LIBRARY: Sheet[] = [strings, numbers, values, mathematics, libraryFiles, times, processor, packed];

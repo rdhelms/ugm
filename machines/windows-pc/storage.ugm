@@ -341,10 +341,10 @@ extend windows_pc {
         full_path(1);
         drive_as_written();
         if tn[0] > 1 && tn[1] > 3 && (t[tn[0] - 1] == 92 || t[tn[0] - 1] == 47) { add_char(1, 92); }
-        if arg(3) != 0 && tn[1] < arg(1) {
+        if arg(3) != 0 && given_n(1) < arg(1) {
           var from: u32 = 0;
           for i: u32 in 0..TEXT { if i < tn[1] { if t[TEXT + i] == 92 { from = i + 1; } } }
-          p32(arg(3), from == tn[1] ? 0 : arg(2) + from * char_n());
+          p32(arg(3), from == tn[1] ? 0 : arg(2) + given_part(1, from) * char_n());
         }
         give_text(1, arg(2), arg(1));
       }
@@ -422,12 +422,12 @@ extend windows_pc {
   proc full_path(s: u32) {     // text s is the path that was made, with its drive
     tn[s] = 0;
     add_words(s, W_DRIVE);
-    for i: u32 in 0..256 { if i < path_n { add_char(s, zext(path[i], 16)); } }
+    for i: u32 in 0..256 { if i < path_n { add_char(s, path[i]); } }
   }
   fn within(i: u32, f: u32) -> u1 {    // file i lies in folder f
     let n: u32 = zext(f_name_n[f], 32);
     if names[f_name[i] + n] != 92 { return 0; }
-    for j: u32 in 0..256 { if j < n { if upper8(names[f_name[i] + j]) != upper8(names[f_name[f] + j]) { return 0; } } }
+    for j: u32 in 0..256 { if j < n { if upper(names[f_name[i] + j]) != upper(names[f_name[f] + j]) { return 0; } } }
     return 1;
   }
   proc remove_file() {         // that with the path that was made: got is 1, or the reason why not
@@ -502,8 +502,8 @@ extend windows_pc {
     }
   }
 
-  // Looking through a folder. The block that h_b of the handle names has the folder, 256 bytes with its length first, and
-  // then the pattern with 16 bits a character. h_a is the last that was given: 0 none, 1 ".", 2 "..", or a file's number + 3.
+  // Looking through a folder. The block that h_b of the handle names has the pattern, and 520 bytes on the length of the folder and
+  // then the folder, all with 16 bits a character. h_a is the last that was given: 0 none, 1 ".", 2 "..", or a file's number + 3.
   proc find_first(p: u32) {    // got: the handle, or NEVER with the reason in `open_error`
     load_text(0, arg(0), wide);
     // The last part is the pattern.
@@ -514,11 +514,11 @@ extend windows_pc {
     tn[0] = from;
     make_path(0);
     if is_folder() == 0 || tn[1] == 0 { open_error = ERR_NO_PATH; got = NEVER; return; }
-    take_block(256 + 520);
+    take_block(520 + 514);
     let b: u32 = got;
-    p8(b, path_n);
-    for i: u32 in 0..255 { if i < path_n { p8(b + 1 + i, zext(path[i], 32)); } }
-    store_text(1, b + 256, 260, 1);
+    p16(b + 520, path_n);
+    for i: u32 in 0..256 { if i < path_n { p16(b + 522 + (i << 1), zext(path[i], 32)); } }
+    store_text(1, b, 260, 1);
     make_thing(H_FIND, 0, b, 0);
     let h: u32 = got;
     h_uses[h >> 2] = 0;
@@ -540,17 +540,17 @@ extend windows_pc {
     for l: u32 in 0..256 {
       if l >= bn { return 0; }
       if l >= an { return 1; }
-      let x: u8 = upper8(names[a + l]);
-      let y: u8 = upper8(names[b + l]);
+      let x: u16 = upper(names[a + l]);
+      let y: u16 = upper(names[b + l]);
       if x != y { return x < y; }
     }
     return 0;
   }
   proc find_more(i: u32, p: u32) {     // got: there is another
     let b: u32 = h_b[i];
-    load_text(2, b + 256, 1);
-    path_n = g8(b);
-    for j: u32 in 0..255 { if j < path_n { path[j] = g8(b + 1 + j)[7:0]; } }
+    load_text(2, b, 1);
+    path_n = g16(b + 520);
+    for j: u32 in 0..256 { if j < path_n { path[j] = g16(b + 522 + (j << 1))[15:0]; } }
     path_good = 1;
     got = 1;
     let all: u1 = t[TEXT * 2] == 42 && (tn[2] == 1 || (tn[2] == 3 && t[TEXT * 2 + 2] == 42));
@@ -568,7 +568,7 @@ extend windows_pc {
       if f < files_n && f != last && zext(f_name_n[f], 32) > path_n {
         if name_from(f) == (path_n == 0 ? 0 : path_n + 1) {
           var same: u1 = 1;
-          for j: u32 in 0..256 { if j < path_n && same == 1 { if upper8(names[f_name[f] + j]) != upper8(path[j]) { same = 0; } } }
+          for j: u32 in 0..256 { if j < path_n && same == 1 { if upper(names[f_name[f] + j]) != upper(path[j]) { same = 0; } } }
           if same == 1 && matches(f, 2) == 1 {
             if last == FILES_N || name_before(last, f) == 1 {
               if best == FILES_N || name_before(f, best) == 1 { best = f; }
@@ -581,7 +581,7 @@ extend windows_pc {
     h_a[i] = best + 3;
     tn[3] = 0;
     let from: u32 = f_name[best] + name_from(best);
-    for j: u32 in 0..256 { if from + j < f_name[best] + zext(f_name_n[best], 32) { add_char(3, zext(names[from + j], 16)); } }
+    for j: u32 in 0..256 { if from + j < f_name[best] + zext(f_name_n[best], 32) { add_char(3, names[from + j]); } }
     store_found(p, zext(f_kind[best], 32), best, f_size[best]);
     got = 1;
   }
@@ -608,10 +608,17 @@ extend windows_pc {
   reg ini_end: u32;            // after the last line of the section that is not empty
   fn blank(c: u8) -> u1 { return c == 32 || c == 9; }
   fn same_words(a: u32, n: u32, s: u32) -> u1 {
-    if n != tn[s] { return 0; }
-    for i: u32 in 0..TEXT { if i < n { if upper(from_ansi(disk[a + i])) != upper(t[(s << 10) + i]) { return 0; } } }
-    return 1;
+    var q: u32 = 0;
+    for i: u32 in 0..TEXT {
+      if q >= n || i >= tn[s] { return q >= n && i == tn[s]; }
+      if upper(disk_letter(a + q, n - q)) != upper(t[(s << 10) + i]) { return 0; }
+      q = q + disk_letter_n(a + q, n - q);
+    }
+    return 0;
   }
+  // The character at byte a of the disk, where n bytes of a text are left, and how many bytes it has.
+  fn disk_letter_n(a: u32, n: u32) -> u32 { return n > 1 && leads(ansi_page(), zext(disk[a], 32)) == 1 ? 2 : 1; }
+  fn disk_letter(a: u32, n: u32) -> u16 { return from_page(ansi_page(), disk_letter_n(a, n) == 2 ? cat(disk[a], disk[a + 1]) : zext(disk[a], 16)); }
   proc ini_find(f: u32) {
     var a: u32 = f_at[f];
     let end: u32 = a + f_size[f];
@@ -679,7 +686,15 @@ extend windows_pc {
           for i: u32 in 0..256 { if b + n < e { if disk[b + n] != (head == 1 ? 93 : 61) { n = n + 1; } } }
           if head == 1 { inside = same_words(b, n, 1); }
           if (head == 1 && keys_of == 0) || (head == 0 && keys_of == 1 && inside == 1) {
-            for i: u32 in 0..256 { if i <= n && q + 2 < room { store_char(p, q, i == n ? 0 : from_ansi(disk[b + i])); q = q + 1; } }
+            var i: u32 = 0;
+            for j: u32 in 0..256 {
+              if i <= n && q + 3 < room {
+                let c: u16 = i == n ? 0 : disk_letter(b + i, n - i);
+                store_char(p, q, c);
+                q = q + units_of(c);
+                i = i + disk_letter_n(b + i, n - i);
+              }
+            }
           }
         }
       }
@@ -688,8 +703,16 @@ extend windows_pc {
     if q == 0 && room > 1 { store_char(p, 1, 0); }
     got = q;
   }
-  proc store_char(p: u32, i: u32, c: u16) { if wide == 1 { p16(p + (i << 1), zext(c, 32)); } else { p8(p + i, zext(to_ansi(c), 32)); } }
-  fn char_at(p: u32, i: u32) -> u16 { return wide == 1 ? g16(p + (i << 1))[15:0] : from_ansi(g8(p + i)[7:0]); }
+  // The texts of a call character by character. A place i in such a text is counted in characters of 16 bits, or in bytes; a character may
+  // take two of these.
+  fn char_at(p: u32, i: u32) -> u16 { return wide == 1 ? g16(p + (i << 1))[15:0] : letter_at(ansi_page(), p + i, 2); }
+  fn units_at(p: u32, i: u32) -> u32 { return wide == 1 ? 1 : letter_n(ansi_page(), p + i, 2); }
+  fn units_of(c: u16) -> u32 { return wide == 0 && to_page(ansi_page(), c) > 0xFF ? 2 : 1; }
+  proc store_char(p: u32, i: u32, c: u16) {
+    if wide == 1 { p16(p + (i << 1), zext(c, 32)); return; }
+    let d: u16 = to_page(ansi_page(), c);
+    if d > 0xFF { p8(p + i, zext(d[15:8], 32)); p8(p + i + 1, zext(d[7:0], 32)); } else { p8(p + i, zext(d, 32)); }
+  }
   proc ini_path(p: u32) {      // a file that has no folder lies in Windows' own
     load_text(0, p, wide);
     var far: u1 = 0;
@@ -737,7 +760,8 @@ extend windows_pc {
     if k[0] != FILES_N { ini_find(k[0]); }
     tn[3] = 0;
     if ini_to != NEVER {
-      for i: u32 in 0..TEXT { if ini_from + i < ini_to { add_char(3, from_ansi(disk[ini_from + i])); } }
+      var a: u32 = ini_from;
+      for i: u32 in 0..TEXT { if a < ini_to { add_char(3, disk_letter(a, ini_to - a)); a = a + disk_letter_n(a, ini_to - a); } }
     }
     if number == 1 {
       give(ini_to == NEVER ? arg(2) : number_of(3));
@@ -748,7 +772,7 @@ extend windows_pc {
       for i: u32 in 0..64 { if tn[3] != 0 { if t[TEXT * 3 + tn[3] - 1] == 32 { tn[3] = tn[3] - 1; } } }
     }
     store_text(3, arg(3), arg(4), wide);
-    give(arg(4) == 0 ? 0 : min(tn[3], arg(4) - 1));
+    give(arg(4) == 0 ? 0 : min(given_n(3), arg(4) - 1));
   }
   proc write_setting() {
     match step {
@@ -800,14 +824,24 @@ extend windows_pc {
           for i: u32 in 0..TEXT { if i < tn[4] { add_char(3, t[TEXT * 4 + i]); } }
           add_char(3, 13); add_char(3, 10);
         }
-        let n: u32 = tn[3];
+        let page: u16 = ansi_page();
+        var n: u32 = 0;
+        for i: u32 in 0..TEXT { if i < tn[3] { n = n + (to_page(page, t[TEXT * 3 + i]) > 0xFF ? 2 : 1); } }
         let tail: u32 = end - to;
         if from + n > to {
           for i: u32 in 0..1048576 { if i < tail { disk[from + n + tail - 1 - i] = disk[to + tail - 1 - i]; } }
         } else {
           for i: u32 in 0..1048576 { if i < tail { disk[from + n + i] = disk[to + i]; } }
         }
-        for i: u32 in 0..TEXT { if i < n { disk[from + i] = to_ansi(t[TEXT * 3 + i]); } }
+        var a: u32 = from;
+        for i: u32 in 0..TEXT {
+          if i < tn[3] {
+            let c: u16 = to_page(page, t[TEXT * 3 + i]);
+            if c > 0xFF { disk[a] = c[15:8]; a = a + 1; }
+            disk[a] = c[7:0];
+            a = a + 1;
+          }
+        }
         f_size[f] = from + n + tail - f_at[f];
         keep(f, 0);
         give(1);
