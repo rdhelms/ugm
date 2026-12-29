@@ -1,0 +1,17 @@
+// An SH-4 of which the check answers every request: its pages hold no memory but the main memory.
+
+component sh4_bench {
+  in data: u64;
+  inst cpu: sh4(STEPS = 1);
+
+  comb {
+    cpu.reset = 0;
+    cpu.irl = 0;
+    cpu.nmi = 0;
+    cpu.port_a = 0;
+    cpu.din = data;
+    cpu.ready = 1;
+    cpu.units = 0;
+    cpu.units_to = 0;
+  }
+}

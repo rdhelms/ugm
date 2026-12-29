@@ -260,6 +260,7 @@ export const MACHINES = [
   'seta',
   'sg1000',
   'sh2',
+  'sh4',
   'sid',
   'sm510',
   'sm83',

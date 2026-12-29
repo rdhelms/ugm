@@ -1,0 +1,75 @@
+{
+  "machine": "sh4",
+  "original": false,
+  "claims": [
+    {
+      "id": "instructions-match-singlesteptests",
+      "subject": "sh4",
+      "statement": "On the compiled tier (src/compile.ts), sh4 gives what the corpus SingleStepTests sh4 gives for each of the 228 instructions of checks/sh4-singlesteptests.ts, in every case that the check does not leave out: the address, size and data of every access to memory and at the end every register, after four instructions of which the second is the one in question. A result of floating-point arithmetic passes when it is the corpus's number or one next to it. Not judged: clocks, exceptions and interrupts, the registers on the chip, and the instructions and cases that the top of checks/sh4-singlesteptests.ts names. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests sh4",
+        "url": "https://github.com/SingleStepTests/sh4",
+        "revision": "48975cb1a9569abb5a0cba587013ea54edf79100",
+        "licence": "MIT",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "the interpreter of the emulator Reicast",
+          "url": "https://github.com/SingleStepTests/sh4/blob/48975cb1a9569abb5a0cba587013ea54edf79100/README.md"
+        }
+      },
+      "check": "sh4-singlesteptests",
+      "expect": {
+        "unit": "instruction",
+        "total": 228,
+        "passing": 228
+      }
+    },
+    {
+      "id": "vector-and-approximate-operations-match-mame",
+      "subject": "sh4",
+      "statement": "On the compiled tier (src/compile.ts), the functions of machines/sh4/arithmetic.ugm that compute FIPR (and, four times, FTRV), FSRRA and FSCA give what MAME's description of the chip's circuit for them gives, compared by SHA-256: for 20,000 sets of operands of FIPR and 20,000 operands of FSRRA from pseudo-random sequences, among them zeros, infinities, numbers below the normal ones and values that are no number, in both rounding modes and with and without FPSCR.DN, and for every angle of FSCA in both rounding modes. Not judged: whether MAME's description gives what the chip gives. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's own operands, and the hashes of what MAME's sh4fpu.cpp gives for them (checks/sh4-fpu-mame.ts, test/sh4-fpu-oracle.cpp)",
+        "url": "https://github.com/mamedev/mame/blob/db1f1600b9f2db23099e29b72fa7540ab2d85038/src/devices/cpu/sh/sh4fpu.cpp",
+        "revision": "db1f1600b9f2db23099e29b72fa7540ab2d85038",
+        "licence": "the operands and the hashes: MIT OR Apache-2.0; MAME's sh4fpu.cpp: MIT",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's src/devices/cpu/sh/sh4fpu.cpp at revision db1f160",
+          "url": "https://github.com/mamedev/mame/blob/db1f1600b9f2db23099e29b72fa7540ab2d85038/src/devices/cpu/sh/sh4fpu.cpp"
+        }
+      },
+      "check": "sh4-fpu-mame",
+      "expect": {
+        "unit": "operation",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "sh4_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), sh4_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that sh4_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs sh4_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "sh4-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

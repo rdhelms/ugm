@@ -1,0 +1,289 @@
+// The arithmetic of the SH-4's floating-point unit, on numbers held as their bits. Its results are those of IEEE 754,
+// rounded to nearest with ties to even or toward zero, but for four things: with `dn` 1, a number too small to be
+// normalised counts as zero, as an operand and as a result; every result that is no number is one value, SH4_NAN or
+// SH4_NAN64; a result too large is, rounded toward zero, the largest number; and FIPR, FTRV, FSCA and FSRRA, which
+// round what they multiply on the way, have the chip's own results.
+//
+// Those four are derived from MAME's sh4fpu.cpp (MIT, Stefanos Kornilios Mitsis Poiitidis and R. Belmont), which says
+// how the chip's multipliers cut their products. The other operations are made of those of machines/webassembly.
+
+const SH4_NAN: u32 = 0x7FBFFFFF;
+const SH4_NAN64: u64 = 0x7FF7FFFFFFFFFFFF;
+
+// An operand, and a result, as they count.
+fn sh4_in(dn: u1, a: u32) -> u32 { return dn && a[30:23] == 0 ? a & 0x80000000 : a; }
+fn sh4_out(dn: u1, a: u32) -> u32 { return a[30:0] > 0x7F800000 ? SH4_NAN : dn && a[30:23] == 0 ? a & 0x80000000 : a; }
+fn sh4_in64(dn: u1, a: u64) -> u64 { return dn && a[62:52] == 0 ? a & 0x8000000000000000 : a; }
+fn sh4_out64(dn: u1, a: u64) -> u64 {
+  return a[62:0] > 0x7FF0000000000000 ? SH4_NAN64 : dn && a[62:52] == 0 ? a & 0x8000000000000000 : a;
+}
+
+// A number of 64 bits as one of 32, rounded toward zero.
+fn sh4_cut(d: u64) -> u32 {
+  let below = 11'd897 - d[62:52];
+  let small = cat(8'd0, 1'd1, d[51:29]) >> (below > 31 ? 5'd31 : below[4:0]);
+  return d[62:52] == 2047 ? cat(d[63], 8'hFF, d[51:0] != 0, 22'd0)
+    : d[62:52] >= 1151 ? cat(d[63], 31'h7F7FFFFF)
+    : d[62:52] <= 896 ? cat(d[63], small[30:0])
+    : cat(d[63], (d[62:52] - 896)[7:0], d[51:29]);
+}
+fn sh4_round(rz: u1, d: u64) -> u32 { return rz ? sh4_cut(d) : f32_from_f64(d); }
+
+// The sum of two numbers of 64 bits with its last bit 1 when it is not exact, so that rounding it to 32 bits gives what
+// rounding the exact sum gives.
+fn sh4_sum(a: u64, b: u64) -> u64 {
+  let s = f64_add(a, b);
+  let c = f64_add(s, f64_neg(a));
+  let rest = f64_add(f64_add(a, f64_neg(f64_add(s, f64_neg(c)))), f64_add(b, f64_neg(c)));
+  return s[0] || rest[62:0] == 0 || s[62:52] == 2047 ? s : rest[63] == s[63] ? s + 1 : s - 1;
+}
+
+fn sh4_add(dn: u1, rz: u1, p: u32, q: u32) -> u32 {
+  let a = sh4_in(dn, p);
+  let b = sh4_in(dn, q);
+  return sh4_out(dn, rz ? sh4_cut(sh4_sum(f64_from_f32(a), f64_from_f32(b))) : f32_add(a, b));
+}
+fn sh4_mul(dn: u1, rz: u1, p: u32, q: u32) -> u32 {
+  let a = sh4_in(dn, p);
+  let b = sh4_in(dn, q);
+  return sh4_out(dn, rz ? sh4_cut(f64_mul(f64_from_f32(a), f64_from_f32(b))) : f32_mul(a, b));
+}
+fn sh4_div(dn: u1, rz: u1, p: u32, q: u32) -> u32 {
+  let a = sh4_in(dn, p);
+  let b = sh4_in(dn, q);
+  return sh4_out(dn, rz ? (b[30:0] == 0 ? f32_div(a, b) : sh4_cut(f64_div(f64_from_f32(a), f64_from_f32(b)))) : f32_div(a, b));
+}
+fn sh4_sqrt(dn: u1, rz: u1, p: u32) -> u32 {
+  let a = sh4_in(dn, p);
+  return sh4_out(dn, rz ? sh4_cut(f64_sqrt(f64_from_f32(a))) : f32_sqrt(a));
+}
+// a * b + c, rounded once.
+fn sh4_mac(dn: u1, rz: u1, p: u32, q: u32, r: u32) -> u32 {
+  let product = f64_mul(f64_from_f32(sh4_in(dn, p)), f64_from_f32(sh4_in(dn, q)));
+  return sh4_out(dn, sh4_round(rz, sh4_sum(product, f64_from_f32(sh4_in(dn, r)))));
+}
+
+// Of numbers of 64 bits: what rounding to nearest gave, brought to the next number toward zero when it lies beyond the
+// exact result.
+fn sh4_back(r: u64, beyond: u1) -> u64 { return beyond ? r - 1 : r; }
+fn sh4_add64(dn: u1, rz: u1, p: u64, q: u64) -> u64 {
+  let a = sh4_in64(dn, p);
+  let b = sh4_in64(dn, q);
+  let s = f64_add(a, b);
+  let c = f64_add(s, f64_neg(a));
+  let rest = f64_add(f64_add(a, f64_neg(f64_add(s, f64_neg(c)))), f64_add(b, f64_neg(c)));
+  let whole = a[62:52] != 2047 && b[62:52] != 2047;
+  return sh4_out64(dn, sh4_back(s, rz && whole && (s[62:52] == 2047 || (rest[62:0] != 0 && rest[63] != s[63]))));
+}
+// Whether m * n is less (1), more (2) or neither (0) than k * 2^up, each of m, n and k of 53 bits.
+fn sh4_order(m: u64, n: u64, k: u64, up: u6) -> u2 {
+  let ll = zext(m[31:0], 64) * zext(n[31:0], 64);
+  let lh = zext(m[31:0], 64) * zext(n[63:32], 64);
+  let hl = zext(m[63:32], 64) * zext(n[31:0], 64);
+  let mid = zext(ll[63:32], 64) + zext(lh[31:0], 64) + zext(hl[31:0], 64);
+  let high = zext(m[63:32], 64) * zext(n[63:32], 64) + zext(lh[63:32], 64) + zext(hl[63:32], 64) + zext(mid[63:32], 64);
+  let low = cat(mid[31:0], ll[31:0]);
+  let k_low = k << up;
+  let k_high = (k >> 1) >> (63 - up);
+  return high < k_high || (high == k_high && low < k_low) ? 2'd1 : high == k_high && low == k_low ? 2'd0 : 2'd2;
+}
+fn sh4_mul64(dn: u1, rz: u1, p: u64, q: u64) -> u64 {
+  let a = sh4_in64(dn, p);
+  let b = sh4_in64(dn, q);
+  let r = f64_mul(a, b);
+  let whole = a[62:52] != 2047 && b[62:52] != 2047 && a[62:0] != 0 && b[62:0] != 0;
+  // The product of the significands has its leading 1 at bit 104 or 105, so that r's is moved up by 52 or 53.
+  let up = f64_exp(r) - f64_exp(a) - f64_exp(b) + 1023 + 52;
+  let over = r[62:52] == 2047 || (r[62:52] != 0 && sh4_order(f64_sig(a), f64_sig(b), f64_sig(r), up[5:0]) == 1);
+  return sh4_out64(dn, sh4_back(r, rz && whole && over));
+}
+fn sh4_div64(dn: u1, rz: u1, p: u64, q: u64) -> u64 {
+  let a = sh4_in64(dn, p);
+  let b = sh4_in64(dn, q);
+  let r = f64_div(a, b);
+  let whole = a[62:52] != 2047 && b[62:52] != 2047 && a[62:0] != 0 && b[62:0] != 0;
+  // r is beyond a / b when r * b is beyond a.
+  let up = f64_exp(a) - f64_exp(r) - f64_exp(b) + 1023 + 52;
+  let over = r[62:52] == 2047 || (r[62:52] != 0 && sh4_order(f64_sig(r), f64_sig(b), f64_sig(a), up[5:0]) == 2);
+  return sh4_out64(dn, sh4_back(r, rz && whole && over));
+}
+fn sh4_sqrt64(dn: u1, rz: u1, p: u64) -> u64 {
+  let a = sh4_in64(dn, p);
+  let r = f64_sqrt(a);
+  let whole = !a[63] && a[62:52] != 2047 && a[62:0] != 0;
+  let up = f64_exp(a) - f64_exp(r) - f64_exp(r) + 1023 + 52;
+  return sh4_out64(dn, sh4_back(r, rz && whole && sh4_order(f64_sig(r), f64_sig(r), f64_sig(a), up[5:0]) == 2));
+}
+
+// To a whole number toward zero; one too large gives the largest or the smallest, and no number the smallest.
+fn sh4_whole(d: u64) -> u32 {
+  let size = f64_int(d);
+  return d[62:0] > 0x7FF0000000000000 ? 32'h80000000
+    : d[63] ? (size >= 0x80000000 ? 32'h80000000 : 0 - size[31:0]) : size >= 0x80000000 ? 32'h7FFFFFFF : size[31:0];
+}
+// A whole number with a sign, as a number of 64 bits: 2^52 + 2^31 and the number, less the first two.
+fn sh4_from_whole(v: u32) -> u64 { return f64_add(cat(32'h43300000, v ^ 0x80000000), 64'hC330000080000000); }
+
+// ----- The chip's own operations ------------------------------------------------------------------------------------
+
+// One of the four multipliers, of a number of 28 bits and one of 25, both with signs. The first is taken two bits at a
+// time, from which each row is 0, once or twice the other number, or less. The nine lowest rows are cut below bit 16.
+// A row below 0 is the complement, with the 1 that is due to it only from bit 18 on; two or three of bit 15 of rows 0
+// to 2 carry, and an odd number of bit 16 of rows 6 to 8 is lost.
+fn sh4_multiply(by: u64, n: u64) -> u64 {
+  let twice = n << 1;
+  var sum: u64 = (by - sext(by[17:0], 64)) * n;
+  var three: u19 = cat(by[17:0], 1'd0);
+  var carry: u2 = 0;
+  var odd: u1 = 0;
+  for k: u4 in 0 .. 9 {
+    let z = three[2:0];
+    let row = (z == 0 || z == 7 ? 64'd0 : z == 1 || z == 2 ? n : z == 3 ? twice : z == 4 ? ~twice : ~n) << cat(k, 1'd0);
+    sum = sum + cat(row[63:16], 16'd0);
+    carry = carry + (k < 3 ? zext(row[15], 2) : 2'd0);
+    odd = odd ^ (k >= 6 && row[16]);
+    three = three >> 2;
+  }
+  return sum + (carry[1] ? 64'h10000 : 64'd0) - (odd ? 64'h10000 : 64'd0);
+}
+// The product as the next multiplier takes it, and as the adder does.
+fn sh4_latch(by: u64, n: u64) -> u64 { return sar(sh4_multiply(by, n) + 0x80000, 23); }
+fn sh4_align(by: u64, n: u64, down: u5) -> u64 {
+  let product = sh4_multiply(by, n) + 0x80000;
+  return sar(product, down) + zext(product[63], 64);
+}
+
+// The significand of 24 bits of a value whose highest bit is `top`; bit 24 is 1 when rounding has carried.
+fn sh4_significand(rz: u1, v: u64, top: u7) -> u25 {
+  if top <= 23 { return (v << (23 - top))[24:0]; }
+  let down = top - 23;
+  let kept = (v >> down)[24:0];
+  let half = 64'd1 << (down - 1);
+  let rest = v & ((half << 1) - 1);
+  return kept + zext(!rz && (rest > half || (rest == half && kept[0])), 25);
+}
+
+// What one pair of FIPR gives the adder: bit 40 says that there is a product, bits 39..31 its exponents' sum, bit 30
+// its sign, bits 28..0 its size.
+fn sh4_pair(dn: u1, a: u32, b: u32) -> u41 {
+  if a[30:23] == 0 && (dn || a[22:0] == 0) || b[30:23] == 0 && (dn || b[22:0] == 0) { return 0; }
+  let e = zext(a[30:23] == 0 ? 8'd1 : a[30:23], 9) + zext(b[30:23] == 0 ? 8'd1 : b[30:23], 9);
+  if e <= 75 { return 0; }
+  let product = sh4_multiply(zext(cat(b[30:23] != 0, b[22:0]), 64), zext(cat(a[30:23] != 0, a[22:0]), 64)) + 0x80000;
+  let p = product[48:20];
+  return p == 0 ? 41'd0 : cat(1'd1, e, a[31] ^ b[31], 1'd0, p);
+}
+fn sh4_term(pair: u41, greatest: u9) -> u64 {
+  let down = greatest - pair[39:31];
+  let size = !pair[40] || down >= 40 ? 64'd0 : zext(pair[28:0], 64) >> down[5:0];
+  return pair[30] ? 0 - size : size;
+}
+fn sh4_most(a: u9, b: u9) -> u9 { return a > b ? a : b; }
+fn sh4_infinite(a: u32) -> u1 { return a[30:0] == 0x7F800000; }
+
+// a0 * b0 + a1 * b1 + a2 * b2 + a3 * b3, where b is the operand that is taken two bits at a time: FIPR, and a row of FTRV.
+fn sh4_inner(dn: u1, rz: u1, a0: u32, a1: u32, a2: u32, a3: u32, b0: u32, b1: u32, b2: u32, b3: u32) -> u32 {
+  if a0[30:23] == 255 || a1[30:23] == 255 || a2[30:23] == 255 || a3[30:23] == 255
+    || b0[30:23] == 255 || b1[30:23] == 255 || b2[30:23] == 255 || b3[30:23] == 255 {
+    return sh4_inner_infinite(dn, a0, a1, a2, a3, b0, b1, b2, b3);
+  }
+  let p0 = sh4_pair(dn, a0, b0);
+  let p1 = sh4_pair(dn, a1, b1);
+  let p2 = sh4_pair(dn, a2, b2);
+  let p3 = sh4_pair(dn, a3, b3);
+  let greatest = sh4_most(sh4_most(p0[39:31], p1[39:31]), sh4_most(p2[39:31], p3[39:31]));
+  let sum = sh4_term(p0, greatest) + sh4_term(p1, greatest) + sh4_term(p2, greatest) + sh4_term(p3, greatest);
+  if sum == 0 { return 0; }
+  let size = sum[63] ? 0 - sum : sum;
+  let top = 63 - clz64(size);
+  // The exponent of the result, less than 1 for one that is too small.
+  let e = zext(top, 16) + zext(greatest, 16) - 153;
+  if slt(e, 1) && !dn {
+    let at = zext(top, 16) + 1 - e;
+    return cat(sum[63], at >= 85 ? 31'd0 : zext(sh4_significand(rz, size, at[6:0]), 31));
+  }
+  let kept = sh4_significand(rz, size, top);
+  let e2 = e + zext(kept[24], 16);
+  return slt(e2, 1) ? cat(sum[63], 31'd0)
+    : !slt(e2, 255) ? cat(sum[63], rz ? 31'h7F7FFFFF : 31'h7F800000)
+    : cat(sum[63], e2[7:0], kept[24] ? 23'd0 : kept[22:0]);
+}
+// The same when an operand is infinite or no number.
+fn sh4_odd_pair(dn: u1, a: u32, b: u32) -> u2 { // 0: neither, 1 or 2: infinite, above or below 0; 3: no number
+  let zero = a[30:0] == 0 || b[30:0] == 0 || (dn && (a[30:23] == 0 || b[30:23] == 0));
+  return f32_nan(a) || f32_nan(b) ? 2'd3 : !sh4_infinite(a) && !sh4_infinite(b) ? 2'd0 : zero ? 2'd3 : a[31] ^ b[31] ? 2'd2 : 2'd1;
+}
+fn sh4_inner_infinite(dn: u1, a0: u32, a1: u32, a2: u32, a3: u32, b0: u32, b1: u32, b2: u32, b3: u32) -> u32 {
+  let k = cat(sh4_odd_pair(dn, a3, b3), sh4_odd_pair(dn, a2, b2), sh4_odd_pair(dn, a1, b1), sh4_odd_pair(dn, a0, b0));
+  let any = k[1:0] | k[3:2] | k[5:4] | k[7:6];
+  if any == 3 { return SH4_NAN; }
+  // Two infinities of one sign or more have the sign of the first product, whatever that is.
+  let one = k == 1 || k == 2 || k == 4 || k == 8 || k == 16 || k == 32 || k == 64 || k == 128;
+  return cat(one ? any[1] : a0[31] ^ b0[31], 31'h7F800000);
+}
+
+// 1 / sqrt(a): a cubic around the nearest of 17 places for each parity of the exponent.
+const SH4_ROOT: u32[34] = [
+  67108864, 65105160, 63270842, 61583317, 60023991, 58577421, 57230630, 55972662, 54794160, 53687088, 52644524, 51660427,
+  50729532, 49847212, 49009384, 48212432, 47453132,
+  47453132, 46036301, 44739243, 43545981, 42443371, 41420491, 40468166, 39578650, 38745321, 37962507, 37225301, 36529438,
+  35871196, 35247303, 34654868, 34091336, 33554432];
+// The first coefficient: 2 bits of its exponent and 23 of its significand.
+const SH4_ROOT_1: u25[34] = [
+  0x1400000, 0x0F4DFA6, 0x0EB454D, 0x0E2EA16, 0x0DB96DF, 0x0D52032, 0x0CF6360, 0x0CA4474, 0x0C5ACA4, 0x0C18937,
+  0x07B9555, 0x074C814, 0x06E94E4, 0x068E955, 0x063B5B8, 0x05EEC9F, 0x05A8279,
+  0x0DA8279, 0x0D2A463, 0x0CBDA13, 0x0C5F16B, 0x0C0C371, 0x07862D1, 0x0704598, 0x06907AB, 0x06288D1, 0x05CAE91,
+  0x05762F9, 0x05293B8, 0x04E3168, 0x04A2F01, 0x0468169, 0x0431F22, 0x0400000];
+const SH4_ROOT_2: u16[34] = [
+  12296, 10566, 9159, 8000, 7037, 6228, 5545, 4962, 4460, 4029, 3651, 3323, 3035, 2779, 2553, 2352, 2174,
+  8695, 7471, 6476, 5658, 4976, 4404, 3921, 3508, 3154, 2847, 2581, 2350, 2146, 1965, 1805, 1664, 1537];
+const SH4_ROOT_3: u16[34] = [
+  320, 260, 212, 176, 148, 124, 106, 90, 78, 68, 58, 52, 46, 40, 36, 32, 28,
+  226, 183, 151, 124, 104, 87, 74, 63, 55, 47, 41, 36, 32, 28, 25, 22, 20];
+fn sh4_one_over_root(dn: u1, rz: u1, a: u32) -> u32 {
+  if f32_nan(a) { return SH4_NAN; }
+  if a[30:0] == 0 || (dn && a[30:23] == 0) { return cat(a[31], 31'h7F800000); }
+  if a[31] { return SH4_NAN; }
+  if a[30:23] == 255 { return 0; }
+  if a[30:23] == 0 { return a; }
+  let odd = !a[23];
+  let node = zext(a[22:19], 5) + zext(a[18], 5);
+  let k = zext(node, 6) + (odd ? 6'd17 : 6'd0);
+  let d = (zext(a[22:0], 64) - cat(40'd0, node, 19'd0)) << 4;
+  let square = sh4_latch(d, d);
+  let t1 = sh4_align(zext(SH4_ROOT_1[k][22:0], 64), d, 26 - zext(SH4_ROOT_1[k][24:23], 5));
+  let t2 = sh4_align(zext(SH4_ROOT_2[k], 64) << 9, square, 29);
+  let t3 = sh4_align(d, sh4_latch(zext(SH4_ROOT_3[k], 64) << 8, square), 27);
+  let v = zext(SH4_ROOT[k], 64) - t1 + t2 - t3;
+  let kept = sh4_significand(rz, v, v[26] ? 7'd26 : 7'd25);
+  // The exponent: 126 or 127, and a carry, less half of a's.
+  let half = (zext(a[30:23], 9) - 127 - zext(odd, 9));
+  let e = (v[26] ? 9'd127 : 9'd126) + zext(kept[24], 9) - sar(half, 1);
+  return cat(1'd0, e[7:0], kept[24] ? 23'd0 : kept[22:0]);
+}
+
+// The sine of an angle of which 65536 are a turn, times 2^26: a cubic around the nearest of 64 places.
+const SH4_SINE: u32[17] = [
+  0, 6577819, 13092290, 19480674, 25681450, 31634899, 37283686, 42573411, 47453131, 51875851, 55798982, 59184735, 62000504,
+  64219180, 65819382, 66785715, 67108863];
+const SH4_SINE_1: u25[17] = [
+  0x0000000, 0x1CED47F, 0x14E7352, 0x174BAFB, 0x0CCF16D, 0x0DEC7AA, 0x0EFB43B, 0x0FF8D66, 0x047160C, 0x04DB624,
+  0x05396A4, 0x058A910, 0x05CE0E5, 0x06033BF, 0x062996B, 0x0640C00, 0x06487ED];
+const SH4_SINE_3: u12[17] = [
+  0x000, 0x103, 0x204, 0x300, 0x3f5, 0x4df, 0x5be, 0x68f, 0x74f, 0x7fd, 0x898, 0x91d, 0x98c, 0x9e4, 0xa23, 0xa49, 0xa56];
+fn sh4_sine(rz: u1, angle: u16) -> u32 {
+  let place = angle + 512;
+  let swap = place[14];
+  let m = swap ? 16 - zext(place[13:10], 5) : zext(place[13:10], 5);
+  let other = 16 - m;
+  let d = (zext(place[9:0], 64) - 512) << 13;
+  let t1 = sh4_align(zext(SH4_SINE_1[other][22:0], 64), d, 23 + zext(SH4_SINE_1[other][24:23], 5));
+  let t2 = sh4_align(zext(SH4_SINE_1[m][22:0], 64), sh4_latch(d, sh4_latch(0x648340, d)), 27 + zext(SH4_SINE_1[m][24:23], 5));
+  let t3 = sh4_align(zext(SH4_SINE_3[other], 64) << 5, sh4_latch(sh4_latch(d, d), d), 26);
+  let v = zext(SH4_SINE[m], 64) + (swap ? t3 - t1 : t1 - t3) - t2;
+  if v == 0 { return 0; }
+  let size = v[63] ? 0 - v : v;
+  let top = 63 - clz64(size);
+  let kept = sh4_significand(rz, size, top);
+  return cat(v[63] ^ place[15], (zext(top, 8) + 101 + zext(kept[24], 8))[7:0], kept[24] ? 23'd0 : kept[22:0]);
+}
