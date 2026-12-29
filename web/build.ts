@@ -331,7 +331,8 @@ function writeAtomically(file: string, bytes: Uint8Array): void {
   renameSync(partial, file);
 }
 
-// The bytes of an upstream file, from the cache or from its publisher (four tries), checked against its pin.
+// The bytes of an upstream file, from the cache or from its publisher (seven tries within about a minute, since a publisher's
+// server can be overloaded for a while), checked against its pin.
 async function upstreamBytes(u: Upstream): Promise<Uint8Array> {
   const file = join(root, '.cache', 'fetch', u.url.replace(/^https?:\/\//, ''));
   const ok = (b: Uint8Array) => b.length === u.bytes && sha256(b) === u.sha256;
@@ -340,7 +341,8 @@ async function upstreamBytes(u: Upstream): Promise<Uint8Array> {
     if (ok(b)) return b;
   }
   let lastError: unknown = null;
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < 7; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 1000 * 2 ** (attempt - 1)));
     try {
       const res = await fetch(u.url);
       if (!res.ok) throw new Error(`${u.url}: HTTP ${res.status}`);
@@ -350,7 +352,6 @@ async function upstreamBytes(u: Upstream): Promise<Uint8Array> {
       return b;
     } catch (e) {
       lastError = e;
-      await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
     }
   }
   throw lastError;
