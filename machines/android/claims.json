@@ -1,0 +1,52 @@
+{
+  "machine": "android",
+  "original": false,
+  "claims": [
+    {
+      "id": "answers-as-android",
+      "subject": "android",
+      "statement": "On the WebAssembly tier (src/wasm.ts), android gives for 2973 of 3179 cases exactly what Android 4.4.4 gives on an emulated PC. The cases are what 3 programs of UGM's own ask of Android's class library, most of them with numbers chosen at random: 1235 on numbers, big numbers, texts, their forms, patterns, dates, time zones, compression, hashes, XML, files and databases, all of which are the same, and the others on what is drawn into pictures and how letters are measured and drawn. Of each case the check compares a hash of all that the library gives, every dot of a picture among it. Of the 206 cases that differ, 121 measure or draw letters whose edges are not smooth, letters of Droid Sans Mono, or letters placed between dots: UGM does not run the instructions that a font's makers put beside a letter's outline. 58 draw single dots otherwise, in gradients, in pictures of 16 bits a dot and in layers that are drawn beside their bounds, 18 draw lines with an effect of the library, and 9 give the last digit of a path's length otherwise. Not compared: sound, the look of windows, menus and controls, how fast a phone is, and what a maker's own phone does otherwise. machines/android/android.ugm says what is left out of a phone.",
+      "evidence": "corpus",
+      "source": {
+        "name": "What Android 4.4.4 gives for UGM's programs (checks/android-programs), recorded by test/android-original.ts on Android-x86 4.4-r5 in the emulator QEMU",
+        "url": "https://www.android-x86.org/releases/releasenote-4-4-r5.html",
+        "revision": "4.4-r5",
+        "licence": "Android-x86: Apache-2.0, GPL-2.0 and others; only run, and never stored here. UGM's programs and what they told: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "Android 4.4.4 as the Android-x86 project built it for PCs (Android-x86 4.4-r5)",
+          "url": "https://www.android-x86.org/"
+        }
+      },
+      "check": "android-recorded",
+      "expect": {
+        "unit": "case",
+        "total": 3179,
+        "passing": 2973
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "android",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), android runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that android uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs android).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "android-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

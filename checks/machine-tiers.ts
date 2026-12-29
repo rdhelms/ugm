@@ -15,6 +15,7 @@ export const MACHINES = [
   'amiga1200',
   'amiga500',
   'amstrad-cpc',
+  'android',
   'antic',
   'apf-mp1000',
   'apple2',

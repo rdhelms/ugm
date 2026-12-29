@@ -1,0 +1,316 @@
+// A phone of the years 2010 to 2014 that runs Android. It is no maker's phone. Its programs are archives (.apk) that hold a program for Android's
+// virtual machine, Dalvik, and its class library is Android's own, of version 4.4 (API 19), as it was published: the classes that Android's makers
+// wrote in Java, which run here on Java's machine (machines/java). What those classes leave to the phone's own programs is in checks/android,
+// written in Java too, and what that leaves to the phone is here: the loops that draw dots (draw.ugm), sound (sound.ugm), the screen, the pen, the
+// keys, how the phone is held, and what programs keep.
+//
+// Not described: programs with parts for the phone's own processor (NDK), the shop of programs and what belongs to it, drawing by OpenGL, the
+// camera, video, telephony, and what goes over a network: a connection fails as it does where no signal reaches the phone.
+
+// The keys of a computer: the place of each on a keyboard, as USB numbers them, what it types without and with the shift key held down, on a
+// keyboard for the United States, and the number that Android has for the key.
+const ANDROID_KEYS: u32 = 72;
+const ANDROID_PLACES: u8[ANDROID_KEYS] = [
+  4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+  30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 51, 52, 53, 54, 55, 56,
+  58, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 88, 101, 225, 229, 226, 230, 224, 228, 59
+];
+const ANDROID_TYPES: u8[ANDROID_KEYS] = [
+  "abcdefghijklmnopqrstuvwxyz", "1234567890", 13, 0, 8, 9, " -=[]", 92, ";'`,./", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0, 0
+];
+const ANDROID_SHIFTED: u8[ANDROID_KEYS] = [
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "!@#$%^&*()", 13, 0, 8, 9, " _+{}|:", 34, "~<>?", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0, 0
+];
+const ANDROID_KEY: u8[ANDROID_KEYS] = [ // Escape is the phone's key to go back, and F1 or the menu key its menu
+  29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54,
+  8, 9, 10, 11, 12, 13, 14, 15, 16, 7, 66, 4, 67, 61, 62, 69, 70, 71, 72, 73, 74, 75, 68, 55, 56, 76,
+  82, 124, 122, 92, 112, 123, 93, 22, 21, 20, 19, 160, 82, 59, 60, 57, 58, 113, 114, 84
+];
+const ANDROID_PAD: u8[16] = [19, 20, 21, 22, 23, 4, 82, 24, 25, 0; 7]; // what the buttons of a pad are
+
+component android(
+  SCREEN: u32 = 0,             // 0: 480 x 800 dots, 240 an inch; 1: 320 x 480 dots, 160 an inch
+  TILT: u1 = 0,                // the arrows hold the phone at a slant, and are no keys
+  STEPS: u32 = 256,            // instructions of Java's machine in a tick, at most
+  HEAP: u32 = 16777216         // words of memory for a program's objects
+) {
+  in pad: u9;
+  in keys: u72;
+  in mouse_x: u16;
+  in mouse_y: u16;
+  in mouse_buttons: u1;
+  in now: u64;                 // the local time, in seconds since 1970
+
+  const SHORT: u32 = SCREEN == 0 ? 480 : 320;
+  const LONG: u32 = SCREEN == 0 ? 800 : 480;
+  const RATE: u32 = 352800;    // ticks in a second: 8 for each sample of sound
+
+  mem picture: u24[LONG * LONG];  // a phone is held upright or on its side
+  reg seen_w: u32;
+  reg seen_h: u32;
+  wire shown_w: u32;
+  wire shown_h: u32;
+  mem saved: u8[16777216];     // what programs keep: how many bytes, then the bytes
+  reg saved_n: u32;
+  reg archive_n: u32;
+  reg library_n: u32;
+
+  host clock main(ticks = RATE);
+  host video screen(memory = picture, width = LONG, height = LONG, frame = shows, shown_width = shown_w, shown_height = shown_h);
+  host audio speaker(samples = 44100, strobe = strobe, channels = [sample_l, sample_r]);
+  host media program(memory = vm.archive, length = archive_n);
+  host media classes(memory = vm.library, length = library_n);
+  host save records(memory = saved, length = saved_n);
+  host pad buttons(input = pad, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8], labels = ["OK", "Back", "Menu", "Louder", "Quieter"]);
+  host keyboard typing(input = keys, chars = ANDROID_TYPES);
+  host keyboard shifted(input = keys, chars = ANDROID_SHIFTED, held = [65, 66]);
+  host places keyboard(input = keys, usages = ANDROID_PLACES);
+  host pointer pen(video = screen, x = mouse_x, y = mouse_y, buttons = mouse_buttons);
+  host time clock(input = now);
+
+  // Java's machine, and what it shares with the phone (machines/java).
+  const THREADS: u32 = 128;
+  const FRAMES: u32 = 16384;
+  mem heap: u32[HEAP];
+  mem stack: u64[THREADS * FRAMES];
+  const IN_USE: u32 = 18;
+  mem kept: u32[IN_USE];          // from 2 on: the samples of the sounds that are played
+  reg doing: u3;
+  reg asked: u8;
+  reg ask_at: u32;
+  reg make_class: u32;
+  reg make_n: u32;
+  reg made: u32;
+  reg event: u32;
+  reg event_on: u1;
+  inst vm: java(STEPS = STEPS, RATE = RATE, HEAP = HEAP, THREADS = THREADS, FRAMES = FRAMES, ARCHIVE = 67108864, LIBRARY_ROOM = 41943040, BYTES = 33554432,
+    CODE = 22, CLASSES = 8192, FIELDS = 65536, METHODS = 65536, STATICS = 65536, TABLES = 2097152, REFERENCES = 262144, INTERFACES = 65536,
+    CATCHES = 65536, POOL = 2097152, SYMBOLS = 131072, INTERNED = 65536, FILES = 32768, DEXES = 4, DEX_NAMES = 131072, KEPT = IN_USE, FINALS = 16384,
+    heap = heap, stack = stack, kept = kept, doing = doing, asked = asked, ask_at = ask_at, make_class = make_class, make_n = make_n, made = made,
+    event = event, event_on = event_on);
+  const OFF: u3 = 0;
+  const RUN: u3 = 1;
+  const ASK: u3 = 4;
+  const MAKE: u3 = 5;
+  const ENDED: u3 = 6;
+  const INTS: u32 = 10;        // the class of int[]
+
+  wire shows: u1;
+  wire strobe: u1;
+  wire sample_l: u16;
+  wire sample_r: u16;
+  reg start: u64;              // the time when the phone starts, in milliseconds
+  comb {
+    shows = frame;
+    shown_w = seen_w == 0 ? SHORT : seen_w;
+    shown_h = seen_w == 0 ? LONG : seen_h;
+    strobe = heard_on;
+    sample_l = heard_l;
+    sample_r = heard_r;
+    vm.archive_n = archive_n;
+    vm.library_n = library_n;
+    vm.time = start;
+  }
+
+  // The words that a method was given, and what comes back.
+  fn given(i: u32) -> u32 { return stack[ask_at + i][31:0]; }
+  proc answer(v: u32) { stack[ask_at] = zext(v, 64); }
+  fn reference(p: u32) -> u64 { return cat(32'h7FF4A7E3, p); } // the machine's TAG
+  proc done() { doing = RUN; }
+
+  // ----- the screen, 60 times a second
+
+  reg to_frame: u16;
+  reg frame: u1;
+
+  proc show_row(y: u32, from: u32) { for x: u32 in 0..LONG { if x >= seen_w { return; } picture[y * seen_w + x] = heap[from + x][23:0]; } }
+  proc show() { // Screen.show(dots, at, row, wide, high): what is seen from now on
+    seen_w = given(3);
+    seen_h = given(4);
+    for y: u32 in 0..LONG { if y >= seen_h { return; } show_row(y, given(0) + 2 + given(1) + y * given(2)); }
+  }
+
+  // ----- the keys and the pen: what they do waits here until the program takes it
+
+  mem waiting: u32[64];
+  reg wait_from: u6;
+  reg wait_to: u6;
+  proc tell(what: u4, v: u28) {
+    if wait_to + 1 != wait_from {
+      waiting[wait_to] = cat(what, v);
+      wait_to = wait_to + 1;
+    }
+  }
+  reg were: u72;
+  reg looked: u7;              // the key of the computer that is looked at
+  reg pad_were: u9;
+  reg slant: u4;               // the ways that the phone is held at a slant: 1 up, 2 down, 4 left, 8 right
+  reg was_x: u16;
+  reg was_y: u16;
+  reg was_held: u1;
+  reg to_move: u16;
+  proc key(code: u8, is: u1) { // 1 it goes down, 2 up
+    if TILT == 1 && code >= 19 && code <= 22 {
+      let bit: u4 = 4'd1 << (code - 19);
+      slant = is == 1 ? slant | bit : slant & ~bit;
+      tell(6, zext(slant, 28));
+    } else { tell(is == 1 ? 1 : 2, zext(code, 28)); }
+  }
+  proc look() {
+    let k: u7 = looked;
+    looked = zext(k, 32) == ANDROID_KEYS - 1 ? 0 : k + 1;
+    let is: u1 = (keys >> k)[0];
+    if is != (were >> k)[0] {
+      were = were ^ (72'd1 << k);
+      key(ANDROID_KEY[k], is);
+    }
+    if pad != pad_were {
+      var n: u4 = 0;
+      for i: u4 in 0..9 { if n == 0 && ((pad ^ pad_were) >> i)[0] == 1 { n = i + 1; } }
+      n = n - 1;
+      pad_were = pad_were ^ (9'd1 << n);
+      key(ANDROID_PAD[n], (pad >> n)[0]);
+    }
+    if to_move != 0 { to_move = to_move - 1; }
+    if mouse_buttons != was_held || (was_held == 1 && to_move == 0 && (mouse_x != was_x || mouse_y != was_y)) {
+      tell(mouse_buttons != was_held ? (mouse_buttons == 1 ? 3 : 5) : 4, cat(mouse_x[13:0], mouse_y[13:0])); // 3 the pen comes, 4 moves, 5 goes
+      was_held = mouse_buttons;
+      was_x = mouse_x;
+      was_y = mouse_y;
+      to_move = 5880;          // 60 moves in a second, at most
+    }
+    if event_on == 0 && wait_from != wait_to {
+      event = waiting[wait_from];
+      event_on = 1;
+      wait_from = wait_from + 1;
+    }
+  }
+
+  // ----- what the library asks of the phone
+
+  const KEPT: u32 = 16777216;
+  proc keep_bytes(at: u32, b: u32, b0: u32, n: u32, store: u1) {
+    for i: u32 in 0..KEPT {
+      if i >= n || at + i >= KEPT { return; }
+      let a: u32 = b + ((b0 + i) >> 2);
+      let s: u5 = cat((b0 + i)[1:0], 3'd0);
+      if store == 1 { saved[at + i] = (heap[a] >> s)[7:0]; }
+      else { heap[a] = heap[a] & ~(32'd255 << s) | (zext(saved[at + i], 32) << s); }
+    }
+  }
+  proc keep() { // Machine.saved
+    keep_bytes(given(0), given(1) + 2, given(2), given(3), given(4)[0]);
+    if given(4)[0] == 1 && given(0) == 0 { saved_n = cat(saved[0], saved[1], saved[2], saved[3]) + 4; }
+    answer(KEPT);
+  }
+
+  // A picture's file becomes dots (BitmapFactory).
+  const FILE: u32 = 4194304;
+  const DOTS: u32 = 4194304;
+  mem file: u8[FILE];
+  mem dots: u32[DOTS];
+  reg png_task: u1;
+  reg jpeg_task: u1;
+  reg file_from: u32;
+  reg file_end: u32;
+  reg dots_to: u32;
+  reg got_wide: u32;
+  reg got_high: u32;
+  inst pngs: png(FROM = FILE, TO = DOTS, RAW = 16800000, source = file, target = dots, task = png_task, from = file_from, limit = file_end, to = dots_to,
+    wide = got_wide, high = got_high);
+  inst jpegs: jpeg(FROM = FILE, TO = DOTS, source = file, target = dots, task = jpeg_task, from = file_from, limit = file_end, to = dots_to,
+    wide = got_wide, high = got_high);
+  reg reading: u1;
+  proc take_file(b: u32, at: u32, n: u32) {
+    for i: u32 in 0..FILE {
+      if i >= n { return; }
+      file[i] = (heap[b + ((at + i) >> 2)] >> cat((at + i)[1:0], 3'd0))[7:0];
+    }
+  }
+  reg full: u1;
+  proc give_dots(p: u32, n: u32) {
+    full = 1;
+    for i: u32 in 0..DOTS {
+      if i >= n { return; }
+      let d: u32 = dots[i];
+      if d[31:24] != 255 { full = 0; }
+      heap[p + i] = d;
+    }
+  }
+  proc read_picture() {
+    let b: u32 = given(0) + 2;
+    let at: u32 = given(1);
+    let n: u32 = given(2);
+    if n < 8 || n > FILE { stack[ask_at] = reference(0); done(); return; }
+    take_file(b, at, n);
+    file_from = 0;
+    file_end = n;
+    dots_to = 0;
+    if file[0] == 0x89 && file[1] == 0x50 {
+      reading = 1;
+      png_task = 1;
+    } else if file[0] == 0xFF && file[1] == 0xD8 {
+      reading = 1;
+      jpeg_task = 1;
+    } else {
+      stack[ask_at] = reference(0);
+      done();
+    }
+  }
+  proc picture_read() {
+    let w: u32 = got_wide;
+    let h: u32 = got_high;
+    if w == 0 || h == 0 {
+      reading = 0;
+      stack[ask_at] = reference(0);
+      done();
+      return;
+    }
+    if made == 0xFFFFFFFF {    // not asked for yet
+      make_class = INTS;
+      make_n = w * h;
+      doing = MAKE;
+      return;
+    }
+    if made != 0 {
+      give_dots(made + 2, w * h);
+      let size: u32 = given(3) + 2;
+      heap[size] = w;
+      heap[size + 1] = h;
+      heap[size + 2] = zext(full, 32);
+    }
+    reading = 0;
+    stack[ask_at] = reference(made);
+    done();
+  }
+
+  proc ask() {
+    match asked {
+      66 => { keep(); done(); }
+      67 => { answer(given(0) == 0 ? SHORT : (given(0) == 1 ? LONG : (SCREEN == 0 ? 240 : 160))); done(); }
+      82 => { made = 0xFFFFFFFF; read_picture(); }
+      140 | 141 | 142 | 143 | 144 | 145 | 146 => { draw_asked(); done(); }
+      147 => { show(); done(); }
+      150 | 151 | 152 | 153 => { sound_asked(); done(); }
+      154 | 155 | 156 => { unpack(); }
+      157 => { tune_asked(); done(); }
+      _ => { answer(0); done(); } // what no program should ask
+    }
+  }
+
+  tick {
+    if doing == OFF { start = now * 1000; }
+    if doing == ENDED && event_on == 1 { // whatever is touched starts the program again
+      if event[31:28] == 2 || event[31:28] == 5 { doing = OFF; }
+      event_on = 0;
+    }
+    frame = 0;
+    if to_frame == 0 { frame = 1; to_frame = 5879; } else { to_frame = to_frame - 1; }
+    look();
+    hear();
+    if doing == ASK {
+      if unpacking != 0 { unpacked(); }
+      else if reading != 0 { if png_task == 0 && jpeg_task == 0 { picture_read(); } } else { ask(); }
+    }
+  }
+}

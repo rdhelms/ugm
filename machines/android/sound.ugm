@@ -1,0 +1,232 @@
+// The phone's sounds: sixteen at a time, each of samples of 16 bits, one or two (left and right) for each moment, at any speed.
+
+extend android {
+  const SLOTS: u32 = 16;
+  mem s_on: u1[SLOTS];           // it is heard
+  mem s_ring: u1[SLOTS];         // its samples come while it is played, and after the last place comes the first again
+  mem s_two: u1[SLOTS];
+  mem s_at: u32[SLOTS];          // the next moment,
+  mem s_part: u32[SLOTS];        // and how far to it, times 2^32
+  mem s_step: u64[SLOTS];
+  mem s_n: u32[SLOTS];           // moments that it has; of a ring: how many were given to it since it began
+  mem s_done: u32[SLOTS];        // moments heard since it began
+  mem s_from: u32[SLOTS];        // where a turn begins,
+  mem s_turns: u32[SLOTS];       // and how many more there are; 0xFFFFFFFF: for ever
+  mem s_left: u16[SLOTS];        // as loud as it is, 32768 is as it was recorded
+  mem s_right: u16[SLOTS];
+  reg turn: u3;
+  reg sum_l: u32;
+  reg sum_r: u32;
+  reg heard_l: u16;
+  reg heard_r: u16;
+  reg heard_on: u1;
+
+  proc sound_asked() {
+    let slot: u32 = given(0) & 15;
+    match asked {
+      150 => { // begin(slot, short[] samples, moments, two, rate, from, turns, ring)
+        kept[slot + 2] = given(1);
+        s_on[slot] = given(1) != 0;
+        s_n[slot] = given(2);
+        s_two[slot] = given(3)[0];
+        s_step[slot] = (zext(given(4), 64) << 32) / 44100;
+        s_from[slot] = given(5);
+        s_at[slot] = given(5);
+        s_part[slot] = 0;
+        s_done[slot] = 0;
+        s_turns[slot] = given(6);
+        s_ring[slot] = given(7)[0];
+      }
+      151 => { // loud(slot, left, right, rate); rate 0: as it is
+        s_left[slot] = given(1)[15:0];
+        s_right[slot] = given(2)[15:0];
+        if given(3) != 0 { s_step[slot] = (zext(given(3), 64) << 32) / 44100; }
+      }
+      152 => { // fact(slot, what, v): 0 is it heard, 1 the moments heard since it began, 2 the next one; 3 stop or go on; 4 a ring now has v moments; 5 the next one is v; 6 v more turns
+        match given(1)[2:0] {
+          0 => { answer(kept[slot + 2] == 0 ? 0 : 1); }
+          1 => { answer(s_done[slot]); }
+          2 => { answer(s_at[slot]); }
+          3 => { s_on[slot] = given(2)[0] == 1 && kept[slot + 2] != 0; answer(0); }
+          4 => { s_n[slot] = given(2); answer(0); }
+          6 => { s_turns[slot] = given(2); answer(0); }
+          _ => { s_at[slot] = given(2); s_part[slot] = 0; answer(0); }
+        }
+      }
+      _ => { s_on[slot] = 0; kept[slot + 2] = 0; }
+    }
+  }
+
+  fn half(p: u32, i: u32) -> u32 { let w: u32 = heap[p + 2 + (i >> 1)]; return sext(i[0] == 1 ? w[31:16] : w[15:0], 32); }
+  fn mixed(a: u32, b: u32, part: u32, loud: u32) -> u32 { return sar((a + sar((b - a) * part, 15)) * loud, 15); }
+  proc sound_sample(slot: u32) {
+    if s_on[slot] == 0 { return; }
+    let p: u32 = kept[slot + 2];
+    let two: u32 = zext(s_two[slot], 32);
+    let room: u32 = heap[p + 1] >> two;
+    let k: u32 = s_at[slot];
+    if s_ring[slot] == 1 { if s_done[slot] == s_n[slot] { return; } }  // nothing came in time
+    var k2: u32 = k + 1;
+    if k2 >= room { k2 = 0; }
+    if s_ring[slot] == 0 && k2 >= s_n[slot] { k2 = s_turns[slot] == 0 ? k : s_from[slot]; }
+    let part: u32 = zext(s_part[slot][31:17], 32);
+    let l: u32 = mixed(half(p, k << two), half(p, k2 << two), part, zext(s_left[slot], 32));
+    let r: u32 = mixed(half(p, (k << two) + two), half(p, (k2 << two) + two), part, zext(s_right[slot], 32));
+    sum_l = sum_l + l;
+    sum_r = sum_r + r;
+    let next: u64 = cat(k, s_part[slot]) + s_step[slot];
+    let went: u32 = next[63:32] - k;
+    s_part[slot] = next[31:0];
+    s_done[slot] = s_done[slot] + went;
+    var place: u32 = next[63:32];
+    if s_ring[slot] == 1 {
+      if place >= room { place = place - room; }
+      if s_n[slot] - s_done[slot] > room { s_done[slot] = s_n[slot]; }
+    } else if place >= s_n[slot] {
+      if s_turns[slot] == 0 { s_on[slot] = 0; kept[slot + 2] = 0; return; }
+      if s_turns[slot] != 0xFFFFFFFF { s_turns[slot] = s_turns[slot] - 1; }
+      place = s_from[slot];
+    }
+    s_at[slot] = place;
+  }
+  fn held(v: u32) -> u16 { return sgt(v, 32767) == 1 ? 32767 : (slt(v, 0 - 32768) == 1 ? 0x8000 : v[15:0]); }
+
+  // Tunes of MIDI files, four at a time: a list of messages, each after its time in milliseconds, for a module (machines/midi-module).
+  const TUNES: u32 = 4;
+  mem t_on: u1[TUNES];
+  mem t_tune: u32[TUNES];        // the program keeps it while it is heard
+  mem t_at: u32[TUNES];          // its next message
+  mem t_time: u32[TUNES];        // samples since it began
+  mem t_late: u1[TUNES];         // it begins later than its start: what comes before is not heard, but its instruments and loudness count
+  mem t_over: u1[TUNES];
+  mem port_l: u17[TUNES];
+  mem port_r: u17[TUNES];
+  mem said: u32[256];
+  reg said_to: u8;
+  reg made_l: u32;
+  reg made_r: u32;
+  reg next_one: u1;
+  inst module: midi_module(PORTS = TUNES, PIECE = 8, said = said, said_to = said_to, port_l = port_l, port_r = port_r, task = next_one, left = made_l, right = made_r);
+  proc say(k: u32, m: u32) {
+    said[said_to] = (k << 24) | (m & 0xFFFFFF);
+    said_to = said_to + 1;
+  }
+  proc tune_asked() { // tune(k, what, v, w): 0 the tune v begins at w milliseconds, 1 as loud as v and w, 2 it stops or goes on, 3 its time in milliseconds, or -1 when it is over
+    let k: u32 = given(0) & 3;
+    match given(1)[1:0] {
+      0 => {
+        say(k, 0xFF0000);
+        t_tune[k] = given(2);
+        t_at[k] = 0;
+        t_time[k] = (zext(given(3), 64) * 441 / 10)[31:0];
+        t_late[k] = given(3) != 0;
+        t_over[k] = 0;
+        t_on[k] = given(2) != 0;
+      }
+      1 => { port_l[k] = given(2)[16:0]; port_r[k] = given(3)[16:0]; }
+      2 => {
+        t_on[k] = given(2)[0] == 1 && t_over[k] == 0 && t_tune[k] != 0;
+        if given(2)[0] == 0 { for c: u32 in 0..16 { say(k, 0xB07800 | (c << 16)); } }  // all sound off
+      }
+      _ => { answer(t_over[k] == 1 ? 0xFFFFFFFF : (zext(t_time[k], 64) * 10 / 441)[31:0]); }
+    }
+  }
+  proc tune_messages(k: u32) {
+    if t_on[k] == 0 { return; }
+    let p: u32 = t_tune[k];
+    if t_late[k] == 0 { t_time[k] = t_time[k] + 1; }
+    for i: u32 in 0..64 {
+      let n: u32 = t_at[k] << 1;
+      if zext(heap[p + 2 + n], 64) * 441 > zext(t_time[k], 64) * 10 { t_late[k] = 0; return; }
+      let m: u32 = heap[p + 3 + n];
+      t_at[k] = t_at[k] + 1;
+      if m == 0xFF0000 || n + 4 > heap[p + 1] { t_on[k] = 0; t_over[k] = 1; return; }
+      if t_late[k] == 0 || m[23:20] != 9 { say(k, m); }
+    }
+  }
+
+  proc hear() {
+    heard_on = 0;
+    if turn == 0 { next_one = 1; }
+    if turn[2] == 0 { tune_messages(zext(turn[1:0], 32)); }
+    sound_sample(zext(cat(turn, 1'd0), 32));
+    sound_sample(zext(cat(turn, 1'd1), 32));
+    turn = turn + 1;
+    if turn == 0 {
+      heard_l = held(sum_l + made_l);
+      heard_r = held(sum_r + made_r);
+      heard_on = 1;
+      sum_l = 0;
+      sum_r = 0;
+    }
+  }
+
+  // Packed sound, a piece at a time: Ogg files with Vorbis in them, one file at a time, and frames of MP3.
+  const CODED: u32 = 8388608;
+  mem coded: u8[CODED + 8192];
+  reg ogg_task: u2;
+  reg ogg_from: u32;
+  reg ogg_end: u32;
+  reg ogg_ears: u32;
+  reg ogg_rate: u32;
+  reg ogg_n: u32;
+  reg ogg_over: u1;
+  mem ogg_made: u16[8192];
+  inst xiph: vorbis(FROM = CODED + 8192, source = coded, task = ogg_task, from = ogg_from, limit = ogg_end, ears = ogg_ears, rate = ogg_rate, made = ogg_made, made_n = ogg_n, over = ogg_over);
+  reg frame_task: u1;
+  reg frame_from: u32;
+  reg frame_end: u32;
+  reg frame_voice: u32;
+  reg frame_fresh: u1;
+  reg frame_n: u32;
+  reg frame_rate: u32;
+  mem frame_made: u16[2304];
+  inst layer_3: mp3(FROM = CODED + 8192, VOICES = 8, source = coded, task = frame_task, from = frame_from, limit = frame_end, voice = frame_voice, fresh = frame_fresh,
+    made = frame_made, made_n = frame_n, rate = frame_rate);
+  reg unpacking: u2;             // 1 an Ogg file begins, 2 its next packet, 3 a frame of MP3
+  proc take_coded(to: u32, b: u32, at: u32, n: u32) {
+    for i: u32 in 0..CODED { if i >= n { return; } coded[to + i] = (heap[b + 2 + ((at + i) >> 2)] >> cat((at + i)[1:0], 3'd0))[7:0]; }
+  }
+  proc set_half(p: u32, i: u32, v: u16) { let a: u32 = p + 2 + (i >> 1); heap[a] = i[0] == 1 ? cat(v, heap[a][15:0]) : cat(heap[a][31:16], v); }
+  proc unpack() {
+    match asked {
+      154 => { // begin(byte[] file, at, n): for how many ears it is, and 256 times its rate; 0: it cannot be read
+        if given(2) > CODED { answer(0); done(); return; }
+        take_coded(0, given(0), given(1), given(2));
+        ogg_from = 0;
+        ogg_end = given(2);
+        ogg_task = 1;
+        unpacking = 1;
+      }
+      155 => { ogg_task = 2; unpacking = 2; } // next(short[] to): how many moments it has made; less than 0: it is over
+      _ => { // frame(byte[] file, at, n, voice, fresh, short[] to, int[] more): how many it has made; more: where it ends, and its rate
+        let n: u32 = given(2) > 8192 ? 8192 : given(2);
+        take_coded(CODED, given(0), given(1), n);
+        frame_from = CODED;
+        frame_end = CODED + n;
+        frame_voice = given(3);
+        frame_fresh = given(4)[0];
+        frame_task = 1;
+        unpacking = 3;
+      }
+    }
+  }
+  proc unpacked() {
+    if ogg_task != 0 || frame_task != 0 { return; }
+    match unpacking {
+      1 => { answer(ogg_ears == 0 ? 0 : ogg_ears | (ogg_rate << 8)); }
+      2 => {
+        for i: u32 in 0..8192 { if i < ogg_n * ogg_ears { set_half(given(0), i, ogg_made[i]); } }
+        answer(ogg_over == 1 && ogg_n == 0 ? 0xFFFFFFFF : ogg_n);
+      }
+      _ => {
+        for i: u32 in 0..2304 { if i < frame_n * 2 { set_half(given(5), i, frame_made[i]); } }
+        heap[given(6) + 2] = frame_from - CODED;
+        heap[given(6) + 3] = frame_rate;
+        answer(frame_n);
+      }
+    }
+    unpacking = 0;
+    done();
+  }
+}

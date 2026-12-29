@@ -1,0 +1,565 @@
+// The dots of pictures (android.graphics). A picture is an array of dots, each 32 bits: how opaque it is, and red, green and blue
+// already multiplied by that. The library works out what is drawn where (checks/android/graphics*.java); the loops over dots are here.
+//
+// Derived from Skia, the drawing library of Android 4.4 (BSD licence, revision in about.json), in the form that no processor has special
+// instructions for.
+
+extend android {
+  fn low_byte(v: u32) -> u32 { return zext(v[7:0], 32); }
+  fn red_of(c: u32) -> u32 { return zext(c[23:16], 32); }
+  fn green_of(c: u32) -> u32 { return zext(c[15:8], 32); }
+  fn alpha_of(c: u32) -> u32 { return zext(c[31:24], 32); }
+  fn packed(a: u32, r: u32, g: u32, b: u32) -> u32 { return cat(a[7:0], r[7:0], g[7:0], b[7:0]); }
+  fn part_of(a: u32, b: u32) -> u32 { let v: u32 = a * b + 128; return (v + (v >> 8)) >> 8; }  // a * b / 255, rounded
+  fn part255(v: u32) -> u32 { let w: u32 = v + 128; return (w + (w >> 8)) >> 8; }
+  fn scaled(c: u32, by: u32) -> u32 { // by: 0 to 256
+    return ((((c & 0xFF00FF) * by) >> 8) & 0xFF00FF) | ((((c >> 8) & 0xFF00FF) * by) & 0xFF00FF00);
+  }
+  fn each_part(c: u32, by: u32) -> u32 {
+    return packed(part_of(alpha_of(c), by), part_of(red_of(c), by), part_of(green_of(c), by), part_of(low_byte(c), by));
+  }
+  fn over(s: u32, d: u32) -> u32 { return s + scaled(d, 256 - alpha_of(s)); }
+  fn up_to(v: u32) -> u32 { return v > 255 ? 255 : v; }
+  fn between(s: u32, d: u32, by: u32) -> u32 { return d + sar((s - d) * by, 8); }
+
+  // The ways to join a dot with what is there, by their numbers in android.graphics.PorterDuff.
+  fn beyond(way: u32, s: u32, d: u32, sa: u32, da: u32) -> u32 {
+    let sd: u32 = s * da;
+    let ds: u32 = d * sa;
+    if way == 12 { return s + d - part255(sd < ds ? ds : sd); }
+    if way == 13 { return s + d - part255(sd > ds ? ds : sd); }
+    let v: u32 = (d * 2 <= da ? s * d * 2 : sa * da - 2 * (da - d) * (sa - s)) + s * (255 - da) + d * (255 - sa);
+    return v[31] == 1 ? 0 : (v >= 255 * 255 ? 255 : part255(v));
+  }
+  fn join(way: u32, s: u32, d: u32) -> u32 {
+    let sa: u32 = alpha_of(s);
+    let da: u32 = alpha_of(d);
+    match way[4:0] {
+      0 => { return 0; }
+      1 => { return s; }
+      2 => { return d; }
+      3 => { return over(s, d); }
+      4 => { return over(d, s); }
+      5 => { return scaled(s, da + 1); }
+      6 => { return scaled(d, sa + 1); }
+      7 => { return scaled(s, 256 - da); }
+      8 => { return scaled(d, 256 - sa); }
+      9 => {
+        return packed(da, part_of(red_of(s), da) + part_of(red_of(d), 255 - sa), part_of(green_of(s), da) + part_of(green_of(d), 255 - sa),
+          part_of(low_byte(s), da) + part_of(low_byte(d), 255 - sa));
+      }
+      10 => {
+        return packed(sa, part_of(red_of(d), sa) + part_of(red_of(s), 255 - da), part_of(green_of(d), sa) + part_of(green_of(s), 255 - da),
+          part_of(low_byte(d), sa) + part_of(low_byte(s), 255 - da));
+      }
+      11 => {
+        return packed(sa + da - part_of(sa, da) * 2, part_of(red_of(s), 255 - da) + part_of(red_of(d), 255 - sa),
+          part_of(green_of(s), 255 - da) + part_of(green_of(d), 255 - sa), part_of(low_byte(s), 255 - da) + part_of(low_byte(d), 255 - sa));
+      }
+      14 => { return packed(part_of(sa, da), part_of(red_of(s), red_of(d)), part_of(green_of(s), green_of(d)), part_of(low_byte(s), low_byte(d))); }
+      15 => {
+        return packed(sa + da - part_of(sa, da), red_of(s) + red_of(d) - part_of(red_of(s), red_of(d)),
+          green_of(s) + green_of(d) - part_of(green_of(s), green_of(d)), low_byte(s) + low_byte(d) - part_of(low_byte(s), low_byte(d)));
+      }
+      16 => {
+        return packed(up_to(sa + da), up_to(red_of(s) + red_of(d)), up_to(green_of(s) + green_of(d)), up_to(low_byte(s) + low_byte(d)));
+      }
+      _ => {
+        return packed(sa + da - part_of(sa, da), beyond(way, red_of(s), red_of(d), sa, da), beyond(way, green_of(s), green_of(d), sa, da),
+          beyond(way, low_byte(s), low_byte(d), sa, da));
+      }
+    }
+  }
+  fn in16(c: u32) -> u32 { // as a picture of 16 bits a dot keeps it
+    let r: u32 = red_of(c) >> 3;
+    let g: u32 = green_of(c) >> 2;
+    let b: u32 = low_byte(c) >> 3;
+    return packed(255, (r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2));
+  }
+  fn in12(c: u32) -> u32 { return ((c >> 4) & 0x0F0F0F0F) * 17; }
+  fn kept_as(kind: u32, c: u32) -> u32 { return kind == 0 ? c : (kind == 1 ? in16(c) : (kind == 2 ? in12(c) : (kind == 3 ? c & 0xFF000000 : c | 0xFF000000))); }
+
+  fn byte_at(array: u32, i: u32) -> u32 { return (heap[array + 2 + (i >> 2)] >> zext(cat(i[1:0], 3'd0), 32)) & 255; }
+  proc set_byte(array: u32, i: u32, v: u32) {
+    let a: u32 = array + 2 + (i >> 2);
+    let s: u32 = zext(cat(i[1:0], 3'd0), 32);
+    heap[a] = heap[a] & ~(32'd255 << s) | (v << s);
+  }
+
+  // The parts of a dot that a picture of 16 bits a dot keeps, and such a dot from them.
+  fn red5(c: u32) -> u32 { return zext(c[23:19], 32); }
+  fn green6(c: u32) -> u32 { return zext(c[15:10], 32); }
+  fn blue5(c: u32) -> u32 { return zext(c[7:3], 32); }
+  fn of565(r: u32, g: u32, b: u32) -> u32 { return cat(8'd255, r[4:0], r[4:2], g[5:0], g[5:4], b[4:0], b[4:2]); }
+  fn some32(a: u32, b: u32, by: u32) -> u32 { return (a * by + b * (32 - by)) >> 5; }
+  fn in32nds(c: u32, d: u32, by: u32) -> u32 { return of565(some32(red5(c), red5(d), by), some32(green6(c), green6(d), by), some32(blue5(c), blue5(d), by)); }
+  fn less16(c: u32, d: u32, by: u32) -> u32 { return of565(red_of(c) * 4 + red5(d) * by >> 5, green_of(c) * 8 + green6(d) * by >> 5, low_byte(c) * 4 + blue5(d) * by >> 5); }
+  fn other565(c: u32) -> u32 { // the colour that takes turns with a colour's own where both together come nearer to it
+    let r: u32 = red_of(c);
+    let g: u32 = green_of(c);
+    let b: u32 = low_byte(c);
+    return of565((r * 2 - (r & 0xF8 | r >> 5)) >> 3, (g * 2 - (g & 0xFC | g >> 6)) >> 2, (b * 2 - (b & 0xF8 | b >> 5)) >> 3);
+  }
+  fn grain(x: u32, y: u32) -> u32 { // 0 to 7
+    let v: u16 = y[1:0] == 0 ? 0x5140 : (y[1:0] == 1 ? 0x3726 : (y[1:0] == 2 ? 0x4051 : 0x2637));
+    return (zext(v, 32) >> zext(cat(x[1:0], 2'd0), 32)) & 15;
+  }
+  fn grained(c: u32, g: u32) -> u32 { // before its last bits are left out
+    let r: u32 = red_of(c);
+    let v: u32 = green_of(c);
+    let b: u32 = low_byte(c);
+    return packed(alpha_of(c), r + g - (r >> 5), v + (g >> 1) - (v >> 6), b + g - (b >> 5));
+  }
+  fn over16(v: u32, d: u32, by: u32, bits: u32) -> u32 { let w: u32 = d * by + (32'd1 << (bits - 1)); return (v + ((w + (w >> bits)) >> bits)) >> (8 - bits); }
+  fn sum255(s: u32, a: u32, d: u32, by: u32) -> u32 { return part255(s * a + d * by); }
+  fn toward(s: u32, d: u32, by: u32) -> u32 { return d + sar((s - d) * by, 8); }
+  fn sum256(s: u32, a: u32, d: u32, by: u32) -> u32 { return (s * a + d * by) >> 8; }
+
+  // How dots or a colour c come over a dot d of which m of 255 is covered. Rules: 0 a colour over whole dots, 1 black, 2 a colour through a mask,
+  // 3 dots that can be seen through, 4 dots that cannot, 5 a way to join, 6 as 4 through a mask, 7 a colour where part of each dot is covered,
+  // 8 a colour through a mask of all or nothing, 9 dots that are of 16 bits already.
+  fn blend(rule: u32, way: u32, c: u32, d: u32, m: u32) -> u32 {
+    match (rule == 7 ? 0 : (rule == 3 || rule == 8 ? 2 : rule))[3:0] {
+      0 => { let s: u32 = scaled(c, m + 1); return s + scaled(d, 255 - alpha_of(s)); }
+      1 => { return (m << 24) + scaled(d, 256 - m); }
+      2 => { let s: u32 = scaled(c, m + 1); return s + scaled(d, 256 - alpha_of(s)); }
+      4 => { return m == 255 ? c : scaled(c, m + 1) + scaled(d, 255 - m); }
+      6 => { let k: u32 = m + (m >> 7); return scaled(c, k) + scaled(d, 256 - k); }
+      _ => {
+        let r: u32 = join(way, c, d);
+        return m == 255 ? r : packed(between(alpha_of(r), alpha_of(d), m + 1), between(red_of(r), red_of(d), m + 1),
+          between(green_of(r), green_of(d), m + 1), between(low_byte(r), low_byte(d), m + 1));
+      }
+    }
+  }
+  // The same for a picture of 16 bits a dot. Here a colour is not yet multiplied; `fine`: colours take turns to come nearer.
+  fn blend16(rule: u32, way: u32, c: u32, d: u32, m: u32, fine: u1, x: u32, y: u32) -> u32 {
+    let a: u32 = alpha_of(c);
+    match (rule == 2 || rule == 7 ? 0 : (rule == 6 ? 4 : rule))[3:0] {
+      0 => {
+        if a == 255 {
+          if m == 255 { return fine == 1 && rule != 2 && (x[0:0] ^ y[0:0]) == 1 ? other565(c) : in16(c); }
+          return in32nds(c, d, (m + 1) >> 3);
+        }
+        if rule == 0 && m == 255 { return less16(made_so(c), d, (256 - a) >> 3); }
+        return in32nds(c, d, (m + 1) * (a + 1) >> 11);
+      }
+      1 => { return in32nds(0, d, 32 - ((256 - m) >> 3)); }
+      8 => {
+        if a == 255 { return in16(c); }
+        let k: u32 = (255 - a) >> 3;
+        let p: u32 = scaled(c, a + 1);
+        return of565(red5(p) + (red5(d) * k >> 5), green6(p) + (green6(d) * k >> 5), blue5(p) + (blue5(d) * k >> 5));
+      }
+      3 => {
+        if c == 0 { return d; }
+        if m == 255 && fine == 0 { return of565(over16(red_of(c), red5(d), 255 - a, 5), over16(green_of(c), green6(d), 255 - a, 6), over16(low_byte(c), blue5(d), 255 - a, 5)); }
+        if m == 255 { return less16(grained(c, grain(x, y) * (a + 1) >> 8), d, (256 - a) >> 3); }
+        if fine == 0 {
+          let k: u32 = 255 - part_of(a, m);
+          return of565(sum255(red5(c), m, red5(d), k), sum255(green6(c), m, green6(d), k), sum255(blue5(c), m, blue5(d), k));
+        }
+        let g: u32 = grained(c, grain(x, y));
+        let k: u32 = 256 - (a * (m + 1) >> 8);
+        return of565(sum256(red5(g), m + 1, red5(d), k), sum256(green6(g), m + 1, green6(d), k), sum256(blue5(g), m + 1, blue5(d), k));
+      }
+      4 => {
+        let g: u32 = fine == 1 ? grained(c, grain(x, y)) : c;
+        if m == 255 { return in16(g); }
+        return of565(toward(red5(g), red5(d), m + 1), toward(green6(g), green6(d), m + 1), toward(blue5(g), blue5(d), m + 1));
+      }
+      9 => { return m == 0 ? d : (m == 255 ? in16(c) : in32nds(c, d, (m + 1) >> 3)); }
+      _ => { return in16(blend(5, way, c, d, m)); }
+    }
+  }
+
+  // put(to, at, row, wide, high, from, at, row, colour, mask, at, row, clip, at, row, way, share, kind, rule, x, y): dots, or one colour where `from`
+  // is null, go to an array, as much of each as the mask and the clip and `share` (0 to 255) say. 16 more in the rule: `fine`.
+  proc put_row(to: u32, from: u32, mask: u32, clip: u32, y: u32) {
+    let n: u32 = given(3);
+    let way: u32 = given(15);
+    let share: u32 = given(16);
+    let kind: u32 = given(17);
+    let rule: u32 = given(18)[3:0] == 5 && way == 3 ? 3 : given(18) & 15;
+    let one: u1 = given(5) == 0;
+    let some: u1 = given(9) != 0 || given(12) != 0 || share != 255;
+    let ink: u32 = given(8);
+    if some == 0 && one == 1 && ((rule == 5 && way == 1) || (rule == 0 && ink[31:24] == 255 && given(18)[4:4] == 0)) {
+      let c: u32 = kept_as(kind, ink);
+      for i: u32 in 0..65536 { if i >= n { return; } heap[to + i] = c; }
+      return;
+    }
+    if some == 0 && kind == 0 && rule == 0 {
+      let under: u32 = 255 - alpha_of(ink);
+      for i: u32 in 0..65536 { if i >= n { return; } heap[to + i] = ink + scaled(heap[to + i], under); }
+      return;
+    }
+    if some == 0 && one == 0 && kind != 1 && rule == 3 {
+      for i: u32 in 0..65536 {
+        if i >= n { return; }
+        let c: u32 = heap[from + i];
+        if c[31:24] == 255 { heap[to + i] = kept_as(kind, c); }
+        else if c != 0 { heap[to + i] = kept_as(kind, over(c, heap[to + i])); }
+      }
+      return;
+    }
+    if some == 0 && one == 0 && (rule == 5 && way == 1 || kind != 1 && rule == 4) {
+      for i: u32 in 0..65536 { if i >= n { return; } heap[to + i] = kept_as(kind, heap[from + i]); }
+      return;
+    }
+    for i: u32 in 0..65536 {
+      if i >= n { return; }
+      var much: u32 = share;
+      if given(9) != 0 { let m: u32 = byte_at(given(9), mask + i); much = much == 255 ? m : part_of(much, m); }
+      if given(12) != 0 && much != 0 { let m: u32 = byte_at(given(12), clip + i); much = much == 255 ? m : part_of(much, m); }
+      if much != 0 {
+        let c: u32 = one == 1 ? ink : heap[from + i];
+        let d: u32 = heap[to + i];
+        if rule == 9 { much = much * (alpha_of(ink) + 1) >> 8; }
+        heap[to + i] = kind == 1 ? blend16(rule, way, c, d, much, given(18)[4:4], given(19) + i, y) : kept_as(kind, blend(rule, way, c, d, much));
+      }
+    }
+  }
+  proc put_dots() {
+    for y: u32 in 0..65536 {
+      if y >= given(4) { return; }
+      put_row(given(0) + 2 + given(1) + y * given(2), given(5) + 2 + given(6) + y * given(7), given(10) + y * given(11), given(13) + y * given(14), given(20) + y);
+    }
+  }
+
+  // sample(to, at, n, from, at, row, its wide, its high, x, y, x a dot, y a dot, tiles across, tiles down, how, ink, and what x, x a dot, y and
+  // y a dot have beyond): n dots of a picture that is turned or of another size. Places are in 65536ths of a dot, or, where bit 1 of how is
+  // set, of the whole picture; what they have beyond is in 65536ths of that. Tiles: 0 the edge goes on, 1 it is repeated, 2 mirrored.
+  // Bit 0 of how: smooth. Bits 3 to 2: 1 the picture has 16 bits a dot, 2 so has what is drawn on. Where ink is not 0, the picture only says how
+  // much of it is seen.
+  fn tile(v: u32, size: u32, how: u32) -> u32 {
+    if how == 0 { return v[31] == 1 ? 0 : (v >= size ? size - 1 : v); }
+    let turns: u32 = how == 2 ? size * 2 : size;
+    let r: u32 = v[31] == 1 ? turns - 1 - ((0 - v - 1) % turns) : v % turns;
+    return r >= size ? turns - 1 - r : r;
+  }
+  fn tiled(v: u32, size: u32, how: u32, unit: u1) -> u32 {
+    if unit == 0 { return tile(sar(v, 16), size, how); }
+    let u: u32 = how == 0 ? (v[31] == 1 ? 0 : (v > 65535 ? 65535 : v)) : (how == 2 && v[16:16] == 1 ? ~v & 65535 : v & 65535);
+    return (u * size) >> 16;
+  }
+  fn beside(v: u32, size: u32, how: u32, unit: u1) -> u32 { return ((unit == 0 || how == 0 ? v : v * size) >> 12) & 15; }
+  fn smooth16(c0: u32, c1: u32, c2: u32, c3: u32, x4: u32, y4: u32, low: u1) -> u32 {
+    let xy: u32 = (x4 * y4) >> 3;
+    let k0: u32 = 32 - y4 * 2 - x4 * 2 + xy;
+    let k1: u32 = x4 * 2 - xy;
+    let k2: u32 = y4 * 2 - xy;
+    let r: u32 = zext(c0[23:19], 32) * k0 + zext(c1[23:19], 32) * k1 + zext(c2[23:19], 32) * k2 + zext(c3[23:19], 32) * xy;
+    let g: u32 = zext(c0[15:10], 32) * k0 + zext(c1[15:10], 32) * k1 + zext(c2[15:10], 32) * k2 + zext(c3[15:10], 32) * xy;
+    let b: u32 = zext(c0[7:3], 32) * k0 + zext(c1[7:3], 32) * k1 + zext(c2[7:3], 32) * k2 + zext(c3[7:3], 32) * xy;
+    if low == 0 { return packed(255, r >> 2, g >> 3, b >> 2); }
+    return of565(r >> 5, g >> 5, b >> 5);
+  }
+  proc sample_row() {
+    let to: u32 = given(0) + 2 + given(1);
+    let n: u32 = given(2);
+    let from: u32 = given(3) + 2 + given(4);
+    let row: u32 = given(5);
+    let w: u32 = given(6);
+    let h: u32 = given(7);
+    let ink: u32 = given(15);
+    let across: u32 = given(12);
+    let down: u32 = given(13);
+    let how: u32 = given(14);
+    let unit: u1 = how[1:1];
+    let xx: u32 = given(10);
+    let yy: u32 = given(11);
+    let xm: u32 = given(17);
+    let ym: u32 = given(19);
+    var x: u32 = given(8);
+    var y: u32 = given(9);
+    var xl: u32 = given(16);
+    var yl: u32 = given(18);
+    if how[0:0] == 0 {
+      if yy == 0 && across == 0 && down == 0 && ink == 0 && unit == 0 {
+        let line: u32 = from + tile(sar(y, 16), h, 0) * row;
+        for i: u32 in 0..65536 {
+          if i >= n { return; }
+          let a: u32 = sar(x, 16);
+          heap[to + i] = heap[line + (a[31] == 1 ? 0 : (a >= w ? w - 1 : a))];
+          x = x + xx;
+        }
+        return;
+      }
+      for i: u32 in 0..65536 {
+        if i >= n { return; }
+        let c: u32 = heap[from + tiled(y, h, down, unit) * row + tiled(x, w, across, unit)];
+        heap[to + i] = ink == 0 ? c : scaled(ink, alpha_of(c) + 1);
+        xl = (xl & 65535) + xm;
+        yl = (yl & 65535) + ym;
+        x = x + xx + (xl >> 16);
+        y = y + yy + (yl >> 16);
+      }
+      return;
+    }
+    let one_x: u32 = unit == 1 ? 65536 / w : 65536;
+    let one_y: u32 = unit == 1 ? 65536 / h : 65536;
+    for i: u32 in 0..65536 {
+      if i >= n { return; }
+      let x4: u32 = beside(x, w, across, unit);
+      let y4: u32 = beside(y, h, down, unit);
+      let l: u32 = tiled(x, w, across, unit);
+      let r: u32 = tiled(x + one_x, w, across, unit);
+      let t: u32 = from + tiled(y, h, down, unit) * row;
+      let b: u32 = from + tiled(y + one_y, h, down, unit) * row;
+      let xy: u32 = x4 * y4;
+      let c0: u32 = heap[t + l];
+      let c1: u32 = heap[t + r];
+      let c2: u32 = heap[b + l];
+      let c3: u32 = heap[b + r];
+      if how[3:2] != 0 { heap[to + i] = smooth16(c0, c1, c2, c3, x4, y4, how[3:3]); } else {
+        let m: u32 = 0xFF00FF;
+        let k0: u32 = 256 - y4 * 16 - x4 * 16 + xy;
+        let k1: u32 = x4 * 16 - xy;
+        let k2: u32 = y4 * 16 - xy;
+        let low: u32 = (c0 & m) * k0 + (c1 & m) * k1 + (c2 & m) * k2 + (c3 & m) * xy;
+        let high: u32 = ((c0 >> 8) & m) * k0 + ((c1 >> 8) & m) * k1 + ((c2 >> 8) & m) * k2 + ((c3 >> 8) & m) * xy;
+        let c: u32 = ((low >> 8) & m) | (high & 0xFF00FF00);
+        heap[to + i] = ink == 0 ? c : scaled(ink, alpha_of(c) + 1);
+      }
+      xl = (xl & 65535) + xm;
+      yl = (yl & 65535) + ym;
+      x = x + xx + (xl >> 16);
+      y = y + yy + (yl >> 16);
+    }
+  }
+
+  // change(dots, at, row, wide, high, table, what): 0 each dot is as much less as table[0] of 256 says; 1 twenty numbers of a matrix of colours;
+  // 2 each colour times table[0] and then table[1] is added; 3 how opaque a dot is shows how much of the colour table[0] it is.
+  fn whole(c: u32, a: u32) -> u32 { return a == 0 ? 0 : (a == 255 ? c : (c * ((0xFF000000 + (a >> 1)) / a) + 0x800000) >> 24); } // no more multiplied by a
+  fn unmade(c: u32) -> u32 { let a: u32 = alpha_of(c); return a == 255 ? c : packed(a, whole(red_of(c), a), whole(green_of(c), a), whole(low_byte(c), a)); }
+  fn made_so(c: u32) -> u32 { let a: u32 = alpha_of(c); return a == 255 ? c : packed(a, part_of(red_of(c), a), part_of(green_of(c), a), part_of(low_byte(c), a)); }
+  fn row_of(t: u32, r: u32, g: u32, b: u32, a: u32) -> u32 {
+    let v: u32 = sar(heap[t] * r + heap[t + 1] * g + heap[t + 2] * b + heap[t + 3] * a + heap[t + 4], 16);
+    return v[31] == 1 ? 0 : up_to(v);
+  }
+  proc change_row(at: u32) {
+    let n: u32 = given(3);
+    let t: u32 = given(5) + 2;
+    let what: u32 = given(6);
+    for i: u32 in 0..65536 {
+      if i >= n { return; }
+      let c: u32 = heap[at + i];
+      match what[2:0] {
+        0 => { heap[at + i] = scaled(c, heap[t]); }
+        1 => {
+          let u: u32 = unmade(c);
+          let r: u32 = red_of(u);
+          let g: u32 = green_of(u);
+          let b: u32 = low_byte(u);
+          let a: u32 = alpha_of(u);
+          heap[at + i] = made_so(packed(row_of(t + 15, r, g, b, a), row_of(t, r, g, b, a), row_of(t + 5, r, g, b, a), row_of(t + 10, r, g, b, a)));
+        }
+        2 => {
+          let m: u32 = heap[t];
+          let p: u32 = heap[t + 1];
+          let a: u32 = alpha_of(c);
+          let r: u32 = (red_of(c) * (red_of(m) + 1) >> 8) + (red_of(p) * (a + 1) >> 8);
+          let g: u32 = (green_of(c) * (green_of(m) + 1) >> 8) + (green_of(p) * (a + 1) >> 8);
+          let b: u32 = (low_byte(c) * (low_byte(m) + 1) >> 8) + (low_byte(p) * (a + 1) >> 8);
+          heap[at + i] = packed(a, r > a ? a : r, g > a ? a : g, b > a ? a : b);
+        }
+        _ => { heap[at + i] = scaled(heap[t], alpha_of(c) + 1); }
+      }
+    }
+  }
+  proc change_dots() { for y: u32 in 0..65536 { if y >= given(4) { return; } change_row(given(0) + 2 + given(1) + y * given(2)); } }
+
+  // turn(to, at, row, wide, high, from, at, row, how): how a program gives and gets dots. 0 their colours become multiplied, 1 no more so, 2 they
+  // are only copied; and 4 more: red and blue change places.
+  proc turn_row(to: u32, from: u32) {
+    let how: u32 = given(8);
+    for i: u32 in 0..65536 {
+      if i >= given(3) { return; }
+      let c: u32 = heap[from + i];
+      let v: u32 = how[1:0] == 0 ? made_so(c) : (how[1:0] == 1 ? unmade(c) : c);
+      heap[to + i] = how[2] == 1 ? cat(v[31:24], v[7:0], v[15:8], v[23:16]) : v;
+    }
+  }
+  proc turn_dots() {
+    for y: u32 in 0..65536 {
+      if y >= given(4) { return; }
+      turn_row(given(0) + 2 + given(1) + y * given(2), given(5) + 2 + given(6) + y * given(7));
+    }
+  }
+
+  // blend(to, at, wide, table, how, u, across, v, down, x, y): a row of the colours of a gradient, from a table: four rows of 256, for the four dots
+  // of a square of two by two. u and v are in 65536ths, how: 0 to 2 as `tile` for u; 3 by how far u and v are from 0, in 32768ths; 5 the same colour
+  // for the row, between two of the table, and v says how to tile.
+  fn along(t: u32, how: u32) -> u32 { return how == 0 ? (t[31] == 1 ? 0 : (t > 65535 ? 65535 : t)) : (how == 1 || t[16] == 0 ? t & 65535 : ~t & 65535); }
+  fn root(v: u32) -> u32 { // of v, a whole number below 65536
+    var r: u32 = 0;
+    for i: u32 in 0..8 { let t: u32 = r | (32'd128 >> i); if t * t <= v { r = t; } }
+    return r;
+  }
+  fn half_one(v: u32) -> u32 { let w: u32 = sgt(v, 32767) == 1 ? 32767 : (sgt(v, 0 - 32768) == 1 ? v : 0 - 32768); return w * w; }
+  proc blend_dots() {
+    let to: u32 = given(0) + 2 + given(1);
+    let table: u32 = given(3) + 2;
+    let how: u32 = given(4);
+    let shift: u32 = (given(10) & 1) * 512;
+    var u: u32 = given(5);
+    var v: u32 = given(7);
+    for i: u32 in 0..65536 {
+      if i >= given(2) { return; }
+      let row: u32 = table + shift + ((given(9) + i) & 1) * 256;
+      if how == 5 {
+        let t: u32 = along(u, v);
+        let c: u32 = heap[row + (t >> 8)];
+        let n: u32 = heap[row + (t >> 8 == 255 ? 255 : (t >> 8) + 1)];
+        let by: u32 = (t & 255) + ((t & 255) >> 7);
+        heap[to + i] = packed(alpha_of(n) * by + alpha_of(c) * (256 - by) >> 8, red_of(n) * by + red_of(c) * (256 - by) >> 8,
+          green_of(n) * by + green_of(c) * (256 - by) >> 8, low_byte(n) * by + low_byte(c) * (256 - by) >> 8);
+      } else if how == 3 {
+        let far: u32 = half_one(u) + half_one(v) >> 19;
+        heap[to + i] = heap[row + root((far > 2047 ? 2047 : far) * 32)];
+        v = v + given(8);
+        u = u + given(6);
+      } else {
+        heap[to + i] = heap[row + (along(u, how) >> 8)];
+        u = u + given(6);
+      }
+    }
+  }
+
+  // cover(edges, n, work, mask, left, top, wide, high, smooth, rule): how much of each dot the area between edges covers. An edge is five numbers:
+  // its first row, the one after its last, x there and x a row in 65536ths, and which way it goes; the edges are in the order of their first rows.
+  // With `smooth`, a dot is four by four places, and all numbers of an edge are in these; 2 counts
+  // the dot at which a row of places begins as 64, where 1 counts 63 in a dot's last row. Bit 0 of `rule`: what is inside twice is outside; bit 1: what is outside counts, not
+  // what is inside.
+  proc add_to(mask: u32, i: u32, much: u32) {
+    let v: u32 = byte_at(mask, i) + much;
+    set_byte(mask, i, v - (v >> 8));
+  }
+  proc cover_span(y: u32, from: u32, to: u32) { // in a row of places
+    let wide: u32 = given(6);
+    let base: u32 = (given(8) == 0 ? y : y >> 2) * wide;
+    if given(8) == 0 {
+      let l: u32 = sgt(from, given(4)) == 1 ? from - given(4) : 0;
+      let r: u32 = sgt(to, given(4) + wide) == 1 ? wide : to - given(4);
+      if r[31] == 1 || l >= r { return; }
+      fill_bytes(given(3), base + l, r - l);
+      return;
+    }
+    let left: u32 = given(4) << 2;
+    let l: u32 = sgt(from, left) == 1 ? from - left : 0;
+    let r: u32 = sgt(to, left + wide * 4) == 1 ? wide * 4 : to - left;
+    if r[31] == 1 || l >= r { return; }
+    let most: u32 = 64 - ((y & 3) + 1 >> 2);
+    let a: u32 = l >> 2;
+    let b: u32 = r >> 2;
+    if a == b { add_to(given(3), base + a, (r - l) << 4); return; }
+    var i: u32 = a;
+    if (l & 3) != 0 || given(8) == 2 { add_to(given(3), base + a, (4 - (l & 3)) << 4); i = a + 1; }
+    if (r & 3) != 0 { add_to(given(3), base + b, (r & 3) << 4); }
+    for k: u32 in 0..65536 {
+      if i + k >= b { return; }
+      add_to(given(3), base + i + k, most);
+    }
+  }
+  proc fill_bytes(array: u32, at: u32, n: u32) { for k: u32 in 0..65536 { if k >= n { return; } set_byte(array, at + k, 255); } }
+  reg cover_n: u32;            // the edges that the row meets, in `work`, by their x now
+  reg cover_next: u32;
+  proc edges_begin(y: u32) {
+    let edges: u32 = given(0) + 2;
+    let work: u32 = given(2) + 2;
+    for k: u32 in 0..65536 {
+      if cover_next >= given(1) || sgt(heap[edges + cover_next * 5], y) == 1 { return; }
+      let e: u32 = edges + cover_next * 5;
+      if sgt(heap[e + 1], y) == 1 {
+        work_put(work, cover_n, e, heap[e + 2] + (y - heap[e]) * heap[e + 3]);
+        cover_n = cover_n + 1;
+      }
+      cover_next = cover_next + 1;
+    }
+  }
+  proc work_put(work: u32, n: u32, e: u32, x: u32) { // where it belongs among the first n
+    for k: u32 in 0..65536 {
+      if k == n || sle(heap[work + (n - k) * 2 - 1], x) == 1 {
+        heap[work + (n - k) * 2] = e;
+        heap[work + (n - k) * 2 + 1] = x;
+        return;
+      }
+      heap[work + (n - k) * 2] = heap[work + (n - k) * 2 - 2];
+      heap[work + (n - k) * 2 + 1] = heap[work + (n - k) * 2 - 1];
+    }
+  }
+  proc cover_piece(y: u32, from: u32, to: u32) { if sgt(to, from) == 1 { cover_span(y, from, to); } }
+  proc edges_cover(row: u32) {
+    let work: u32 = given(2) + 2;
+    var turns: u32 = 0;
+    var from: u32 = 0;
+    let least: u32 = given(8) == 0 ? given(4) : given(4) << 2;
+    var gone: u32 = least;
+    for k: u32 in 0..65536 {
+      if k >= cover_n {
+        if (given(9) & 2) != 0 { cover_piece(row, gone, least + (given(8) == 0 ? given(6) : given(6) << 2)); }
+        return;
+      }
+      let x: u32 = sar(heap[work + k * 2 + 1] + 32768, 16);
+      let was: u32 = turns;
+      turns = (given(9) & 1) == 0 ? turns + heap[heap[work + k * 2] + 4] : turns ^ 1;
+      if was == 0 { from = x; }
+      else if turns == 0 && sgt(x, from) == 1 {
+        if (given(9) & 2) == 0 { cover_span(row, from, x); } else { cover_piece(row, gone, from); gone = x; }
+      }
+    }
+  }
+  proc edges_go_on(y: u32) { // to row y: those that end are gone, and the others are in order again
+    let work: u32 = given(2) + 2;
+    let n: u32 = cover_n;
+    cover_n = 0;
+    for k: u32 in 0..65536 {
+      if k >= n { return; }
+      let e: u32 = heap[work + k * 2];
+      if sgt(heap[e + 1], y) == 1 {
+        work_put(work, cover_n, e, heap[work + k * 2 + 1] + heap[e + 3]);
+        cover_n = cover_n + 1;
+      }
+    }
+  }
+  proc cover_rows() {
+    let rows: u32 = given(8) == 0 ? given(7) : given(7) * 4;
+    let top: u32 = given(8) == 0 ? given(5) : given(5) * 4;
+    cover_n = 0;
+    cover_next = 0;
+    clear_bytes(given(3), given(6) * given(7));
+    for k: u32 in 0..262144 {
+      if k >= rows { return; }
+      if k != 0 { edges_go_on(top + k); }
+      edges_begin(top + k);
+      edges_cover(k);
+    }
+  }
+  proc clear_bytes(array: u32, n: u32) { for k: u32 in 0..4194304 { if k * 4 >= n { return; } heap[array + 2 + k] = 0; } }
+
+  // masks(to, at, row, wide, high, from, at, row, what): 0 both, 1 the first without the second, 2 either, 3 one of the two, 4 the second without the first.
+  fn both_masks(a: u32, b: u32, what: u32) -> u32 {
+    let c: u32 = part_of(a, b);
+    return what == 0 ? c : (what == 1 ? a - c : (what == 2 ? a + b - c : (what == 3 ? a + b - 2 * c : b - c)));
+  }
+  proc masks_row(to: u32, from: u32) {
+    for i: u32 in 0..65536 {
+      if i >= given(3) { return; }
+      set_byte(given(0), to + i, both_masks(byte_at(given(0), to + i), byte_at(given(5), from + i), given(8)));
+    }
+  }
+  proc masks() { for y: u32 in 0..65536 { if y >= given(4) { return; } masks_row(given(1) + y * given(2), given(6) + y * given(7)); } }
+
+  proc draw_asked() {
+    match asked {
+      140 => { put_dots(); }
+      141 => { sample_row(); }
+      142 => { change_dots(); }
+      143 => { turn_dots(); }
+      144 => { blend_dots(); }
+      145 => { cover_rows(); }
+      _ => { masks(); }
+    }
+  }
+}

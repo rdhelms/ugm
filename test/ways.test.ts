@@ -264,6 +264,15 @@ describe('the machine for a file', () => {
     assert.deepEqual(machinesFor({ name: 'notes.txt', bytes: new Uint8Array(10) }), []);
   });
 
+  test('a phone\'s game is for Android or for the Java phone by its name, or by what the archive holds', () => {
+    const game = (name: string, manifest: string, program: string): OpenedFile => {
+      const holds = [{ name: 'META-INF/MANIFEST.MF', bytes: Uint8Array.from(ascii(`Manifest-Version: 1.0\r\n${manifest}\r\n`)) }, { name: program, bytes: filled(64) }];
+      return { name, bytes: zip(holds), holds };
+    };
+    for (const name of ['game.apk', 'game.zip']) assert.deepEqual(machinesFor(game(name, 'Created-By: 1.0', 'classes.dex')), ['android']);
+    for (const name of ['game.jar', 'game.zip']) assert.deepEqual(machinesFor(game(name, 'MIDlet-1: Game, , Game', 'Game.class')), ['java-phone']);
+  });
+
   test('a program is for Windows or for DOS by what it holds, and so is an archive by the programs in it', () => {
     const windows = { name: 'A game/GAME.EXE', bytes: filled(4000, { 0: ascii('MZ'), 60: [0x80], 0x80: [...ascii('PE'), 0, 0, 0x4c, 1] }) };
     const dos = { name: 'A game/GAME.EXE', bytes: filled(4000, { 0: ascii('MZ') }) };

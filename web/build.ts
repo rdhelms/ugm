@@ -12,7 +12,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { deflateRawSync, gunzipSync, inflateRawSync } from 'node:zlib';
+import { deflateRawSync, gunzipSync, gzipSync, inflateRawSync } from 'node:zlib';
 import { createRequire } from 'node:module';
 import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +22,7 @@ import { sourcesFor } from '../src/sources.ts';
 import { programModule } from '../src/compile.ts';
 import { cataloguedFor, labelsFor, listingFor, parseAbout, shelfOf, type About, type Listing, type Shelf } from './listing.ts';
 import { bunzip2 } from './bzip2.ts';
-import { cArray, optionRom, parseSetups, pinnedFiles, servedModule, servedProblems, type Pinned, type Setups, type Step, type Upstream } from './setup.ts';
+import { cArray, compressedOnSite, MAX_FILE, optionRom, parseSetups, pinnedFiles, servedModule, servedProblems, sitePath, type Pinned, type Setups, type Step, type Upstream } from './setup.ts';
 import { parseSets } from './sets.ts';
 import { readFile } from './fat.ts';
 import { isoFile } from './iso9660.ts';
@@ -425,7 +425,8 @@ async function takeStep(bytes: Uint8Array, st: Step, upstream: (id: string) => P
 async function siteBytes(path: string, p: Pinned): Promise<Uint8Array | null> {
   try {
     const res = await fetch(`${ORIGIN}/${APP}${path}`);
-    const b = new Uint8Array(await res.arrayBuffer());
+    const sent = new Uint8Array(await res.arrayBuffer());
+    const b = compressedOnSite(p) ? new Uint8Array(gunzipSync(sent)) : sent;
     return res.ok && b.length === p.bytes && sha256(b) === p.sha256 ? b : null;
   } catch {
     return null;
@@ -438,7 +439,7 @@ async function siteBytes(path: string, p: Pinned): Promise<Uint8Array | null> {
 export async function servedBytes(setups: Setups): Promise<Map<string, Uint8Array>> {
   const out = new Map<string, Uint8Array>();
   const all = Object.values(setups.served).flatMap(pinnedFiles);
-  const pathOf = new Map(Object.values(setups.served).flatMap((s) => pinnedFiles(s).map((p) => [p, `${s.dir}/${p.path}`])));
+  const pathOf = new Map(Object.values(setups.served).flatMap((s) => pinnedFiles(s).map((p) => [p, `${s.dir}/${sitePath(p)}`])));
   const missing: Pinned[] = [];
   for (const p of all) {
     if (out.has(p.sha256)) continue;
@@ -488,13 +489,13 @@ export function servedMedium(setups: Setups, id: string): Uint8Array {
 }
 
 // Every file of the site's served/ directory, by its path from the app's directory: each pinned file, with its
-// SHA-256, and each medium's module, with the SHA-256 of the medium whose bytes it holds (servedModule).
-export function servedSite(list: Machine[] = machines()): { path: string; sha256: string; module: boolean }[] {
-  const out = new Map<string, { path: string; sha256: string; module: boolean }>();
+// SHA-256, and each medium's module, with the SHA-256 of the medium whose bytes it holds (servedModule); compressed: by gzip.
+export function servedSite(list: Machine[] = machines()): { path: string; sha256: string; module: boolean; compressed: boolean }[] {
+  const out = new Map<string, { path: string; sha256: string; module: boolean; compressed: boolean }>();
   for (const m of list) {
     for (const s of Object.values(m.setups?.served ?? {})) {
-      for (const p of pinnedFiles(s)) out.set(`${s.dir}/${p.path}`, { path: `${s.dir}/${p.path}`, sha256: p.sha256, module: false });
-      out.set(s.module, { path: s.module, sha256: s.file.sha256, module: true });
+      for (const p of pinnedFiles(s)) out.set(`${s.dir}/${p.path}`, { path: `${s.dir}/${sitePath(p)}`, sha256: p.sha256, module: false, compressed: compressedOnSite(p) });
+      out.set(s.module, { path: s.module, sha256: s.file.sha256, module: true, compressed: compressedOnSite(s.file) });
     }
   }
   return [...out.values()];
@@ -522,7 +523,8 @@ export async function build(out = dist, articlesDir?: string, makePictures = fal
   for (const m of list) if (m.setups) for (const [k, v] of await servedBytes(m.setups)) bytes.set(k, v);
   for (const f of servedSite(list)) {
     mkdirSync(dirname(join(out, APP, f.path)), { recursive: true });
-    writeFileSync(join(out, APP, f.path), f.module ? servedModule(bytes.get(f.sha256)!) : bytes.get(f.sha256)!);
+    const b = f.compressed ? new Uint8Array(gzipSync(bytes.get(f.sha256)!)) : bytes.get(f.sha256)!;
+    writeFileSync(join(out, APP, f.path), f.module ? servedModule(b) : b);
   }
   const pictures = await import('./pictures.ts');
   const shown = pictures.shownGames(list);
@@ -572,9 +574,6 @@ export function releaseFiles(dir: string, version: string): string {
   const part = (p: string) => p !== `${APP}compiled/index.js` && OF_ONE.includes(p.split('/')[1]);
   return JSON.stringify({ version, headers: short(readFileSync(join(dir, '_headers'))), app: of(['style.css', ...scripts.filter((p) => !part(p))]), parts: of(scripts.filter(part)) });
 }
-
-// The most bytes that Cloudflare Pages, which serves the site, takes in one file: 25 MiB.
-export const MAX_FILE = 25 * 2 ** 20;
 
 // The files under a directory that Cloudflare Pages would refuse, so that the build fails and not the deployment.
 export function tooLarge(dir: string, most = MAX_FILE): string[] {
