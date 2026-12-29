@@ -1,0 +1,52 @@
+{
+  "machine": "powervr2",
+  "original": false,
+  "claims": [
+    {
+      "id": "pictures-match-the-reference-renderer",
+      "subject": "powervr2",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the chip draws the picture that Reicast's reference renderer draws, compared by SHA-256, for each of the 56 scenes of checks/powervr2-refsw.ts, whose numbers are from pseudo-random sequences: from the words that the core reads in the video memory, and for 55 of them again from the words that a program gives the tile accelerator (\"taken: \" before the scene's name). The renderer is changed first in the places that test/powervr2-refsw.test.ts lists, each with its reason. Not compared: the second textures of polygons with two volumes, the bit that keeps a polygon's depth out of the buffer, times and interrupts, the picture for the television, and what the top of machines/powervr2/powervr2.ugm names as not described. The renderer is another description of the chip, and none of this was compared with a console.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's own scenes, and the hashes of what Reicast's reference renderer draws for them (checks/powervr2-refsw.ts, test/powervr2-refsw.test.ts)",
+        "url": "https://github.com/skmp/refsw-offline/tree/cd4551565257e3f567e9d87f3d518be6b45d05b2/src",
+        "revision": "cd4551565257e3f567e9d87f3d518be6b45d05b2",
+        "licence": "the scenes and the hashes: MIT OR Apache-2.0; the renderer: BSD-3-Clause",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "Reicast's reference renderer at revision cd45515, changed as test/powervr2-refsw.test.ts lists",
+          "url": "https://github.com/skmp/refsw-offline/tree/cd4551565257e3f567e9d87f3d518be6b45d05b2"
+        }
+      },
+      "check": "powervr2-refsw",
+      "expect": {
+        "unit": "scene",
+        "total": 111,
+        "passing": 111
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "powervr2_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), powervr2_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that powervr2_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs powervr2_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "powervr2-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+{
+  "machine": "powervr2",
+  "name": "PowerVR2",
+  "summary": "The graphics chip of the Sega Dreamcast: it draws a picture in tiles of 32 by 32 dots, and finds what is seen at each dot before it colours any.",
+  "partOf": [
+    "Sega Dreamcast"
+  ],
+  "parts": {
+    "powervr2": {
+      "name": "PowerVR2",
+      "about": "Takes a program's polygons, sorts them into tiles, draws the tiles with their textures, fog and shadows, and sends the picture to the television.",
+      "members": {
+        "ram": "Memory",
+        "set": "Registers",
+        "colour": "The tile's colours",
+        "depth": "The tile's depths"
+      }
+    },
+    "powervr2_bench": {
+      "name": "PowerVR2 test bench",
+      "about": "The chip with a memory of its own, for running its tests.",
+      "members": {
+        "chip": "Graphics chip"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "Reicast's reference renderer (refsw-offline)",
+      "url": "https://github.com/skmp/refsw-offline/tree/cd4551565257e3f567e9d87f3d518be6b45d05b2/src",
+      "revision": "cd4551565257e3f567e9d87f3d518be6b45d05b2",
+      "licence": "BSD-3-Clause",
+      "notice": "Copyright 2003-2020 (c) the Reicast Team and contributors. All rights reserved.",
+      "licenceText": "licences/reicast-BSD-3-Clause.txt"
+    },
+    {
+      "name": "Deecy's Holly",
+      "url": "https://github.com/Senryoku/Deecy/blob/13f9a947ab7a8b4ec4b1df0c856950e436a7cc11/src/dreamcast/holly.zig",
+      "revision": "13f9a947ab7a8b4ec4b1df0c856950e436a7cc11",
+      "licence": "MIT",
+      "notice": "Copyright (c) 2025 Yoann 'Senryoku' Maret-Verdant",
+      "licenceText": "licences/deecy-MIT.txt"
+    },
+    {
+      "name": "MAME's powervr2.cpp",
+      "url": "https://github.com/mamedev/mame/blob/db1f1600b9f2db23099e29b72fa7540ab2d85038/src/devices/video/powervr2.cpp",
+      "revision": "db1f1600b9f2db23099e29b72fa7540ab2d85038",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Olivier Galibert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

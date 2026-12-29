@@ -1,0 +1,283 @@
+// The PowerVR2 (NEC and VideoLogic; the drawing half of the Sega Dreamcast's chip Holly, "CLX2"), which draws a picture in
+// tiles of 32 by 32 dots from lists of triangles that lie in the video memory, and sends a picture from there to the
+// television.
+//
+// Its parts: the tile accelerator, which takes the program's polygons and writes them and the lists into the video memory
+// (accelerator.ugm); the core, which draws the tiles: which triangle is seen at each dot (tiles.ugm), and then its colour
+// (colours.ugm); and here the registers and what makes the television's picture.
+//
+// Memory. The board gives the chip an array of bytes, `ram`, in which the video memory's 8 MiB are at VIDEO, as the chip
+// sees them in units of 64 bits: the words of 32 bits of two banks of 4 MiB alternate. The registers' addresses, but for
+// those of textures, count one bank after the other (`word_at`). It takes bursts of 32 bytes for the tile accelerator from the
+// line that machines/sh4 puts them in (`burst_at`, `burst_in`, `burst_out` and the bytes at BURSTS); of others it only
+// removes them.
+//
+// Registers are read and written in the tick in which `go` is 1, by `at`, bits 12..0 of the address in the console; in that
+// tick `feed` gives the tile accelerator a word of 32 bits.
+//
+// Time. A tick is DOTS clocks of 27 MHz of the television and CLOCKS clocks of the core. The core draws a dot of colour in
+// one clock and a row of a triangle in a tile in one, and the end of a tile waits for the slower of the two.
+//
+// The picture (`picture`, 640 dots to a row) is read from the video memory line by line in the tick in which the line begins.
+//
+// Derived from the reference renderer of Reicast (BSD-3-Clause, refsw-offline), Deecy (MIT, Yoann Maret-Verdant), and
+// MAME's powervr2 (BSD-3-Clause, Olivier Galibert).
+//
+// Not described: the smaller pictures of a texture with several (the largest is always taken, so the second pass of
+// trilinear filtering adds nothing); super-sampled textures; textures that are maps of bumps, which are white; dithering;
+// the change of a picture's size but by a half of its width or its height; strip buffers; the tile accelerator's limits
+// (TA_OL_LIMIT, TA_ISP_LIMIT) and its command to set an object list; FPU_PERP_VAL and the caches; the time that memory takes.
+
+// The registers after a reset, up to the last one that is not 0.
+const SET_AT_RESET: u32[72] = [
+  0x17FD11DB, 0x11, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+  0x0, 0x0, 0x0, 0x0, 0x101, 0x0, 0x0, 0x0,
+  0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+  0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x7DF77,
+  0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x1002000, 0x0,
+  0x20, 0x0, 0x15D1C951, 0x0, 0x0, 0x0, 0x0, 0x0,
+  0x0, 0x0, 0x31D0000, 0x1500104, 0x140, 0x7E0345, 0x1060359, 0x1500104,
+  0x7F1933F, 0x0, 0x108, 0x9D, 0x150015, 0x400, 0x0, 0x0,
+  0x0, 0x0, 0x0, 0x0, 0x93F39, 0x0, 0x0, 0xFF,
+];
+
+component powervr2(MEM_BITS: u8 = 25, VIDEO: u32 = 0x1000000, BURSTS: u32 = 0x1FFF000, CLOCKS: u16 = 100, DOTS: u8 = 27) {
+  in go: u1;
+  in write: u1;
+  in at: u13;
+  in value: u32;
+  in feed: u1;
+  out read: u32;
+  out raise: u22;           // the interrupts that come in this tick: bit 0 the picture is drawn, 1 its depths, 2 its colours, 3 and 4 the
+                            // picture's end and beginning on the television, 5 a line, 6 a picture of brightness and two colours,
+                            // 7 to 10 and 21 the end of a list (opaque, its volumes, translucent, its volumes, punched)
+  out frame: u1;            // a picture (or, interlaced, a half of one) is whole
+  out columns: u10;
+  out rows: u10;
+  out across: u2;           // the shape of a dot
+  out down: u2;
+
+  mem ram: u8[1 << MEM_BITS];
+  mem burst_at: u29[128];
+  reg burst_in: u7;
+  reg burst_out: u7;
+
+  mem set: u32[2048];       // the registers, by bits 12..2 of their addresses
+  mem picture: u24[368640]; // 640 by 576
+
+  reg begun: u1;            // the registers hold what they hold after a reset
+  reg raised: u22;
+  reg whole: u1;
+
+  // Places in `set`.
+  const PARAM_BASE: u11 = 0x008;
+  const REGION_BASE: u11 = 0x00B;
+  const FB_R_CTRL: u11 = 0x011;
+  const FB_W_CTRL: u11 = 0x012;
+  const FB_W_LINESTRIDE: u11 = 0x013;
+  const FB_R_SOF1: u11 = 0x014;
+  const FB_R_SOF2: u11 = 0x015;
+  const FB_R_SIZE: u11 = 0x017;
+  const FB_W_SOF1: u11 = 0x018;
+  const FB_W_SOF2: u11 = 0x019;
+  const FB_X_CLIP: u11 = 0x01A;
+  const FB_Y_CLIP: u11 = 0x01B;
+  const FPU_SHAD_SCALE: u11 = 0x01D;
+  const FPU_CULL_VAL: u11 = 0x01E;
+  const FPU_PARAM_CFG: u11 = 0x01F;
+  const HALF_OFFSET: u11 = 0x020;
+  const ISP_BACKGND_D: u11 = 0x022;
+  const ISP_BACKGND_T: u11 = 0x023;
+  const ISP_FEED_CFG: u11 = 0x026;
+  const FOG_COL_RAM: u11 = 0x02C;
+  const FOG_COL_VERT: u11 = 0x02D;
+  const FOG_DENSITY: u11 = 0x02E;
+  const FOG_CLAMP_MAX: u11 = 0x02F;
+  const FOG_CLAMP_MIN: u11 = 0x030;
+  const SPG_HBLANK_INT: u11 = 0x032;
+  const SPG_VBLANK_INT: u11 = 0x033;
+  const SPG_CONTROL: u11 = 0x034;
+  const SPG_LOAD: u11 = 0x036;
+  const SPG_VBLANK: u11 = 0x037;
+  const TEXT_CONTROL: u11 = 0x039;
+  const VO_CONTROL: u11 = 0x03A;
+  const VO_STARTY: u11 = 0x03C;
+  const SCALER_CTL: u11 = 0x03D;
+  const PAL_RAM_CTRL: u11 = 0x042;
+  const PT_ALPHA_REF: u11 = 0x047;
+  const TA_OL_BASE: u11 = 0x049;
+  const TA_ISP_BASE: u11 = 0x04A;
+  const TA_NEXT_OPB: u11 = 0x04D;
+  const TA_ITP_CURRENT: u11 = 0x04E;
+  const TA_GLOB_TILE_CLIP: u11 = 0x04F;
+  const TA_ALLOC_CTRL: u11 = 0x050;
+  const TA_YUV_TEX_BASE: u11 = 0x052;
+  const TA_YUV_TEX_CTRL: u11 = 0x053;
+  const TA_YUV_TEX_CNT: u11 = 0x054;
+  const TA_NEXT_OPB_INIT: u11 = 0x059;
+  const FOG_TABLE: u11 = 0x080;
+  const PALETTE: u11 = 0x400;
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The video memory
+
+  fn word_at(a: u23) -> u32 { return VIDEO + zext(cat(a[21:2], a[22], 2'd0), 32); }
+  // (Where a word begins, its lowest bits are 0.)
+  fn four_at(p: u32) -> u32 { return cat(p[31:2], 2'd0); }
+  fn two_at(p: u32) -> u32 { return cat(p[31:1], 1'd0); }
+  fn get4(p: u32) -> u32 { return cat(ram[four_at(p) + 3], ram[four_at(p) + 2], ram[four_at(p) + 1], ram[four_at(p)]); }
+  fn get2(p: u32) -> u16 { return cat(ram[two_at(p) + 1], ram[two_at(p)]); }
+  fn word(a: u23) -> u32 { return get4(word_at(a)); }
+  proc put4(p: u32, v: u32) {
+    ram[p] = v[7:0];
+    ram[p + 1] = v[15:8];
+    ram[p + 2] = v[23:16];
+    ram[p + 3] = v[31:24];
+  }
+  proc put2(p: u32, v: u16) {
+    ram[p] = v[7:0];
+    ram[p + 1] = v[15:8];
+  }
+  proc keep(a: u23, v: u32) { put4(word_at(a), v); }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The television's picture
+
+  reg beam: u16;            // clocks of 27 MHz since the line began
+  reg line: u10;
+  reg field: u1;
+  reg shown_columns: u10 = 640;
+  reg shown_rows: u10 = 480;
+
+  fn interlaced() -> u1 { return set[SPG_CONTROL][4]; }
+  fn is_line(n: u10) -> u1 { return interlaced() ? line[9:1] == n[9:1] : line == n; }
+  fn blank() -> u1 {
+    let b = set[SPG_VBLANK];
+    return b[9:0] < b[25:16] ? !(line >= b[9:0] && line < b[25:16]) : line >= b[9:0] || line < b[25:16];
+  }
+
+  proc next_line() {
+    let last = set[SPG_LOAD][25:16];
+    let two = interlaced();
+    if zext(line, 11) + zext(two, 11) + 1 > zext(last, 11) {
+      line = two ? zext(!field, 10) : 10'd0;
+      if two { field = !field; } else { field = 0; }
+    } else { line = line + zext(two, 10) + 1; }
+  }
+  proc line_begins() {
+    let int = set[SPG_VBLANK_INT];
+    if is_line(int[9:0]) {
+      raised = raised | 8;
+      whole = 1;
+    }
+    if is_line(int[25:16]) { raised = raised | 16; }
+    let by_line = set[SPG_HBLANK_INT];
+    if by_line[13:12] == 2 || (by_line[13:12] == 0 && is_line(by_line[9:0])) || (by_line[13:12] == 1 && by_line[9:0] != 0 && line % by_line[9:0] == 0) {
+      raised = raised | 32;
+    }
+    // The line of the picture.
+    let start = set[VO_STARTY];
+    let first = field ? start[25:16] : start[9:0];
+    let ctrl = set[FB_R_CTRL];
+    let sizes = set[FB_R_SIZE];
+    let two = interlaced();
+    let from_first: u10 = two ? (line >> 1) - first : line - first;
+    let k: u10 = ctrl[1] ? from_first >> 1 : from_first;
+    if from_first == 0 {
+      let wide: u12 = (zext(sizes[9:0], 12) + 1) << 2;
+      shown_columns = ctrl[3:2] < 2 ? wide[10:1] : ctrl[3:2] == 2 ? (wide / 3)[9:0] : wide[11:2];
+      shown_rows = (sizes[19:10] + 1) << two;
+    }
+    if from_first < 512 && k <= sizes[19:10] {
+      let row = zext(two ? cat(k[8:0], field) : k, 19);
+      let from = (two && field ? set[FB_R_SOF2] : set[FB_R_SOF1])[22:0] + (zext(k, 23) * (zext(sizes[9:0], 23) + zext(sizes[29:20], 23)) << 2);
+      if row < 576 { read_out(row * 640, from & 0x7FFFFC, ctrl[3:2], ctrl[6:4], ctrl[0] && !set[VO_CONTROL][3]); }
+    }
+  }
+  fn row_word(from: u23, i: u10) -> u32 { return word(from + (zext(i, 23) << 2)); }
+  proc read_out(to: u19, from: u23, form: u2, low: u3, on: u1) {
+    for i: u10 in 0 .. 640 {
+      if i < shown_columns {
+        var c: u24 = 0;
+        if on {
+          if form < 2 {
+            let w = row_word(from, i >> 1);
+            let h = i[0] ? w[31:16] : w[15:0];
+            c = form == 0 ? cat(h[14:10], low, h[9:5], low, h[4:0], low) : cat(h[15:11], low, h[10:5], low[2:1], h[4:0], low);
+          } else if form == 2 {
+            let b: u12 = zext(i, 12) * 3;
+            let w = cat(row_word(from, b[11:2] + 1), row_word(from, b[11:2]));
+            c = (w >> cat(b[1:0], 3'd0))[23:0];
+          } else { c = row_word(from, i)[23:0]; }
+        }
+        picture[to + zext(i, 19)] = c;
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+
+  comb {
+    read = at[12:2] == 0 ? 0x17FD11DB : at[12:2] == 1 ? 0x11 : at[12:2] == 0x043 ? cat(18'd0, blank(), beam < 128, 1'd0, field, line) : set[at[12:2]];
+    raise = raised;
+    frame = whole;
+    columns = shown_columns;
+    rows = shown_rows;
+    across = shown_columns <= 400 ? 2 : 1;
+    down = shown_rows <= 300 ? 2 : 1;
+  }
+
+  tick {
+    raised = 0;
+    whole = 0;
+    if !begun {
+      begun = 1;
+      for i: u7 in 0 .. 72 { set[zext(i, 11)] = SET_AT_RESET[i]; }
+    }
+    if go && write { control(at[12:2], value); }
+
+    beam = beam + zext(DOTS, 16);
+    let length = (zext(set[SPG_LOAD][9:0], 16) + 1) << !set[FB_R_CTRL][23];
+    if beam >= length {
+      beam = beam - length;
+      next_line();
+      line_begins();
+    }
+
+    if feed {
+      pack[cat(taken_half, fed)] = value;
+      fed = fed + 1;
+      if fed == 0 { taken(); }
+    }
+    for i: u6 in 0 .. 24 same_path(kind_of, taken_half, strip_n, strip_most) {
+      if burst_out != burst_in { burst(); }
+    }
+
+    draw();
+  }
+
+  proc control(i: u11, v: u32) {
+    match i {
+      0x000 | 0x001 | 0x043 | 0x04D | 0x04E | 0x054 => {}
+      0x002 => {
+        if v[0] { accelerator_reset(); }
+        if v[1] { phase = PH_NONE; }
+      }
+      0x005 => { begin_drawing(); }
+      0x051 => {
+        if v[31] {
+          accelerator_reset();
+          set[TA_NEXT_OPB] = set[TA_NEXT_OPB_INIT];
+          set[TA_ITP_CURRENT] = set[TA_ISP_BASE];
+        }
+      }
+      0x058 => { if v[31] { accelerator_reset(); } }
+      0x052 => {
+        set[i] = v;
+        set[TA_YUV_TEX_CNT] = 0;
+        yuv_n = 0;
+      }
+      _ => { set[i] = v; }
+    }
+  }
+}

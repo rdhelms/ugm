@@ -1,0 +1,21 @@
+// The chip with a memory of its own, for running its tests.
+
+component powervr2_bench {
+  in go: u1;
+  in write: u1;
+  in at: u13;
+  in value: u32;
+  in feed: u1;
+  out raise: u22;
+  out read: u32;
+  inst chip: powervr2(MEM_BITS = 24, VIDEO = 0, BURSTS = 0x800000);
+  comb {
+    chip.go = go;
+    chip.write = write;
+    chip.at = at;
+    chip.value = value;
+    chip.feed = feed;
+    raise = chip.raise;
+    read = chip.read;
+  }
+}

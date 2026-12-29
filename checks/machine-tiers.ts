@@ -219,6 +219,7 @@ export const MACHINES = [
   'pokemon-mini',
   'pokey',
   'postbot',
+  'powervr2',
   'pps41',
   'psx-gpu',
   'psx-spu',

@@ -297,6 +297,7 @@ import { sega32xTestCard } from './sega-32x-test-card.ts';
 import { sh2Ares } from './sh2-ares.ts';
 import { sh4FpuMame } from './sh4-fpu-mame.ts';
 import { sh4SingleStep } from './sh4-singlesteptests.ts';
+import { powervr2Refsw } from './powervr2-refsw.ts';
 import { saturnProgramsYmir } from './saturn-programs-ymir.ts';
 import { saturnScuYmir } from './saturn-scu-ymir.ts';
 import { saturnTestCard } from './saturn-test-card.ts';
@@ -382,7 +383,7 @@ export const CHECKS: Check[] = [
   genesisAres, segaCdAres,
   jaguarRiscMame, jaguarTomMame, jaguarBoard, jaguarTestCard,
   sh2Ares, sega32xAres, sega32xTestCard,
-  sh4SingleStep, sh4FpuMame,
+  sh4SingleStep, sh4FpuMame, powervr2Refsw,
   saturnVdp1Ymir, saturnVdp2Ymir, saturnScuYmir, scspYmir, saturnProgramsYmir, saturnTestCard,
   vr4300Ares, rspAres, rdpAres, n64Ares, n64PictureAres, n64TestCard, n64ProgramsVerdicts, n64ProgramsAres,
   genesisHomebrew,
