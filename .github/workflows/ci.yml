@@ -384,6 +384,7 @@ jobs:
           echo "CC=gcc-14" >> "$GITHUB_ENV"
           echo "CXX=g++-14" >> "$GITHUB_ENV"
           for attempt in 1 2 3 4; do
+            sudo apt-get update || true # the runner image's list can name versions that the archive no longer has
             if sudo apt-get install -y --no-install-recommends gcc-14 g++-14 libsdl2-dev libsdl2-ttf-dev libfontconfig1-dev libvulkan1 mesa-vulkan-drivers libcurl4-openssl-dev libgl-dev libegl-dev; then exit 0; fi
             if [ "$attempt" -lt 4 ]; then echo "::warning::MAME's headers install attempt $attempt failed; retrying."; sleep $((attempt * 30)); fi
           done
