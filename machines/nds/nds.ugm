@@ -302,11 +302,15 @@ component nds {
     arm7.wait = own7;
     arm9.io_time = 8;
     arm7.io_time = 1;
+    arm9.reset = 0;
+    arm9.fiq = 0;
     arm9.irq = system9.irq;
     arm9.wake = system9.wake;
     arm9.sleep = 0;
     arm9.hold = changing;
     arm9.taken = system9.busy;
+    arm7.reset = 0;
+    arm7.fiq = 0;
     arm7.irq = system7.irq;
     arm7.wake = system7.wake;
     arm7.sleep = go7 && !own7 && write7 && at7 == 24'h000300 && lanes7[1] && value7[15];

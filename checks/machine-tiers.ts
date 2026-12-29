@@ -12,6 +12,7 @@ export const MACHINES = [
   'adventure-vision',
   'agi',
   'agnus',
+  'aica',
   'amiga1200',
   'amiga500',
   'amstrad-cpc',
