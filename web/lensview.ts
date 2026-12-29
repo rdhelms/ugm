@@ -13,15 +13,22 @@
 //   - any other number of a lens that `indexes` another is the picture it picks, which opens the choice of the others;
 //   - any other number is a field: decimal up to 16 bits, hexadecimal above;
 //   - a record is its named fields, an array of anything else is its numbered elements;
+//   - a record that `reads` as text is a sentence: the words of the text with the fields that it names among them. An array of
+//     such records, or of records made of nothing else, shows those that are used, each to take away or to move, and
+//     offers to add another;
+//   - an array of records that have a name, their first text, is a sheet too: the picture and the name of every element that
+//     has one, the fields of the element chosen, and an offer to name another;
+//   - an enum that picks `from` a lens offers its symbols and that lens's elements, by name where they have names;
 //   - an array with more than PAGE_LEAVES numbers in it shows a page of its elements at a time.
-// A lens that `indexes` another draws each number as the element it picks: a colour, or a picture drawn the same way;
+// A lens that `indexes` another draws each number as the element it picks: a colour, a picture drawn the same way, or the picture
+// of a record, and calls it by the element's name. Elements without a name, where others have one, are not offered.
 // the numbers of a lens that indexes none are drawn in the colours the editor paints them with.
 // A lens that is `one_per` another shows each of its elements beside a picture of that lens's element.
 // A lens that `indexes` one that says in symbols what each of its elements is (an enum that is `one_per` it) says that of the
 // value that it paints with, and starts with a value that is not the same as the first.
 // Each change is reported with the path of the number or symbol changed (lens.ts `Path`).
 
-import { noteName, noteOf, REST, valueAt, withValueAt, type Layout, type Lens, type Path, type Value } from '../src/lens.ts';
+import { generate, nameIn, noteName, noteOf, REST, sentenceOf, valueAt, withValueAt, type Layout, type Lens, type Path, type Value } from '../src/lens.ts';
 
 const PAINT_BITS = 4;
 const PAGE_LEAVES = 1024;
@@ -33,9 +40,13 @@ export type Related = (name: string) => { lens: Lens; value: Value } | null;
 // What each element of a lens is, in the symbols of another lens that is `one_per` it, or null when none says.
 export type Meanings = (name: string) => readonly string[] | null;
 
-type Choice = { value: Value; label: string; colour: number; short: string; picture: (() => HTMLCanvasElement) | null; rgb: string | null };
+// offered: false for an element that is nothing yet, which is shown only where a value picks it.
+type Choice = { offered?: boolean; value: Value; label: string; colour: number; short: string; picture: (() => HTMLCanvasElement) | null; rgb: string | null };
 // Whether a value holds more than one number or symbol, such as a picture that is not of one colour.
 const varied = (v: Value): boolean => new Set(JSON.stringify(v).match(/[^[\]{},]+/g)).size > 1;
+
+// Whether a picture shows anything: whether it is not of one colour.
+const shown = (c: HTMLCanvasElement | null): boolean => c !== null && new Set(new Uint32Array(c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data.buffer)).size > 1;
 
 // The shortest beginning of each label that no other label begins with (the whole label when there is none).
 function shortLabels(labels: string[]): string[] {
@@ -46,11 +57,22 @@ function shortLabels(labels: string[]): string[] {
 }
 type NumberLayout = { uint: number } | { bits: number[] };
 type ArrayLayout = Extract<Layout, { array: number }>;
+type RecordLayout = Extract<Layout, { record: unknown }>;
+type Fields = { [field: string]: Value };
 
 const width = (l: NumberLayout): number => ('uint' in l ? l.uint : l.bits.length);
 const isNumber = (l: Layout): l is NumberLayout => 'uint' in l || 'bits' in l;
 const isLeaf = (l: Layout): boolean => isNumber(l) || 'enum' in l || 'rgb' in l || 'text' in l || 'note' in l;
 const isGrid = (l: Layout): l is ArrayLayout & { of: ArrayLayout } => 'array' in l && 'array' in l.of && isLeaf(l.of.of);
+const named = (l: Layout): boolean => 'record' in l && !l.reads && l.record.some((f) => 'text' in f.of);
+// Whether a layout is shown in sentences, and whether a value of it says anything: a record that `reads` as text, and a record
+// or an array of nothing else, which says something when its first part does.
+const inSentences = (l: Layout): boolean => ('record' in l ? l.reads !== undefined || l.record.every((f) => inSentences(f.of)) : 'array' in l && inSentences(l.of));
+const says = (l: Layout, v: Value): boolean => {
+  if ('array' in l) return (v as Value[]).some((x) => says(l.of, x));
+  if (!('record' in l)) return true;
+  return l.reads ? String((v as Fields)[l.reads.by]) in l.reads.as : says(l.record[0].of, (v as Fields)[l.record[0].name]);
+};
 const leafCount = (l: Layout): number =>
   isLeaf(l) ? 1 : 'array' in l ? l.array * leafCount(l.of) : 'record' in l ? l.record.reduce((n, f) => n + leafCount(f.of), 0) : 1;
 
@@ -70,10 +92,19 @@ const numberColour = (v: number): string => (v === 0 ? '#1d2129' : `hsl(${(v * 1
 // Pictures of the values of lenses: a colour is a 1 x 1 picture; a number of a lens that indexes another is the picture
 // of the element it picks; an array of arrays of numbers is a picture whose pixels are its numbers, each drawn as the
 // element it picks when its lens indexes another (drawn the same way) and in its numberColour otherwise; anything
-// else is no picture. `draw` gives the picture of element k of lens `name`; `of` that of any part of a lens's value.
+// else is no picture, but for a record, which has that of its first field that has one, and an enum that picks `from` a lens.
+// `draw` gives the picture of element k of lens `name`; `of` that of any part of a lens's value.
 function makeDrawer(related: Related) {
   const cache = new Map<string, HTMLCanvasElement | null>();
   const picture = (name: string, l: Layout, v: Value, depth: number): HTMLCanvasElement | null => {
+    if ('enum' in l) return l.from !== undefined && typeof v === 'number' ? draw(l.from, v, depth + 1) : null;
+    if ('record' in l) {
+      for (const f of l.record) {
+        const p = picture(name, f.of, (v as Fields)[f.name], depth);
+        if (p) return p;
+      }
+      return null;
+    }
     if ('rgb' in l && typeof v === 'number') {
       const out = canvas(1, 1);
       const ctx = out.getContext('2d')!;
@@ -169,8 +200,22 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
   };
 
   // The values a person paints a leaf with, or null when the leaf has too many possible values to paint.
+  // The elements of another lens as choices, the first `most` of them.
+  const elementsOf = (name: string, most = Infinity): Choice[] | null => {
+    const target = related(name);
+    if (!target || !Array.isArray(target.value)) return null;
+    const elem = (target.lens.view as ArrayLayout).of;
+    const names = target.value.map((v) => nameIn(elem, v));
+    const some = names.some((n) => n !== '');
+    return target.value.slice(0, most).map((item, v) => {
+      const rgb = 'rgb' in elem && typeof item === 'number' ? rgbColour(item, elem.rgb) : null;
+      const drawn = !some || drawer.draw(name, v) !== null;
+      return { value: v, label: names[v] || String(v), offered: !some || names[v] !== '', colour: v, short: '', rgb, picture: rgb || !drawn ? null : () => drawer.draw(name, v) ?? canvas(1, 1) };
+    });
+  };
   const choices = (l: Layout): Choice[] | null => {
     if ('enum' in l) {
+      if (l.from !== undefined) return null;
       // More symbols than a palette of 2^PAINT_BITS brushes shows well are chosen one value at a time, from a list.
       if (Object.keys(l.names).length > 2 ** PAINT_BITS) return null;
       const named = Object.entries(l.names).sort(([a], [b]) => Number(a) - Number(b));
@@ -178,16 +223,8 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
       return named.map(([, sym], i) => ({ value: sym, label: sym, colour: i, short: short[i], picture: null, rgb: null }));
     }
     if (!isNumber(l)) return null;
-    const target = lens.indexes ? related(lens.indexes) : null;
-    if (target && Array.isArray(target.value)) {
-      const elem = (target.lens.view as ArrayLayout).of;
-      const n = Math.min(2 ** width(l), target.value.length);
-      return Array.from({ length: n }, (_, v) => {
-        const item = (target.value as Value[])[v];
-        const rgb = 'rgb' in elem && typeof item === 'number' ? rgbColour(item, elem.rgb) : null;
-        return { value: v, label: String(v), colour: v, short: '', rgb, picture: rgb ? null : () => drawer.draw(lens.indexes!, v) ?? canvas(1, 1) };
-      });
-    }
+    const elements = lens.indexes ? elementsOf(lens.indexes, 2 ** width(l)) : null;
+    if (elements) return elements;
     if (width(l) <= PAINT_BITS) return Array.from({ length: 2 ** width(l) }, (_, v) => ({ value: v, label: String(v), colour: v, short: '', picture: null, rgb: null }));
     return null;
   };
@@ -206,13 +243,16 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
     if ('array' in l && ('note' in l.of || ('array' in l.of && 'note' in l.of.of))) return roll(l, path);
     if ('array' in l && 'array' in l.of && ((isGrid(l.of) && paintable(l.of)) || ('array' in l.of.of && 'note' in l.of.of.of))) return sheet(l, path);
     if ('array' in l && 'rgb' in l.of) return colours(l, path);
+    if ('array' in l && inSentences(l)) return sentences(l, path);
+    if ('array' in l && path.length === 0 && named(l.of)) return sheet(l, path);
     const grid = paintable(l);
     if (grid) return paintGrid(l as ArrayLayout, grid, path);
     if (isLeaf(l)) return field(l, path);
+    if ('record' in l && l.reads) return sentence(l, path, null);
     if ('record' in l) {
       const box = el('div', 'lens-record');
       for (const f of l.record) {
-        const row = el('label', 'lens-field');
+        const row = el(isLeaf(f.of) ? 'label' : 'div', 'lens-field');
         row.append(el('span', 'lens-name', f.name), node(f.of, [...path, f.name]));
         box.append(row);
       }
@@ -253,11 +293,12 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
   const list = (l: ArrayLayout, path: Path): HTMLElement =>
     paged(l, path, (from, to) => {
       if (isLeaf(l.of)) {
-        // Numbers in rows of 8, each row labelled with the index of its first element.
-        const box = el('div', 'lens-numbers');
-        for (let r = from; r < to; r += 8) {
+        // Numbers in rows of 8, each row labelled with the index of its first element; and lines of text, each in a row of its own.
+        const box = el('div', 'text' in l.of ? 'lens-numbers lens-lines' : 'lens-numbers');
+        const per = 'text' in l.of ? 1 : 8;
+        for (let r = from; r < to; r += per) {
           box.append(el('span', 'lens-index', String(r)));
-          for (let i = r; i < Math.min(to, r + 8); i++) box.append(field(l.of, [...path, i]));
+          for (let i = r; i < Math.min(to, r + per); i++) box.append(field(l.of, [...path, i]));
         }
         return box;
       }
@@ -269,6 +310,124 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
       }
       return box;
     });
+
+  // An unused value of a layout: every number of it is 0, and every text blank.
+  const blank = (l: Layout): Value => {
+    if ('text' in l) return ' '.repeat(l.text);
+    if ('array' in l) return Array.from({ length: l.array }, () => blank(l.of));
+    if ('record' in l) return Object.fromEntries(l.record.map((f) => [f.name, blank(f.of)]));
+    return generate({ ...lens, view: l }, () => 0);
+  };
+  // A value that says something, to begin with: the first of a record's sentences, of its first part.
+  const begun = (l: Layout): Value => {
+    const v = blank(l);
+    if (!('record' in l)) return v;
+    const f = l.reads ? l.reads.by : l.record[0].name;
+    return { ...(v as Fields), [f]: l.reads ? Object.keys(l.reads.as)[0] : begun(l.record[0].of) };
+  };
+
+  // A record read as text: its words, with the fields that they name among them. The field that the text goes by offers the
+  // symbols that have one. before: what stands before the sentence.
+  const sentence = (l: RecordLayout, path: Path, before: string | null): HTMLElement => {
+    const reads = l.reads!;
+    const box = el('span', 'lens-sentence');
+    const draw = () => {
+      const symbol = String((valueAt(current, path) as Fields)[reads.by]);
+      box.replaceChildren(...(before === null ? [] : [el('span', 'lens-before', before)]), ...sentenceOf(reads.as[symbol] ?? `{${reads.by}}`).map((part) => {
+        if ('words' in part) return el('span', 'lens-words', part.words.trim());
+        const of = l.record.find((f) => f.name === part.field)!.of;
+        const at = [...path, part.field];
+        const called = (e: HTMLElement): HTMLElement => {
+          (e.matches('select, input') ? e : e.querySelector('select, input'))?.setAttribute('aria-label', at.map((p) => (typeof p === 'number' ? p + 1 : p)).join(' '));
+          return e;
+        };
+        if (part.field !== reads.by) return called(field(of, at));
+        const verb = field({ ...(of as Extract<Layout, { enum: Layout }>), names: Object.fromEntries(Object.entries((of as Extract<Layout, { enum: Layout }>).names).filter(([, s]) => s in reads.as || s === symbol)) }, at);
+        verb.classList.add('lens-verb');
+        verb.addEventListener('change', () => {
+          draw();
+          box.querySelector<HTMLElement>('.lens-verb')?.focus();
+        });
+        return called(verb);
+      }));
+    };
+    draw();
+    return box;
+  };
+
+  // The elements of an array that are used, in sentences, each to take away and, at the top, to move; and an offer to add another.
+  // before: what stands before the first of them, and before the others.
+  const sentences = (l: ArrayLayout, path: Path, before: [string, string] | null = null): HTMLElement => {
+    const top = before === null;
+    const box = el('div', top ? 'lens-rules' : 'lens-clauses');
+    const all = () => valueAt(current, path) as Value[];
+    const put = (i: number, v: Value) => { if (JSON.stringify(all()[i]) !== JSON.stringify(v)) update([...path, i], v); };
+    const what = top ? lens.name.replace(/s$/, '') : `“${before[0]}”`;
+    const sign = (text: string, label: string, click: () => void): HTMLButtonElement => {
+      const b = button(text, label, click);
+      b.classList.add('lens-sign');
+      return b;
+    };
+    // Shows them again, with the focus on the first control of the element at `to`, or on the offer to add one.
+    const again = (to: number) => {
+      draw();
+      const e = box.children[to] ?? box.lastElementChild;
+      (e?.matches('button') ? e as HTMLElement : e?.querySelector<HTMLElement>('select, input, button'))?.focus();
+    };
+    const swap = (i: number, j: number) => {
+      const [a, b] = [all()[i], all()[j]];
+      put(i, b);
+      put(j, a);
+    };
+    const draw = () => {
+      const used = all().flatMap((v, i) => (says(l.of, v) ? [i] : []));
+      const free = all().findIndex((v) => !says(l.of, v));
+      box.replaceChildren(...used.map((i, k) => {
+        const item = el('div', top ? 'lens-rule' : 'lens-clause');
+        const at = [...path, i];
+        const away = sign('✕', `Take away ${what} ${k + 1}`, () => {
+          // Those after it move up, so that what is left stands in the same order.
+          for (let j = i; j < l.array - 1; j++) put(j, all()[j + 1]);
+          put(l.array - 1, blank(l.of));
+          again(Math.min(k, used.length - 2));
+        });
+        if (!top) {
+          item.append(clause(l.of, at, before[k === 0 ? 0 : 1]), away);
+          return item;
+        }
+        item.classList.toggle('changed', changedAt(at));
+        const up = sign('↑', `Move ${what} ${k + 1} up`, () => (swap(i, used[k - 1]), again(k - 1)));
+        const down = sign('↓', `Move ${what} ${k + 1} down`, () => (swap(i, used[k + 1]), again(k + 1)));
+        up.disabled = k === 0;
+        down.disabled = k === used.length - 1;
+        const bar = el('span', 'lens-rule-bar');
+        bar.append(el('span', 'lens-index', String(k + 1)), up, down, away);
+        item.setAttribute('role', 'group');
+        item.setAttribute('aria-label', `${what} ${k + 1}`);
+        item.append(bar, clause(l.of, at, ''));
+        return item;
+      }));
+      if (free < 0) return;
+      const add = button(top ? `+ Add a ${what}` : `+ ${before[0]}`, top ? `Add a ${what} at the end` : `Add one more ${what}`, () => {
+        update([...path, free], begun(l.of));
+        const k = all().slice(0, free).filter((v) => says(l.of, v)).length;
+        again(k);
+      });
+      add.classList.add('lens-add');
+      box.append(add);
+    };
+    draw();
+    return box;
+  };
+  // An element of such an array: a sentence, or the parts of a record that are sentences, each after its name.
+  const clause = (l: Layout, path: Path, before: string): HTMLElement => {
+    if ('record' in l && l.reads) return sentence(l, path, before === '' ? null : before);
+    const box = el('div', 'lens-parts');
+    if ('record' in l) {
+      for (const f of l.record) box.append('array' in f.of ? sentences(f.of, [...path, f.name], [f.name, 'and']) : clause(f.of, [...path, f.name], f.name));
+    }
+    return box;
+  };
 
   // Each element beside the picture of the element of the `one_per` lens with the same index.
   const pairs = (l: ArrayLayout, path: Path): HTMLElement => {
@@ -304,6 +463,7 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
     strip.setAttribute('aria-label', 'Element');
     const editor = el('div', 'lens-chosen');
     const own = path.length === 0;
+    const names = named(l.of) ? () => (valueAt(current, path) as Value[]).map((v) => nameIn(l.of, v)) : null;
     const thumbs = Array.from({ length: l.array }, (_, i) => {
       const b = el('button', 'lens-thumb');
       b.type = 'button';
@@ -312,25 +472,52 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
       b.title = `${i}`;
       const draw = () => {
         const pic = own ? drawer.draw(lens.name, i) : drawer.of(lens.name, l.of, valueAt(current, [...path, i]));
-        b.replaceChildren(...(pic ? [copyOf(pic, 'lens-picture')] : []), el('span', 'lens-thumb-label', String(i)));
+        const name = names?.()[i];
+        b.replaceChildren(...(pic ? [copyOf(pic, 'lens-picture')] : []), el('span', 'lens-thumb-label', name || String(i)));
+        b.hidden = name === '' && pages.get(key) !== i;
         b.classList.toggle('changed', changedAt([...path, i]));
       };
       draw();
       b.onclick = () => choose(i);
       return { b, draw };
     });
+    const title = el('p', 'lens-chosen-title');
+    const titleOf = (i: number) => names?.()[i] || `${lens.name} ${i}`;
     const choose = (i: number) => {
       pages.set(key, i);
-      thumbs.forEach((t, k) => t.b.setAttribute('aria-checked', String(k === i)));
-      editor.replaceChildren(el('p', 'lens-chosen-title', `${lens.name} ${i}`), node(l.of, [...path, i]));
+      thumbs.forEach((t, k) => {
+        t.b.setAttribute('aria-checked', String(k === i));
+        if (names) t.draw();
+      });
+      title.textContent = titleOf(i);
+      editor.replaceChildren(title, node(l.of, [...path, i]));
     };
     changeHooks.push((p) => {
       const at = p.slice(0, path.length);
-      if (JSON.stringify(at) === JSON.stringify(path) && typeof p[path.length] === 'number') thumbs[p[path.length] as number]?.draw();
+      const i = p[path.length];
+      if (JSON.stringify(at) !== JSON.stringify(path) || typeof i !== 'number') return;
+      thumbs[i]?.draw();
+      if (i === pages.get(key)) title.textContent = titleOf(i);
     });
     strip.append(...thumbs.map((t) => t.b));
+    if (names) {
+      // A name is what makes another element, so it gets one to begin with.
+      const add = button('+ Add', 'Add one more', () => {
+        const i = names().indexOf('');
+        if (i < 0) return;
+        const f = (l.of as RecordLayout).record.find((x) => 'text' in x.of)!;
+        update([...path, i, f.name], `${f.name === 'name' ? 'New' : f.name} ${i}`.slice(0, (f.of as { text: number }).text).padEnd((f.of as { text: number }).text));
+        choose(i);
+        editor.querySelector<HTMLInputElement>('.lens-text')?.select();
+        add.hidden = !names().includes('');
+      });
+      add.classList.add('lens-add');
+      add.hidden = !names().includes('');
+      strip.append(add);
+    }
     // It opens on the first element that shows something.
-    choose(Math.min(l.array - 1, pages.get(key) ?? Math.max(0, (valueAt(current, path) as Value[]).findIndex(varied))));
+    const shows = (v: Value, i: number): boolean => (names ? shown(drawer.draw(lens.name, i)) : varied(v));
+    choose(Math.min(l.array - 1, pages.get(key) ?? Math.max(0, (valueAt(current, path) as Value[]).findIndex(shows))));
     box.append(strip, editor);
     return box;
   };
@@ -339,19 +526,33 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
     const v = valueAt(current, path);
     const mark = (e: HTMLElement) => e.classList.toggle('changed', changedAt(path));
     if ('enum' in l) {
+      const symbols = Object.entries(l.names).sort(([a], [b]) => Number(a) - Number(b)).map(([, sym]) => sym);
+      const elements = l.from === undefined ? null : elementsOf(l.from);
+      // The elements that a number without a symbol picks, by their pictures when they have no names.
+      const others = elements?.filter((c) => !(String(c.value) in l.names) && (c.value as number) < 2 ** width(l.enum as NumberLayout)) ?? [];
+      const nameless = elements !== null && elements.every((c) => c.label === String(c.value));
+      if (nameless) return picker([...symbols.map((sym): Choice => ({ value: sym, label: sym, colour: 0, short: '', picture: () => canvas(1, 1), rgb: null })), ...others], path);
+      const options: { value: Value; label: string }[] = [...symbols.map((sym) => ({ value: sym, label: sym })), ...others.filter((c) => c.offered || c.value === v)];
+      if (!options.some((o) => o.value === v)) options.unshift({ value: v, label: String(v) });
       const sel = el('select', 'lens-input');
-      const options = Object.values(l.names);
-      if (typeof v === 'number') options.unshift(String(v));
-      for (const o of options) sel.append(Object.assign(el('option', '', o), { value: o }));
-      sel.value = String(v);
+      const keyOf = (x: Value) => (typeof x === 'number' ? `#${x}` : String(x));
+      sel.append(...options.map((o) => Object.assign(el('option', '', o.label), { value: keyOf(o.value) })));
+      sel.value = keyOf(v);
       sel.title = path.join('.');
+      const box = el('span', 'lens-named');
+      const picture = () => {
+        const p = others.find((c) => c.value === valueAt(current, path))?.picture?.();
+        box.replaceChildren(...(p && shown(p) ? [copyOf(p, 'lens-picture')] : []), sel);
+      };
       sel.onchange = () => {
-        const s = sel.value;
-        update(path, /^[0-9]/.test(s) ? Number(s) : s);
+        update(path, options.find((o) => keyOf(o.value) === sel.value)!.value);
         mark(sel);
+        if (elements) picture();
       };
       mark(sel);
-      return sel;
+      if (!elements) return sel;
+      picture();
+      return box;
     }
     if ('note' in l) {
       const sel = el('select', 'lens-input');
@@ -438,7 +639,7 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
       const sw = el('span', 'lens-swatch');
       paint(sw, c, true);
       if (c?.picture) sw.append(copyOf(c.picture(), 'lens-picture'));
-      now.replaceChildren(sw, el('span', 'lens-brush-label', String(valueAt(current, path))));
+      now.replaceChildren(sw, el('span', 'lens-brush-label', c?.label ?? String(valueAt(current, path))));
       now.classList.toggle('changed', changedAt(path));
     };
     draw();
@@ -493,6 +694,7 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
         picked?.(i);
       };
       b.setAttribute('aria-checked', String(i === brush));
+      b.hidden = c.offered === false && i !== brush;
       return b;
     });
     box.append(...buttons);
@@ -564,7 +766,7 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
     };
     const show = () => {
       const v = valueOf(at.r, at.c);
-      where.textContent = `column ${at.c}, row ${at.r}: ${v}${means?.[v as number] ? `, ${means[v as number]}` : ''}`;
+      where.textContent = `column ${at.c}, row ${at.r}: ${byValue.get(String(v))?.c.label ?? v}${means?.[v as number] ? `, ${means[v as number]}` : ''}`;
       view.setAttribute('aria-label', `${lens.name} ${path.join(' ')}, ${where.textContent}. Arrow keys move, Enter paints.`);
     };
     const put = (r: number, c: number) => {

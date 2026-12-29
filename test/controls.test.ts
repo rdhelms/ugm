@@ -184,6 +184,18 @@ test('a game\'s own names take the place of the labels, and its keys stay', () =
   assert.deepEqual(own.map((b) => b.key), all.map((b) => b.key));
 });
 
+test('two pads on one keyboard: the second goes by W, A, S and D where the first leaves them, and otherwise takes keys in order', () => {
+  const directions = { left: 0, right: 1, up: 2, down: 3 };
+  const pads = (labels: string[]) => ['p1', 'p2'].map((input) => ({ input, directions, buttons: labels.map((label, k) => ({ bit: 4 + k, label })), sticks: [] }));
+  const keys = (labels: string[]) => {
+    const all = defaultBindings([{ name: 'p1', width: 4 + labels.length }, { name: 'p2', width: 4 + labels.length }], [], pads(labels)).map((b) => b.key);
+    assert.equal(new Set(all).size, all.length, 'no key is of two controls');
+    return all.slice(4 + labels.length);
+  };
+  assert.deepEqual(keys(['Action', 'Second']), ['KeyA', 'KeyD', 'KeyW', 'KeyS', 'KeyX', 'KeyQ']);
+  assert.deepEqual(keys(['A', 'B', 'X']).slice(0, 4), ['KeyS', 'KeyQ', 'KeyW', 'KeyE']); // the first pad has taken A
+});
+
 test('bindings kept from before give way to the defaults now, except the keys a person chose', () => {
   const ports = [{ name: 'buttons', width: 8 }];
   const pads = [{ input: 'buttons', directions: { up: 2, down: 3, left: 0, right: 1 }, buttons: [{ bit: 4, label: 'Start' }, { bit: 5, label: 'Retry' }], sticks: [] }];

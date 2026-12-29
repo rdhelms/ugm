@@ -27,6 +27,8 @@ export function shelfOf(host: { video: unknown[]; media: { name: string; optiona
 //   sources/<name>.js     the sources of the machine's own directory, by their paths, and its about.json; each machine whose
 //                         sources include them has them from there
 //   setups/<name>.js      the machine's setups.json with its sets.json (SentSetups), when it has one
+//   starts/<name>/<id>.js the content of a game that new games start from (About.starts), when it is not the machine's own: the
+//                         bytes of each storage, deflated, in base64
 //   made/<name>/<id>.js   the bytes of a medium that UGM makes for its setups, deflated, in base64
 //   licences.js           UGM's licence, and the licences that the about.json files name
 // compared: what the machine was compared with, for its card (comparedShort). setUp: whether it has setups. listed: what
@@ -35,10 +37,12 @@ export function shelfOf(host: { video: unknown[]; media: { name: string; optiona
 type Source = { file: string; text: string };
 export type Listed = { kind: Kind; maker: string; year: number | null };
 export const KNOWN = 3;
+// A game to start from without what only the build needs of it. module: the module of its content; null: the machine's own.
+export type ListedStart = Pick<Start, 'id' | 'name' | 'summary'> & { module: string | null };
 // A served game without its controls, which only the page that plays it needs, from the machine's setups.
 export type ListedGame = Omit<ServedGame, 'controls'>;
 export type Listing = {
-  listed: Listed | null; known: string[]; name: string; about: Pick<About, 'name' | 'summary' | 'template'>; played: Played | null; original: boolean; compared: string; shelf: Shelf; drives: string[]; setUp: boolean; games: ListedGame[]; offered: Offered[];
+  listed: Listed | null; known: string[]; name: string; about: Pick<About, 'name' | 'summary'> & { starts: ListedStart[] }; played: Played | null; original: boolean; compared: string; shelf: Shelf; drives: string[]; setUp: boolean; games: ListedGame[]; offered: Offered[];
 };
 export type Described = {
   name: string; sources: Source[]; roots: string[]; content: { root: string; storages: Record<string, { file: string; base64: string }> } | null;
@@ -63,8 +67,11 @@ export function cataloguedFor(entries: readonly Entry[], described: ReadonlySet<
   };
 }
 
+export const startsOf = (about: About): ListedStart[] =>
+  about.starts.map(({ id, name, summary, content }) => ({ id, name, summary, module: Object.keys(content).length === 0 ? null : `starts/${about.machine}/${id}.js` }));
+
 export const listingFor = (m: Described & { shelf: Shelf; setups: Setups | null }, entry: Entry | undefined): Listing => ({
-  listed: entry ? { kind: entry.kind, maker: entry.maker, year: entry.year } : null, known: entry?.games.slice(0, KNOWN).map((g) => g.title) ?? [], name: m.name, about: { name: m.about.name, summary: m.about.summary, template: m.about.template }, played: m.about.played, original: m.original, compared: comparedShort(m.claims), shelf: m.shelf, drives: m.drives,
+  listed: entry ? { kind: entry.kind, maker: entry.maker, year: entry.year } : null, known: entry?.games.slice(0, KNOWN).map((g) => g.title) ?? [], name: m.name, about: { name: m.about.name, summary: m.about.summary, starts: startsOf(m.about) }, played: m.about.played, original: m.original, compared: comparedShort(m.claims), shelf: m.shelf, drives: m.drives,
   setUp: m.setups !== null, games: m.setups?.games.map(({ controls: _, ...g }) => g) ?? [], offered: m.setups?.offered ?? [],
 });
 
@@ -89,7 +96,7 @@ export const playedOf = ({ machine, game }: Ready): Played | null => game ?? mac
 export function readyToPlay(machines: readonly Listing[]): Ready[] {
   const served = machines.map((machine) => machine.games.map((game) => ({ game, machine })));
   const first = new Map(served.flat().reverse().map((x) => [x.game.name, x.game]));
-  return inTurns<Ready>([machines.filter((m) => m.shelf === 'ready' && !m.about.template).map((machine) => ({ machine, game: null })),
+  return inTurns<Ready>([machines.filter((m) => m.shelf === 'ready' && m.about.starts.length === 0).map((machine) => ({ machine, game: null })),
     ...served.map((list) => list.filter((x) => first.get(x.game.name) === x.game))]);
 }
 
@@ -112,8 +119,10 @@ export type Pictures = Readonly<Record<string, { width: number; height: number }
 //   parts    for each component that the directory's own sources declare, by its name: what the machine's diagram
 //            (diagram.ts) calls it (`name`), one sentence on what it does (`about`), and optionally what to call its
 //            memories and instances (`members`: member name -> name), where the description's own names are terse
-//   template for a game made in UGM that is meant as the start of new games: true. The library offers to start a new
-//            game as the person's own copy of it.
+//   template for a game made in UGM that is meant as the start of new games: true; or, when its content alone makes games of
+//            several kinds, a list of the games to start from, each with its `id`, `name`, `summary`, `picture` (as below) and,
+//            unless it is the machine's own, `content`: the files that fill storages of the machine's own content instead
+//            (storage name -> file name). The library offers to start a new game as the person's own copy of each.
 //   genres, players  for a game made in UGM: what it is like to play (genres.ts). A machine made in UGM that is no game, such
 //            as one that tests the runtime, has neither.
 //   picture  for a game made in UGM: when in its run the picture was taken that the library shows of it (shot.ts)
@@ -122,8 +131,9 @@ export type Pictures = Readonly<Record<string, { width: number; height: number }
 //            exactly as the work gives it, its lines joined by line breaks) and `licenceText` (the path, from the repository's root, of the licence's
 //            text in licences/). The site shows them with the machine (test/legal.test.ts checks them).
 export type PartAbout = { name: string; about: string; members: Record<string, string> };
+export type Start = { id: string; name: string; summary: string; picture: Shot | null; content: Record<string, string> };
 export type Derived = { name: string; url: string; revision: string; licence: string; notice: string; licenceText: string };
-export type About = { machine: string; name: string; summary: string; games: string[]; partOf: string[]; parts: Record<string, PartAbout>; template: boolean; played: Played | null; picture: Shot | null; derivedFrom: Derived[] };
+export type About = { machine: string; name: string; summary: string; games: string[]; partOf: string[]; parts: Record<string, PartAbout>; starts: Start[]; played: Played | null; picture: Shot | null; derivedFrom: Derived[] };
 
 export function parseAbout(data: unknown, file: string): About {
   const fail = (why: string): never => { throw new Error(`${file}: ${why}`); };
@@ -147,7 +157,19 @@ export function parseAbout(data: unknown, file: string): About {
       .map(([m, n]) => [m, words(n, `parts.${component}.members.${m}`)]));
     parts[component] = { name: words(p.name, `parts.${component}.name`), about: words(p.about, `parts.${component}.about`), members };
   }
-  if (o.template !== undefined && o.template !== true) fail('template is not true');
+  if (o.template !== undefined && o.template !== true && !(Array.isArray(o.template) && o.template.length > 0)) fail('template is not true or a list of games');
+  const picture = o.picture === undefined ? null : parseShot(o.picture, 'picture', fail);
+  const starts = (Array.isArray(o.template) ? o.template as unknown[] : []).map((x, i): Start => {
+    const at = `template[${i}]`;
+    const s = record(x, at);
+    for (const k of Object.keys(s)) if (!['id', 'name', 'summary', 'picture', 'content'].includes(k)) fail(`${at}: unknown field "${k}"`);
+    const id = words(s.id, `${at}.id`);
+    if (!/^[a-z0-9-]+$/.test(id)) fail(`${at}.id is not made of small letters, digits and -`);
+    return { id, name: words(s.name, `${at}.name`), summary: words(s.summary, `${at}.summary`), picture: s.picture === undefined ? null : parseShot(s.picture, `${at}.picture`, fail),
+      content: Object.fromEntries(Object.entries(record(s.content ?? {}, `${at}.content`)).map(([storage, f]) => [storage, words(f, `${at}.content.${storage}`)])) };
+  });
+  if (new Set(starts.map((s) => s.id)).size < starts.length) fail('template has two games of one id');
+  if (o.template === true) starts.push({ id: text('machine'), name: text('name'), summary: text('summary'), picture, content: {} });
   if (o.derivedFrom !== undefined && !Array.isArray(o.derivedFrom)) fail('derivedFrom is not a list');
   const fields = ['name', 'url', 'revision', 'licence', 'notice', 'licenceText'] as const;
   const derivedFrom = ((o.derivedFrom ?? []) as unknown[]).map((x, i): Derived => {
@@ -156,7 +178,7 @@ export function parseAbout(data: unknown, file: string): About {
     const [name, url, revision, licence, notice, licenceText] = fields.map((k) => words(d[k], `derivedFrom[${i}].${k}`));
     return { name, url, revision, licence, notice, licenceText };
   });
-  return { machine: text('machine'), name: text('name'), summary: text('summary'), games: list('games'), partOf: list('partOf'), parts, template: o.template === true, played: o.genres === undefined && o.players === undefined ? null : parsePlayed(o, 'genres and players', fail), picture: o.picture === undefined ? null : parseShot(o.picture, 'picture', fail), derivedFrom };
+  return { machine: text('machine'), name: text('name'), summary: text('summary'), games: list('games'), partOf: list('partOf'), parts, starts, played: o.genres === undefined && o.players === undefined ? null : parsePlayed(o, 'genres and players', fail), picture, derivedFrom };
 }
 
 // What the about.json files say about the components of some sources: the `parts` of every directory of machines/

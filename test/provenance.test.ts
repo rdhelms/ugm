@@ -4,7 +4,8 @@
 // about.json, setups.json, or sets.json (a list of ROMs by name, size and hash, which holds no byte of one: web/sets.ts)
 // is content. Content may be committed only when the machine was made in UGM (its
 // claims.json says "original": true), so that the content is original work under the project's licence, and only as
-// the base content of one of its storages (its lenses.json names the file in "content"). Every other tracked file is text: code, configuration,
+// the base content of one of its storages (its lenses.json names the file in "content", or its about.json does for a game that
+// new games start from). Every other tracked file is text: code, configuration,
 // licences, the north star.
 // Machines that model third-party hardware or software never carry content; their corpora and the content people
 // play are fetched at test time or supplied by the person, and the third-party media that their setups name as
@@ -34,6 +35,7 @@ import { elaborate } from '../src/index.ts';
 import { machineSources, root, sources } from './load.ts';
 import { sha256 } from '../src/sha256.ts';
 import { ownCopyDirs } from './corpus.ts';
+import { parseAbout } from '../web/listing.ts';
 import { NEVER_HELD, neverHeldIndex, partIndex, WINDOW } from './fetched.ts';
 
 const DESCRIPTION_FILES = (f: string) => f.endsWith('.ugm') || f === 'claims.json' || f === 'runs.json' || f === 'lenses.json' || f === 'about.json' || f === 'setups.json' || f === 'sets.json';
@@ -52,14 +54,16 @@ function isText(bytes: Uint8Array): boolean {
   }
 }
 
-// The content files a machine may carry: those its lenses.json names, when it is original.
+// The content files a machine may carry: those its lenses.json and its about.json name, when it is original.
 function allowedContent(machine: string): Set<string> {
   const dir = join(root, 'machines', machine);
   if (!existsSync(join(dir, 'claims.json')) || !parseClaims(JSON.parse(readFileSync(join(dir, 'claims.json'), 'utf8'))).original) return new Set();
   if (!existsSync(join(dir, 'lenses.json'))) return new Set();
   const data = JSON.parse(readFileSync(join(dir, 'lenses.json'), 'utf8'));
   const lenses = parseLenses(data, elaborate(machineSources(machine), data.root));
-  return new Set(Object.values(lenses.content));
+  const about = join(dir, 'about.json');
+  const starts = existsSync(about) ? parseAbout(JSON.parse(readFileSync(about, 'utf8')), about).starts : [];
+  return new Set([lenses, ...starts].flatMap((x) => Object.values(x.content)));
 }
 
 function provenanceProblems(files: string[], read: (f: string) => Uint8Array, allowed: (machine: string) => Set<string>): string[] {

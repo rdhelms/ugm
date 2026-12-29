@@ -1243,6 +1243,23 @@ li[data-game] h3 { overflow-wrap: anywhere; }
 .lens-board-note { margin: 6px 0 0; }
 .lens-roll-frame { overflow: auto; max-height: 420px; border: 1px solid var(--line-strong); border-radius: 6px; }
 .lens-board .lens-palette { max-height: 132px; overflow-y: auto; }
+.lens-lines { grid-template-columns: 1.5em auto; }
+.lens-named { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+.lens-named > .lens-picture { width: 24px; height: 24px; flex: none; }
+.lens-rules { display: grid; gap: 10px; justify-items: start; }
+.lens-rule { display: flex; gap: 10px; width: 100%; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface-2); }
+.lens-rule-bar { display: grid; gap: 4px; align-content: start; justify-items: center; flex: none; }
+.lens-rule-bar .lens-index { padding: 0; }
+.lens-sign { min-width: 30px; padding: 0 6px; }
+.lens-parts { display: flex; flex-wrap: wrap; align-content: start; align-items: center; gap: 8px; min-width: 0; }
+.lens-clauses:has(.lens-clause) { flex-basis: 100%; }
+.lens-clauses { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.lens-clause { display: flex; align-items: center; gap: 6px; max-width: 100%; }
+.lens-clause:has(+ .lens-clause) { flex-basis: 100%; }
+.lens-sentence { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; font-size: 14px; }
+.lens-sentence .lens-input { font-family: inherit; font-size: inherit; max-width: 100%; field-sizing: content; }
+.lens-sentence .lens-verb { font-weight: 600; }
+.lens-before { color: var(--muted); }
 .lens-pick > summary { display: inline-flex; list-style: none; }
 .lens-pick > .lens-brushes { margin: 8px 0 0; max-width: 620px; }
 
