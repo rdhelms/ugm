@@ -7,6 +7,7 @@ import { libraries, OUT, Program, words, type Sheet } from './checks/windows-pro
 const folder = process.argv[2]; mkdirSync(folder, { recursive: true });
 const known = libraries(readFileSync(new URL('./machines/windows-pc/api.ugm', import.meta.url), 'utf8'));
 import { MODELS, MODELS_ALONE } from './checks/windows-model-cases.ts';
+import { MODELS_ALONE as VALUES } from './checks/windows-model-values.ts';
 const extra: Sheet = { name: 'extra', make(p) {
   const dd = p.space(4), d3 = p.space(4), dev = p.space(4), z = p.space(4);
   p.value('DirectDrawCreateEx', 0, dd, DDRAW7, 0);
@@ -26,7 +27,7 @@ const extra: Sheet = { name: 'extra', make(p) {
   for (const [form, caps] of [[22, 0x2040], [22, 0x2840], [22, 0x6040], [75, 0x20000], [75, 0x20800], [80, 0x20000], [80, 0x20800], [21, 0x1000], [21, 0x1800], [22, 0x1000]]) { on.tells('DDraw', on.ddraw, 'CreateSurface', on.description(48, 48, form, caps), z, 0); p.end(`surface ${form} ${caps.toString(16)}`); }
   on.finish();
 } };
-for (const sheet of [extra, ...DIRECT3D7, ...(process.env.SOFT ? [] : [MODELS, ...MODELS_ALONE])]) {
+for (const sheet of [extra, ...DIRECT3D7, ...(process.env.SOFT ? [] : [MODELS, ...MODELS_ALONE, ...VALUES.filter((s) => s.name.includes('number '))])]) {
   const p = new Program(known); sheet.make(p);
   const home = mkdtempSync(join(tmpdir(), 'ugm-')); const file = join(home, 'program.exe'); writeFileSync(file, p.build());
   let end = 'ended'; try { execFileSync(file, [], { cwd: home, timeout: 60_000, stdio: 'ignore' }); } catch (e) { end = `failed ${(e as any).status ?? (e as any).code}`; }

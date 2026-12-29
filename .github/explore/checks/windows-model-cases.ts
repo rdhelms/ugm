@@ -50,7 +50,7 @@ class Files {
 
 const PAIR = `template Pair { ${id(1)} WORD a; DWORD b; }\n`;
 const ALL = `template All { ${id(2)} WORD a; DWORD b; FLOAT c; DOUBLE d; CHAR e; UCHAR f; SWORD g; SDWORD h; STRING i; Pair j; }\n`;
-const LISTS = `template Row { ${id(3)} DWORD n; array DWORD v[n]; }\ntemplate Lists { ${id(4)} DWORD n; array Pair pairs[n]; DWORD m; array Row rows[m]; array FLOAT f[2][3]; }\n`;
+const LISTS = `template Row { ${id(3)} DWORD n; array DWORD v[n]; }\ntemplate Both { ${id(9)} DWORD a; FLOAT b; }\ntemplate Lists { ${id(4)} DWORD n; array Both pairs[n]; DWORD m; array Row rows[m]; array FLOAT f[2][3]; }\n`;
 const BOX = `template Box { ${id(5)} DWORD n; [...] }\ntemplate Shut { ${id(6)} DWORD n; }\ntemplate Few { ${id(7)} DWORD n; [Pair] }\n`;
 const HERE = PAIR + ALL + LISTS + BOX;
 const token = (n: number, s: string): Uint8Array => joined(halves(n), words(s.length), new TextEncoder().encode(s));
@@ -63,10 +63,10 @@ const CASES: [string, (f: Files, p: Program) => void][] = [
   ['members of every kind', (f, p) => {
     f.templates(HERE);
     const it = f.next(f.open('All { 1; 2; 3.5; -4.25; 65; 200; -7; -8; "text here"; 9; 10;; }'));
-    const at = f.bytes(it, 28);
+    const at = f.bytes(it, 26);
     const last = p.space(4);
     p.call('RtlMoveMemory', last, at, 4);
-    p.call('InterlockedExchangeAdd', last, 28);
+    p.call('InterlockedExchangeAdd', last, 26);
     const said = p.space(4);
     p.call('RtlMoveMemory', said, { at: last }, 4);
     p.string({ at: said });
@@ -74,11 +74,16 @@ const CASES: [string, (f: Files, p: Program) => void][] = [
     f.bytes(it, 4, 'c');
     f.bytes(it, 0, 'z');
   }],
-  ['numbers as they are written', (f) => {
+  ...['0.1', '-1.5', '3', '1e3', '-2.5E-2', '.5', '7.', '123456789.125', '0.000001', '+4.0', '1.5f', '0x10'].map((n): (typeof CASES)[number] => [`the number ${n}`, (f) => {
+    f.templates(`template Real { ${id(8)} FLOAT v; }`);
+    f.next(f.open(`Real { ${n}; }`));
+  }]),
+  ...['3', '-3', '4294967295', '3.7', '"1"', '0x10'].map((n): (typeof CASES)[number] => [`the whole number ${n}`, (f) => { f.templates(HERE); f.next(f.open(`Shut { ${n}; }`)); }]),
+  ['numbers with a fraction', (f) => {
     f.templates(`template Reals { ${id(8)} DWORD n; array FLOAT v[n]; }`);
-    f.bytes(f.next(f.open('Reals { 9; 0.1, -1.5, 3, 1e3, -2.5E-2, .5, 7., 123456789.125, 0.000001; }')), 40);
+    f.bytes(f.next(f.open('Reals { 5; 0.1, -1.5, 3.0, 123456789.125, 0.000001; }')), 24);
   }],
-  ['lists', (f) => { f.templates(HERE); const it = f.next(f.open('Lists some {\n 2;\n 1;2;,\n 3;4;;\n 2;\n 2;5,6;,\n 1;7;;\n 1.0,2.0,3.0,4.0,5.0,6.0;\n}')); f.bytes(it, 64); f.bytes(it, 12, 'pairs'); f.named(it); f.type(it); }],
+  ['lists', (f) => { f.templates(HERE); const it = f.next(f.open('Lists some {\n 2;\n 1;2.0;,\n 3;4.0;;\n 2;\n 2;5,6;,\n 1;7;;\n 1.0,2.0,3.0,4.0,5.0,6.0;\n}')); f.bytes(it, 64); f.bytes(it, 12, 'pairs'); f.named(it); f.type(it); }],
   ['names and numbers of data', (f, p) => {
     f.templates(HERE);
     const list = f.open(`Shut one { ${id(9)} 1; }\nShut { 2; }\nShut two { 3; }`);

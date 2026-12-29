@@ -14,9 +14,6 @@ jobs:
         with:
           node-version: 24
       - run: node .github/explore/ask.ts out/card
-      - run: node .github/explore/ask.ts out/soft
-        env:
-          SOFT: 1
       - if: always()
         uses: actions/upload-artifact@v4
         with:

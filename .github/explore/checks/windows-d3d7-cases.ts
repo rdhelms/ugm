@@ -1,14 +1,13 @@
 // What UGM asks both of Microsoft's Windows and of its own description of Windows about Direct3D 7 (ddraw.dll): mostly the pictures of
 // windows-d3d-cases.ts, drawn by the calls of this version on a surface of DirectDraw; and what this version alone has.
 
-import { A1R5G5B5, A4R4G4B4, A8, A8L8, A8R8G8B8, D16, D24S8, Drawing, FORMS, FRAGMENTS, L8, LIGHTS, LINES, LIT, OVER, R5G6B5, SHAPES, SIDE, STRIP, TEX1, TEXTURES, TRIANGLES, TS, X1R5G5B5, X4R4G4B4,
-  X8R8G8B8, colour, corners, cornersOf, f, mapped, pictures, reals, some, spot, type Draw } from './windows-d3d-cases.ts';
+import { A1R5G5B5, A4R4G4B4, A8, A8L8, A8R8G8B8, D16, D24S8, Drawing, FORMS, FRAGMENTS, L8, LIGHTS, LINES, LIT, OVER, R5G6B5, SHAPES, SIDE, STRIP, TEX1, TEXTURES, TRIANGLES, TS, WORLD, X1R5G5B5, X4R4G4B4,
+  X8R8G8B8, XYZ, DIFFUSE, colour, corners, cornersOf, f, mapped, pictures, reals, some, spot, type Draw } from './windows-d3d-cases.ts';
 import { joined, noise, words, type Argument, type Program, type Sheet, type There } from './windows-program.ts';
 
 export const DDRAW7 = words(0x15E65EC0, 0x11D23B9C, 0x60002FB9, 0x5BEA9797);
 export const DIRECT3D_7 = words(0xF5049E77, 0x11D24861, 0xA00007A4, 0xA82906C9);
-const SOFT = !!process.env.SOFT;
-export const CARD = SOFT ? words(0xA4665C60, 0x11CF2673, 0xAA001AA3, 0x5633B900) : words(0x84E63DE0, 0x11CF46AA, 0x00006F81, 0x6E1520C0);
+export const CARD = words(0x84E63DE0, 0x11CF46AA, 0x00006F81, 0x6E1520C0);
 
 // The forms of dots as a DDPIXELFORMAT tells them: flags, bits, and the bits of red, green, blue and alpha.
 const TOLD: Record<number, number[]> = {
@@ -17,7 +16,7 @@ const TOLD: Record<number, number[]> = {
   [X4R4G4B4]: [0x40, 16, 0xF00, 0xF0, 0xF, 0], [A8]: [2, 8, 0, 0, 0, 0xFF], [L8]: [0x20000, 8, 0xFF, 0, 0, 0], [A8L8]: [0x20001, 16, 0xFF, 0, 0, 0xFF00],
   [D16]: [0x400, 16, 0, 0xFFFF, 0, 0], [D24S8]: [0x4400, 32, 8, 0xFFFFFF00, 0xFF, 0], 41: [0x60, 8, 0, 0, 0, 0],
 };
-export const formOf = (form: number): Uint8Array => { const [flags, ...rest] = TOLD[form] ?? [4, 0, 0, 0, 0, 0]; return words(32, flags, form > 255 ? form : 0, ...rest); };
+const formOf = (form: number): Uint8Array => { const [flags, ...rest] = TOLD[form] ?? [4, 0, 0, 0, 0, 0]; return words(32, flags, form > 255 ? form : 0, ...rest); };
 const TEXTURE = 0x1000;
 
 export class On7 extends Drawing {
@@ -38,8 +37,8 @@ export class On7 extends Drawing {
     this.window = p.call('CreateWindowExA', 0, 'STATIC', 'UGM', 0x90000000, 0, 0, 64, 64, 0, 0, 0, 0);
     this.of('DDraw', this.ddraw, 'SetCooperativeLevel', this.window, 8);
     p.call(p.methods(this.ddraw, 3), this.ddraw, DIRECT3D_7, this.direct3d.at);
-    this.target = this.surface(SIDE, SIDE, form, SOFT ? 0x2840 : 0x2040);
-    this.depths = this.surface(SIDE, SIDE, SOFT ? D16 : D24S8, SOFT ? 0x20800 : 0x20000);
+    this.target = this.surface(SIDE, SIDE, form, 0x2040);
+    this.depths = this.surface(SIDE, SIDE, D24S8, 0x20000);
     this.of('Surface', this.target, 'AddAttachedSurface', this.depths);
     this.made = this.of('D7', this.direct3d, 'CreateDevice', CARD, this.target, this.device.at);
     this.do('SetViewport', words(0, 0, SIDE, SIDE, 0, f(1)));
@@ -80,6 +79,8 @@ export class On7 extends Drawing {
     }
     this.of('Surface', surface, 'Unlock', 0);
   }
+  // This version has another number for the matrix of the world.
+  override matrix(which: number, ...m: number[]): void { super.matrix(which === WORLD ? 1 : which, ...m); }
   // This version counts the ways of its smaller levels from 1.
   override stage(n: number, ...states: [keyof typeof TS, number][]): void { super.stage(n, ...states.map(([name, v]): [keyof typeof TS, number] => [name, name === 'MIPFILTER' ? v + 1 : v])); }
   draw(form: number, kind: number, n: number, dots: Uint8Array): void { this.tell('DrawPrimitive', kind, form, dots, cornersOf(kind, n), 0); }
@@ -174,10 +175,12 @@ const surfaces = seven('surfaces', 8, 3, own({
   'corners whose parts lie apart': (on, c) => {
     on.set(['CULLMODE', 1]);
     const n = 6;
-    const [places, colours, spots] = [joined(...Array.from({ length: n }, () => joined(spot(c), new Uint8Array(4)))), joined(...Array.from({ length: n }, () => words(colour(c)))), joined(...Array.from({ length: n }, () => mapped(c)))];
+    const [places, colours, spots] = [joined(...Array.from({ length: n }, () => joined(reals(c.from(-20, 20) / 16, c.from(-20, 20) / 16, 0.5), new Uint8Array(4)))), joined(...Array.from({ length: n }, () => words(colour(c)))), joined(...Array.from({ length: n }, () => mapped(c)))];
     const at = on.p.space(96);
     on.do('SetTexture', 0, on.texture(8, 8, 1, X8R8G8B8, () => noise(c.below(1000), 256)));
-    on.p.put(at, words(on.p.data(places), 20, 0, 0, on.p.data(colours), 4, 0, 0, on.p.data(spots), 8));
+    on.set(['LIGHTING', 0]);
+    on.p.put(at, words(on.p.data(places), 16, 0, 0, on.p.data(colours), 4, 0, 0, on.p.data(spots), 8));
+    on.tell('DrawPrimitiveStrided', TRIANGLES, XYZ | DIFFUSE | TEX1, at, n, 0);
     on.tell('DrawPrimitiveStrided', TRIANGLES, LIT | TEX1, at, n, 0);
   },
 }));
