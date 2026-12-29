@@ -250,7 +250,7 @@ export const saturnPrograms: Comparison = {
   },
   saw: [
     'e7d88e17120a2995', 'e49ec3333fb8fd84', '02ad06b2fcd1434f', 'c0a43e59e3b6078c', 'd7d73102661c91ca',
-    '56f7fd8fac2f3b2a', '8af1aa3cf6169d7b', 'cd65fa6d0e1d2b49', '05783a2de74c19e1', '6a4e3d8108b6ee65',
+    '56f7fd8fac2f3b2a', '8af1aa3cf6169d7b', 'cd65fa6d0e1d2b49', '05783a2de74c19e1', 'bab1af9da1e5db6f',
   ],
 };
 export const saturnProgramsYmir = checkOf(saturnPrograms);

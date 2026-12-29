@@ -21,10 +21,6 @@
 //
 // Not described: cartridges with a ROM or with more backup memory, the MPEG card, and the time that one processor waits for the other at anything but the RAM.
 
-component saturn_japan = saturn(JAPAN = 1);
-component saturn_europe = saturn(PAL = 1);
-component saturn_extra_ram = saturn(EXTRA_RAM = 1);
-
 component saturn(JAPAN: u1 = 0, PAL: u1 = 0, EXTRA_RAM: u1 = 0) {
   in keys_1: u13;           // 1: held. Bits 12..0: right, left, down, up, Start, A, C, B, R, X, Y, Z, L
   in keys_2: u13;

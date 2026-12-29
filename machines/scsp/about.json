@@ -1,0 +1,38 @@
+{
+  "machine": "scsp",
+  "name": "Yamaha SCSP",
+  "summary": "The sound chip of the Sega Saturn: 32 voices that play samples or bend one another, and a processor of 128 steps for echoes.",
+  "partOf": [
+    "Sega Saturn"
+  ],
+  "parts": {
+    "scsp": {
+      "name": "SCSP",
+      "about": "Makes 44,100 samples a second for each side, with timers and interrupts for the sound processor.",
+      "members": {
+        "ram": "The sound's memory",
+        "slots": "The voices' registers",
+        "common": "The chip's registers",
+        "program": "The echo processor's program"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's scsp.cpp",
+      "url": "https://github.com/mamedev/mame/blob/db1f1600b9f2db23099e29b72fa7540ab2d85038/src/devices/sound/scsp.cpp",
+      "revision": "db1f1600b9f2db23099e29b72fa7540ab2d85038",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:ElSemi, R. Belmont",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's scspdsp.cpp",
+      "url": "https://github.com/mamedev/mame/blob/db1f1600b9f2db23099e29b72fa7540ab2d85038/src/devices/sound/scspdsp.cpp",
+      "revision": "db1f1600b9f2db23099e29b72fa7540ab2d85038",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:ElSemi, R. Belmont",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

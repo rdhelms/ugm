@@ -1,0 +1,52 @@
+{
+  "machine": "saturn-vdp1",
+  "original": false,
+  "claims": [
+    {
+      "id": "drawings-match-ymir",
+      "subject": "saturn_vdp1",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the chip draws the picture that Ymir's draws at revision d82da40, compared by SHA-256, for each of the 13 kinds of drawing of checks/saturn-vdp1-ymir.ts, 4 lists of 12 commands each from a pseudo-random sequence. Not judged: how long the drawing takes, and pictures of 8 bits a dot. Ymir is another emulator, and none of this was compared with a console.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Ymir (libs/ymir-core), driven by test/saturn-ymir-oracle.cpp",
+        "url": "https://github.com/StrikerX3/Ymir/tree/d82da4045ed643ad84e0752099606293569a1b00",
+        "revision": "d82da4045ed643ad84e0752099606293569a1b00",
+        "licence": "GPL-3.0; the corpus and the SHA-256 of Ymir's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "Ymir (libs/ymir-core) at revision d82da40",
+          "url": "https://github.com/StrikerX3/Ymir/tree/d82da4045ed643ad84e0752099606293569a1b00"
+        }
+      },
+      "check": "saturn-vdp1-ymir",
+      "expect": {
+        "unit": "kind of drawing",
+        "total": 13,
+        "passing": 13
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "saturn-vdp1",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), saturn_vdp1 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that it uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs all of these).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "saturn-vdp1-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

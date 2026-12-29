@@ -27,8 +27,8 @@ export class Orders {
   // Reads COUNT times 32 bits from one address, and logs one number that depends on all of them and their order.
   fold(at: number, count: number): this { return this.give('fold', at, count); }
   pictures(count: number): this { return this.give('pictures', count); }
-  // Calls the function whose address is at a place, and logs what it gives in R0.
-  call(at: number, a = 0, b = 0): this { return this.give('call', at, a, b); }
+  // Calls the function whose address is at a place, with four numbers in R4 to R7, and logs what it gives in R0.
+  call(at: number, ...given: number[]): this { return this.give('call', at, ...[0, 1, 2, 3].map((i) => given[i] ?? 0)); }
   // Sets which interrupts the processor takes: those above a level.
   mask(level: number): this { return this.give('mask', level << 4); }
   copy(to: number, words: number[]): this { return this.give('copy', to, words.length, ...words); }
@@ -75,7 +75,7 @@ export function orderProgram(orders: Orders): Uint8Array {
   a.label('pictures').set(VDP2 + 4, 1);
   a.label('shown').load('w', 1, 0).byte('tst', 8).b('bf', 'shown').label('blank').load('w', 1, 0).byte('tst', 8).b('bt', 'blank').one('dt', 10).b('bf', 'shown');
   next();
-  a.label('call').loadPost('l', 8, 4).loadPost('l', 8, 5).load('l', 10, 0).one('jsr', 0).op('nop');
+  a.label('call').loadPost('l', 8, 4).loadPost('l', 8, 5).loadPost('l', 8, 6).loadPost('l', 8, 7).load('l', 10, 0).one('jsr', 0).op('nop');
   log(0);
   next();
   a.label('mask').one('ldcSr', 10);

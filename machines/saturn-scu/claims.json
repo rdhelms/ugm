@@ -1,0 +1,52 @@
+{
+  "machine": "saturn-scu",
+  "original": false,
+  "claims": [
+    {
+      "id": "programs-and-moves-match-ymir",
+      "subject": "saturn_scu",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the geometry processor leaves its memory, and a move the memories and the registers, as Ymir's do at revision d82da40, compared by SHA-256, for each of the 12 kinds of program and of move of checks/saturn-scu-ymir.ts, 8 cases each from a pseudo-random sequence. Not judged: how long any of it takes; and, because Ymir has ways of its own there that no source of UGM's supports: the program counter after a program's end; two parts of one instruction that use one column of the memory in different ways; a loop that is written into a loop of one instruction; a move into the program's own memory; and moves whose place goes on from an address that is no multiple of 4. The interrupts and the timers are in machines/saturn's claims. Ymir is another emulator, and none of this was compared with a console.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Ymir (libs/ymir-core), driven by test/saturn-ymir-oracle.cpp",
+        "url": "https://github.com/StrikerX3/Ymir/tree/d82da4045ed643ad84e0752099606293569a1b00",
+        "revision": "d82da4045ed643ad84e0752099606293569a1b00",
+        "licence": "GPL-3.0; the corpus and the SHA-256 of Ymir's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "Ymir (libs/ymir-core) at revision d82da40",
+          "url": "https://github.com/StrikerX3/Ymir/tree/d82da4045ed643ad84e0752099606293569a1b00"
+        }
+      },
+      "check": "saturn-scu-ymir",
+      "expect": {
+        "unit": "kind of program",
+        "total": 12,
+        "passing": 12
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "saturn-scu",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), saturn_scu runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that it uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs all of these).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "saturn-scu-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

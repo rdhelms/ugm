@@ -207,6 +207,15 @@ describe('the machine for a file', () => {
     const sound = { sheet: 'FILE "1" BINARY\n TRACK 01 AUDIO\n  INDEX 01 00:00:00\nFILE "2" BINARY\n TRACK 02 MODE1/2352\n  INDEX 00 00:00:00\n  INDEX 01 00:02:00\n',
       files: new Map([['1', filled(700 * 2352)], ['2', filled(160 * 2352, { [150 * 2352]: [0, ...Array<number>(10).fill(255), 0, 0, 13, 25, 1], [150 * 2352 + 16 + 0x264]: ascii('NEC Home Electoronics') })]]) };
     assert.deepEqual(machinesFor({ name: 'game.cue', bytes: discImage(sound) }), ['pc-engine']);
+    // A Sega Saturn's disc names the regions too, whether the image holds its data alone or whole sectors.
+    for (const [regions, root] of [['E', 'saturn(PAL = 1)'], ['J', 'saturn(JAPAN = 1)'], ['JT', 'saturn(JAPAN = 1)'], ['JTU', 'saturn'], ['U', 'saturn']] as const) {
+      const iso = filled(17 * 2048, { 0: ascii('SEGA SEGASATURN SEGA TP T-999   '), 0x40: ascii(regions.padEnd(16)) });
+      for (const [name, bytes] of [['game.iso', iso], ['game.cue', discImage(dataAndMusic(iso, new Uint8Array(4 * 2352)))]] as const) {
+        const [way, ...others] = found({ name, bytes });
+        assert.deepEqual([way.machine, way.setup.name, others.length], ['saturn', 'A game disc', 0]);
+        assert.equal(chooseRoot(way.setup, name, bytes), root);
+      }
+    }
     // A Sega CD's disc names the regions where it was sold, and runs on the console of one of them.
     for (const [regions, root] of [['E', 'sega_cd(PAL = 1)'], ['J', 'sega_cd(JAPAN = 1)'], ['JUE', null]] as const) {
       const bytes = discImage(dataAndMusic(filled(17 * 2048, { 0: ascii('SEGADISCSYSTEM  '), 0x100: ascii('SEGA GENESIS    '), 0x1f0: ascii(regions.padEnd(16)) }), new Uint8Array(4 * 2352)));

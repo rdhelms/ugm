@@ -5,7 +5,7 @@
 // Not compared, because Ymir has ways of its own there that nothing else supports: a voice that begins to rise while its note's
 // height counts and is below the lowest; the rounding of a voice that other voices bend; a stretch played backwards from the very
 // start of the memory; and echo programs of more than 100 steps. The timers and the interrupts are compared as whole programs
-// use them (checks/saturn-programs.ts).
+// use them (checks/saturn-programs-ymir.ts).
 
 import { elaborate } from '../src/elaborate.ts';
 import { wasm } from '../src/wasm.ts';
