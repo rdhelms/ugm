@@ -13,7 +13,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: node .github/explore/test/windows-original.ts out
+      - run: node .github/explore/ask.ts out/card
+      - run: node .github/explore/ask.ts out/soft
+        env:
+          SOFT: 1
       - if: always()
         uses: actions/upload-artifact@v4
         with:

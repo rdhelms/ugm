@@ -4,7 +4,7 @@
 // this component's own. A function of an object, such as Surface_Blt, is found through the object, never by its name.
 
 extend windows_pc {
-  const API_BYTES: u32 = 44564;
+  const API_BYTES: u32 = 46375;
   const API_TEXT: u8[API_BYTES] = [
     "OWN:Returned,0 StartProgram,0 ExitThread,1 TimerThread,1 RaiseTrap,0 KERNEL32:ExitProcess,1 TerminateProcess,2 ",
     "GetCurrentProcess,0 GetCurrentProcessId,0 GetCurrentThread,0 GetCurrentThreadId,0 GetLastError,0 SetLastError,1 ",
@@ -433,12 +433,30 @@ extend windows_pc {
     "D3Surface_GetPrivateData,4 D3Surface_FreePrivateData,2 D3Surface_GetContainer,3 D3Surface_GetDesc,2 ",
     "D3Surface_LockRect,4 D3Surface_UnlockRect,1 D3Buffer_GetDevice,2 D3Buffer_SetPrivateData,5 ",
     "D3Buffer_GetPrivateData,4 D3Buffer_FreePrivateData,2 D3Buffer_SetPriority,2 D3Buffer_GetPriority,1 ",
-    "D3Buffer_PreLoad,1 D3Buffer_GetType,1 D3Buffer_Lock,5 D3Buffer_Unlock,1 D3Buffer_GetDesc,2 ",
+    "D3Buffer_PreLoad,1 D3Buffer_GetType,1 D3Buffer_Lock,5 D3Buffer_Unlock,1 D3Buffer_GetDesc,2 D7_EnumDevices,3 ",
+    "D7_CreateDevice,4 D7_CreateVertexBuffer,4 D7_EnumZBufferFormats,4 D7_EvictManagedTextures,1 D7Device_GetCaps,2 ",
+    "D7Device_EnumTextureFormats,3 D7Device_BeginScene,1 D7Device_EndScene,1 D7Device_GetDirect3D,2 ",
+    "D7Device_SetRenderTarget,3 D7Device_GetRenderTarget,2 D7Device_Clear,7 D7Device_SetTransform,3 ",
+    "D7Device_GetTransform,3 D7Device_SetViewport,2 D7Device_MultiplyTransform,3 D7Device_GetViewport,2 ",
+    "D7Device_SetMaterial,2 D7Device_GetMaterial,2 D7Device_SetLight,3 D7Device_GetLight,3 D7Device_SetRenderState,3 ",
+    "D7Device_GetRenderState,3 D7Device_BeginStateBlock,1 D7Device_EndStateBlock,2 D7Device_PreLoad,2 ",
+    "D7Device_DrawPrimitive,6 D7Device_DrawIndexedPrimitive,8 D7Device_SetClipStatus,2 D7Device_GetClipStatus,2 ",
+    "D7Device_DrawPrimitiveStrided,6 D7Device_DrawIndexedPrimitiveStrided,8 D7Device_DrawPrimitiveVB,6 ",
+    "D7Device_DrawIndexedPrimitiveVB,8 D7Device_ComputeSphereVisibility,6 D7Device_GetTexture,3 ",
+    "D7Device_SetTexture,3 D7Device_GetTextureStageState,4 D7Device_SetTextureStageState,4 D7Device_ValidateDevice,2 ",
+    "D7Device_ApplyStateBlock,2 D7Device_CaptureStateBlock,2 D7Device_DeleteStateBlock,2 D7Device_CreateStateBlock,3 ",
+    "D7Device_Load,6 D7Device_LightEnable,3 D7Device_GetLightEnable,3 D7Device_SetClipPlane,3 ",
+    "D7Device_GetClipPlane,3 D7Device_GetInfo,4 D7Corners_Lock,4 D7Corners_Unlock,1 D7Corners_ProcessVertices,8 ",
+    "D7Corners_GetVertexBufferDesc,2 D7Corners_Optimize,3 D7Corners_ProcessVerticesStrided,8 ",
     "WINSPOOL:EnumPrinters*,7 OpenPrinter*,3 ClosePrinter,1 DocumentProperties*,6 GetDefaultPrinter*,2 ",
     "MPR:WNetGetConnection*,3 MSACM32:acmGetVersion,0 acmMetrics,3 acmFormatSuggest,5 acmStreamOpen,8 ",
     "acmStreamClose,2 acmStreamSize,4 acmStreamReset,2 acmStreamConvert,3 acmStreamPrepareHeader,3 ",
     "acmStreamUnprepareHeader,3 acmDriverEnum,3 acmDriverOpen,3 acmDriverClose,2 acmFormatDetails*,3 ",
-    "acmFormatTagDetails*,3 MSVFW32:MCIWndCreate*,c MCIWndRegisterClass,c MCIWindow,4 "
+    "acmFormatTagDetails*,3 MSVFW32:MCIWndCreate*,c MCIWndRegisterClass,c MCIWindow,4 ",
+    "D3DXOF:DirectXFileCreate,1 XFile_CreateEnumObject,4 XFile_CreateSaveObject,4 XFile_RegisterTemplates,3 ",
+    "XList_GetNextDataObject,2 XList_GetDataObjectById,3 XList_GetDataObjectByName,3 XData_GetName,3 XData_GetId,2 ",
+    "XData_GetData,4 XData_GetType,2 XData_GetNextObject,2 XData_AddDataObject,2 XData_AddDataReference,3 ",
+    "XData_AddBinaryObject,6 XRef_GetName,3 XRef_GetId,2 XRef_Resolve,2 "
   ];
 
   // OWN
@@ -3066,36 +3084,113 @@ extend windows_pc {
   const D3Buffer_Lock: u16 = 2578;
   const D3Buffer_Unlock: u16 = 2579;
   const D3Buffer_GetDesc: u16 = 2580;
+  const D7_EnumDevices: u16 = 2581;
+  const D7_CreateDevice: u16 = 2582;
+  const D7_CreateVertexBuffer: u16 = 2583;
+  const D7_EnumZBufferFormats: u16 = 2584;
+  const D7_EvictManagedTextures: u16 = 2585;
+  const D7Device_GetCaps: u16 = 2586;
+  const D7Device_EnumTextureFormats: u16 = 2587;
+  const D7Device_BeginScene: u16 = 2588;
+  const D7Device_EndScene: u16 = 2589;
+  const D7Device_GetDirect3D: u16 = 2590;
+  const D7Device_SetRenderTarget: u16 = 2591;
+  const D7Device_GetRenderTarget: u16 = 2592;
+  const D7Device_Clear: u16 = 2593;
+  const D7Device_SetTransform: u16 = 2594;
+  const D7Device_GetTransform: u16 = 2595;
+  const D7Device_SetViewport: u16 = 2596;
+  const D7Device_MultiplyTransform: u16 = 2597;
+  const D7Device_GetViewport: u16 = 2598;
+  const D7Device_SetMaterial: u16 = 2599;
+  const D7Device_GetMaterial: u16 = 2600;
+  const D7Device_SetLight: u16 = 2601;
+  const D7Device_GetLight: u16 = 2602;
+  const D7Device_SetRenderState: u16 = 2603;
+  const D7Device_GetRenderState: u16 = 2604;
+  const D7Device_BeginStateBlock: u16 = 2605;
+  const D7Device_EndStateBlock: u16 = 2606;
+  const D7Device_PreLoad: u16 = 2607;
+  const D7Device_DrawPrimitive: u16 = 2608;
+  const D7Device_DrawIndexedPrimitive: u16 = 2609;
+  const D7Device_SetClipStatus: u16 = 2610;
+  const D7Device_GetClipStatus: u16 = 2611;
+  const D7Device_DrawPrimitiveStrided: u16 = 2612;
+  const D7Device_DrawIndexedPrimitiveStrided: u16 = 2613;
+  const D7Device_DrawPrimitiveVB: u16 = 2614;
+  const D7Device_DrawIndexedPrimitiveVB: u16 = 2615;
+  const D7Device_ComputeSphereVisibility: u16 = 2616;
+  const D7Device_GetTexture: u16 = 2617;
+  const D7Device_SetTexture: u16 = 2618;
+  const D7Device_GetTextureStageState: u16 = 2619;
+  const D7Device_SetTextureStageState: u16 = 2620;
+  const D7Device_ValidateDevice: u16 = 2621;
+  const D7Device_ApplyStateBlock: u16 = 2622;
+  const D7Device_CaptureStateBlock: u16 = 2623;
+  const D7Device_DeleteStateBlock: u16 = 2624;
+  const D7Device_CreateStateBlock: u16 = 2625;
+  const D7Device_Load: u16 = 2626;
+  const D7Device_LightEnable: u16 = 2627;
+  const D7Device_GetLightEnable: u16 = 2628;
+  const D7Device_SetClipPlane: u16 = 2629;
+  const D7Device_GetClipPlane: u16 = 2630;
+  const D7Device_GetInfo: u16 = 2631;
+  const D7Corners_Lock: u16 = 2632;
+  const D7Corners_Unlock: u16 = 2633;
+  const D7Corners_ProcessVertices: u16 = 2634;
+  const D7Corners_GetVertexBufferDesc: u16 = 2635;
+  const D7Corners_Optimize: u16 = 2636;
+  const D7Corners_ProcessVerticesStrided: u16 = 2637;
   // WINSPOOL
-  const FIRST_WINSPOOL: u16 = 2581;
-  const EnumPrinters: u16 = 2581;
-  const OpenPrinter: u16 = 2582;
-  const ClosePrinter: u16 = 2583;
-  const DocumentProperties: u16 = 2584;
-  const GetDefaultPrinter: u16 = 2585;
+  const FIRST_WINSPOOL: u16 = 2638;
+  const EnumPrinters: u16 = 2638;
+  const OpenPrinter: u16 = 2639;
+  const ClosePrinter: u16 = 2640;
+  const DocumentProperties: u16 = 2641;
+  const GetDefaultPrinter: u16 = 2642;
   // MPR
-  const FIRST_MPR: u16 = 2586;
-  const WNetGetConnection: u16 = 2586;
+  const FIRST_MPR: u16 = 2643;
+  const WNetGetConnection: u16 = 2643;
   // MSACM32
-  const FIRST_MSACM32: u16 = 2587;
-  const acmGetVersion: u16 = 2587;
-  const acmMetrics: u16 = 2588;
-  const acmFormatSuggest: u16 = 2589;
-  const acmStreamOpen: u16 = 2590;
-  const acmStreamClose: u16 = 2591;
-  const acmStreamSize: u16 = 2592;
-  const acmStreamReset: u16 = 2593;
-  const acmStreamConvert: u16 = 2594;
-  const acmStreamPrepareHeader: u16 = 2595;
-  const acmStreamUnprepareHeader: u16 = 2596;
-  const acmDriverEnum: u16 = 2597;
-  const acmDriverOpen: u16 = 2598;
-  const acmDriverClose: u16 = 2599;
-  const acmFormatDetails: u16 = 2600;
-  const acmFormatTagDetails: u16 = 2601;
+  const FIRST_MSACM32: u16 = 2644;
+  const acmGetVersion: u16 = 2644;
+  const acmMetrics: u16 = 2645;
+  const acmFormatSuggest: u16 = 2646;
+  const acmStreamOpen: u16 = 2647;
+  const acmStreamClose: u16 = 2648;
+  const acmStreamSize: u16 = 2649;
+  const acmStreamReset: u16 = 2650;
+  const acmStreamConvert: u16 = 2651;
+  const acmStreamPrepareHeader: u16 = 2652;
+  const acmStreamUnprepareHeader: u16 = 2653;
+  const acmDriverEnum: u16 = 2654;
+  const acmDriverOpen: u16 = 2655;
+  const acmDriverClose: u16 = 2656;
+  const acmFormatDetails: u16 = 2657;
+  const acmFormatTagDetails: u16 = 2658;
   // MSVFW32
-  const FIRST_MSVFW32: u16 = 2602;
-  const MCIWndCreate: u16 = 2602;
-  const MCIWndRegisterClass: u16 = 2603;
-  const MCIWindow: u16 = 2604;
+  const FIRST_MSVFW32: u16 = 2659;
+  const MCIWndCreate: u16 = 2659;
+  const MCIWndRegisterClass: u16 = 2660;
+  const MCIWindow: u16 = 2661;
+  // D3DXOF
+  const FIRST_D3DXOF: u16 = 2662;
+  const DirectXFileCreate: u16 = 2662;
+  const XFile_CreateEnumObject: u16 = 2663;
+  const XFile_CreateSaveObject: u16 = 2664;
+  const XFile_RegisterTemplates: u16 = 2665;
+  const XList_GetNextDataObject: u16 = 2666;
+  const XList_GetDataObjectById: u16 = 2667;
+  const XList_GetDataObjectByName: u16 = 2668;
+  const XData_GetName: u16 = 2669;
+  const XData_GetId: u16 = 2670;
+  const XData_GetData: u16 = 2671;
+  const XData_GetType: u16 = 2672;
+  const XData_GetNextObject: u16 = 2673;
+  const XData_AddDataObject: u16 = 2674;
+  const XData_AddDataReference: u16 = 2675;
+  const XData_AddBinaryObject: u16 = 2676;
+  const XRef_GetName: u16 = 2677;
+  const XRef_GetId: u16 = 2678;
+  const XRef_Resolve: u16 = 2679;
 }

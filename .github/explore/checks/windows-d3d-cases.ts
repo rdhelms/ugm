@@ -4,42 +4,34 @@
 
 import { chance, joined, noise, words, type Argument, type Chance, type Program, type Sheet, type There } from './windows-program.ts';
 
-const f = (v: number): number => new Uint32Array(Float32Array.of(v).buffer)[0];
-const reals = (...v: number[]): Uint8Array => new Uint8Array(Float32Array.from(v).buffer);
+export const f = (v: number): number => new Uint32Array(Float32Array.of(v).buffer)[0];
+export const reals = (...v: number[]): Uint8Array => new Uint8Array(Float32Array.from(v).buffer);
 
 // The render states, the states of a stage of textures, and the forms of dots and corners, by the names of d3d8types.h.
-const RS = {
+export const RS = {
   ZENABLE: 7, FILLMODE: 8, SHADEMODE: 9, LINEPATTERN: 10, ZWRITEENABLE: 14, ALPHATESTENABLE: 15, LASTPIXEL: 16, SRCBLEND: 19, DESTBLEND: 20, CULLMODE: 22, ZFUNC: 23, ALPHAREF: 24, ALPHAFUNC: 25,
   DITHERENABLE: 26, ALPHABLENDENABLE: 27, FOGENABLE: 28, SPECULARENABLE: 29, FOGCOLOR: 34, FOGTABLEMODE: 35, FOGSTART: 36, FOGEND: 37, FOGDENSITY: 38, ZBIAS: 47, RANGEFOGENABLE: 48, STENCILENABLE: 52,
   STENCILFAIL: 53, STENCILZFAIL: 54, STENCILPASS: 55, STENCILFUNC: 56, STENCILREF: 57, STENCILMASK: 58, STENCILWRITEMASK: 59, TEXTUREFACTOR: 60, CLIPPING: 136, LIGHTING: 137, AMBIENT: 139, FOGVERTEXMODE: 140,
   COLORVERTEX: 141, LOCALVIEWER: 142, NORMALIZENORMALS: 143, DIFFUSESOURCE: 145, SPECULARSOURCE: 146, AMBIENTSOURCE: 147, EMISSIVESOURCE: 148, CLIPPLANEENABLE: 152, COLORWRITEENABLE: 168, BLENDOP: 171,
 } as const;
-const TS = {
+export const TS = {
   COLOROP: 1, COLORARG1: 2, COLORARG2: 3, ALPHAOP: 4, ALPHAARG1: 5, ALPHAARG2: 6, TEXCOORDINDEX: 11, ADDRESSU: 13, ADDRESSV: 14, BORDERCOLOR: 15, MAGFILTER: 16, MINFILTER: 17, MIPFILTER: 18, MIPMAPLODBIAS: 19,
   MAXMIPLEVEL: 20, TEXTURETRANSFORMFLAGS: 24, COLORARG0: 26, ALPHAARG0: 27, RESULTARG: 28,
 } as const;
-const [A8R8G8B8, X8R8G8B8, R5G6B5, X1R5G5B5, A1R5G5B5, A4R4G4B4, R3G3B2, A8, A8R3G3B2, X4R4G4B4, L8, A8L8, A4L4, D24S8, D16] = [21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 50, 51, 52, 75, 80];
-const [POINTS, LINES, LINE_STRIP, TRIANGLES, STRIP, FAN] = [1, 2, 3, 4, 5, 6];
-const [XYZ, XYZRHW, NORMAL, DIFFUSE, SPECULAR, TEX1, TEX2] = [2, 4, 0x10, 0x40, 0x80, 0x100, 0x200];
-const [VIEW, PROJECTION, TEXTURE0, WORLD] = [2, 3, 16, 256];
+export const [A8R8G8B8, X8R8G8B8, R5G6B5, X1R5G5B5, A1R5G5B5, A4R4G4B4, R3G3B2, A8, A8R3G3B2, X4R4G4B4, L8, A8L8, A4L4, D24S8, D16] = [21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 50, 51, 52, 75, 80];
+export const [POINTS, LINES, LINE_STRIP, TRIANGLES, STRIP, FAN] = [1, 2, 3, 4, 5, 6];
+export const [XYZ, XYZRHW, NORMAL, DIFFUSE, SPECULAR, TEX1, TEX2] = [2, 4, 0x10, 0x40, 0x80, 0x100, 0x200];
+export const [VIEW, PROJECTION, TEXTURE0, WORLD] = [2, 3, 16, 256];
 const MANAGED = 1;
 
-const SIDE = 48;
-export class On {
+export const SIDE = 48;
+// A program with a device of a version of Direct3D and a picture that it draws on.
+export abstract class Drawing {
   readonly p: Program;
-  readonly direct3d: There;
-  readonly device: There;
-  readonly window: There;
-  readonly made: There;
+  abstract readonly device: There;
+  abstract readonly kind: string;                          // the name that api.ugm has for the device
   private readonly methods = new Map<string, number>();
-  constructor(p: Program) {
-    this.p = p;
-    this.direct3d = p.call('Direct3DCreate8', 220);
-    this.window = p.call('CreateWindowExA', 0, 'STATIC', 'UGM', 0x90000000, 0, 0, 64, 64, 0, 0, 0, 0);
-    const at = p.space(4);
-    this.made = this.of('D3', this.direct3d, 'CreateDevice', 0, 1, this.window, 0x20, words(SIDE, SIDE, X8R8G8B8, 1, 0, 1, 0, 1, 1, D24S8, 0, 0, 0), at);
-    this.device = { at };
-  }
+  constructor(p: Program) { this.p = p; }
   // A call of a method of an object of a kind that api.ugm names.
   of(kind: string, object: There, name: string, ...args: Argument[]): There { return this.p.call(this.method(kind, object, name), object, ...args); }
   tells(kind: string, object: There, name: string, ...args: Argument[]): There { return this.p.value(this.method(kind, object, name), object, ...args); }
@@ -48,17 +40,38 @@ export class On {
     if (!this.methods.has(key)) this.methods.set(key, this.p.methods(object, this.p.methodsOf(kind)));
     return this.methods.get(key)! + 4 * this.p.placeOf(`${kind}_${name}`);
   }
-  do(name: string, ...args: Argument[]): There { return this.of('D3Device', this.device, name, ...args); }
-  tell(name: string, ...args: Argument[]): There { return this.tells('D3Device', this.device, name, ...args); }
+  do(name: string, ...args: Argument[]): There { return this.of(this.kind, this.device, name, ...args); }
+  tell(name: string, ...args: Argument[]): There { return this.tells(this.kind, this.device, name, ...args); }
   set(...states: [keyof typeof RS, number][]): void { for (const [name, v] of states) this.do('SetRenderState', RS[name], v); }
   stage(n: number, ...states: [keyof typeof TS, number][]): void { for (const [name, v] of states) this.do('SetTextureStageState', n, TS[name], v); }
   wipe(colour: number, z = 1, stencil = 0): void { this.do('Clear', 0, 0, 7, colour, f(z), stencil); }
   matrix(which: number, ...m: number[]): void { this.do('SetTransform', which, reals(...m)); }
+  release(object: There): There { return this.p.call(this.p.methods(object, 3) + 8, object); }
   // n figures of a kind, from corners of a form.
+  abstract draw(form: number, kind: number, n: number, corners: Uint8Array): void;
+  abstract texture(w: number, h: number, levels: number, form: number, dots: (level: number) => Uint8Array): There;
+  abstract shown(): void;                                  // tells every dot of the picture
+  abstract finish(): void;
+}
+export const cornersOf = (kind: number, n: number): number => [0, n, 2 * n, n + 1, 3 * n, n + 2, n + 2][kind];
+
+export class On extends Drawing {
+  readonly kind = 'D3Device';
+  readonly direct3d: There;
+  readonly device: There;
+  readonly window: There;
+  readonly made: There;
+  constructor(p: Program) {
+    super(p);
+    this.direct3d = p.call('Direct3DCreate8', 220);
+    this.window = p.call('CreateWindowExA', 0, 'STATIC', 'UGM', 0x90000000, 0, 0, 64, 64, 0, 0, 0, 0);
+    const at = p.space(4);
+    this.made = this.of('D3', this.direct3d, 'CreateDevice', 0, 1, this.window, 0x20, words(SIDE, SIDE, X8R8G8B8, 1, 0, 1, 0, 1, 1, D24S8, 0, 0, 0), at);
+    this.device = { at };
+  }
   draw(form: number, kind: number, n: number, corners: Uint8Array): void {
-    const count = [0, n, 2 * n, n + 1, 3 * n, n + 2, n + 2][kind];
     this.do('SetVertexShader', form);
-    this.tell('DrawPrimitiveUP', kind, n, corners, corners.length / count);
+    this.tell('DrawPrimitiveUP', kind, n, corners, corners.length / cornersOf(kind, n));
   }
   texture(w: number, h: number, levels: number, form: number, dots: (level: number) => Uint8Array): There {
     const at = this.p.space(4);
@@ -77,7 +90,6 @@ export class On {
     }
     this.of('D3Texture', texture, 'UnlockRect', level);
   }
-  // Tells every dot of the picture.
   shown(): void {
     const [target, image, locked] = [this.p.space(4), this.p.space(4), this.p.space(8)];
     this.do('GetRenderTarget', target);
@@ -89,7 +101,6 @@ export class On {
     this.release({ at: image });
     this.release({ at: target });
   }
-  release(object: There): There { return this.p.call(this.p.methods(object, 3) + 8, object); }
   finish(): void {
     this.release(this.device);
     this.release(this.direct3d);
@@ -100,9 +111,9 @@ export class On {
 // Numbers at random: multiples of 1/16 for places.
 const place = (c: Chance, most = SIDE): number => c.from(-4 * 16, (most + 4) * 16) / 16;
 const byte = (c: Chance): number => c.one([0, 255, c.below(256)]);
-const colour = (c: Chance): number => ((byte(c) << 24) | (byte(c) << 16) | (byte(c) << 8) | byte(c)) >>> 0;
-const corners = (n: number, corner: (i: number) => Uint8Array): Uint8Array => joined(...Array.from({ length: n }, (_, i) => corner(i)));
-const spot = (c: Chance, z = 0): Uint8Array => reals(place(c), place(c), z, 1);
+export const colour = (c: Chance): number => ((byte(c) << 24) | (byte(c) << 16) | (byte(c) << 8) | byte(c)) >>> 0;
+export const corners = (n: number, corner: (i: number) => Uint8Array): Uint8Array => joined(...Array.from({ length: n }, (_, i) => corner(i)));
+export const spot = (c: Chance, z = 0): Uint8Array => reals(place(c), place(c), z, 1);
 // Places at which no point lies between two dots; and whole ones, which programs mostly use.
 const aside = (c: Chance): Uint8Array => reals(place(c) + 1 / 32, place(c) + 1 / 64, 0, 1);
 const whole = (c: Chance): Uint8Array => reals(c.below(SIDE), c.below(SIDE), 0, 1);
@@ -112,15 +123,15 @@ const ends = (c: Chance, part: () => number): Uint8Array[] => {
   const [w, h] = c.one([[along, Math.min(by, along)], [Math.min(by, along), along]]);
   return [reals(x, y, 0, 1), reals(x < 24 ? x + w : x - w, y < 24 ? y + h : y - h, 0, 1)];
 };
-const LIT = XYZRHW | DIFFUSE;
+export const LIT = XYZRHW | DIFFUSE;
 
-type Draw = (on: On, c: Chance) => void;
-const pictures = (name: string, seed: number, n: number, ways: Record<string, Draw>): Sheet => ({
+export type Draw = (on: Drawing, c: Chance) => void;
+export const pictures = (name: string, seed: number, n: number, ways: Record<string, Draw>, begin: (p: Program) => Drawing = (p) => new On(p)): Sheet => ({
   name,
   make(p) {
     Object.entries(ways).forEach(([what, draw], w) => {
       for (let i = 0; i < n; i++) {
-        const on = new On(p);
+        const on = begin(p);
         on.wipe(0x203040);
         on.do('BeginScene');
         draw(on, chance(seed * 10000 + w * 100 + i));
@@ -133,7 +144,7 @@ const pictures = (name: string, seed: number, n: number, ways: Record<string, Dr
   },
 });
 
-const shapes = pictures('Direct3D: shapes', 1, 4, {
+export const SHAPES: Record<string, Draw> = {
   'triangles of one colour': (on, c) => { on.set(['SHADEMODE', 1], ['CULLMODE', 1]); on.draw(LIT, TRIANGLES, 3, corners(9, () => joined(spot(c), words(colour(c))))); },
   'a triangle whose corners have colours': (on, c) => { on.set(['CULLMODE', 1]); on.draw(LIT, TRIANGLES, 1, corners(3, () => joined(spot(c), words(colour(c))))); },
   'a strip': (on, c) => { on.set(['SHADEMODE', c.from(1, 2)], ['CULLMODE', c.from(1, 3)]); on.draw(LIT, STRIP, 4, corners(6, () => joined(spot(c), words(colour(c))))); },
@@ -155,12 +166,13 @@ const shapes = pictures('Direct3D: shapes', 1, 4, {
     on.do('SetVertexShader', LIT); on.tell('SetStreamSource', 0, { at: data }, 20); on.tell('SetIndices', { at: numbers }, 1);
     on.tell('DrawIndexedPrimitive', TRIANGLES, 0, 7, 3, 3); on.tell('DrawPrimitive', TRIANGLES, 2, 1);
   },
-});
+};
+const shapes = pictures('Direct3D: shapes', 1, 4, SHAPES);
 
 const BLENDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
-const OVER: [keyof typeof RS, number][] = [['ALPHABLENDENABLE', 1], ['SRCBLEND', 5], ['DESTBLEND', 6]];
-const some = (c: Chance, n: number, z = (): number => 0): Uint8Array => corners(3 * n, () => joined(spot(c, z()), words(colour(c))));
-const fragments = pictures('Direct3D: what becomes of a dot', 2, 5, {
+export const OVER: [keyof typeof RS, number][] = [['ALPHABLENDENABLE', 1], ['SRCBLEND', 5], ['DESTBLEND', 6]];
+export const some = (c: Chance, n: number, z = (): number => 0): Uint8Array => corners(3 * n, () => joined(spot(c, z()), words(colour(c))));
+export const FRAGMENTS: Record<string, Draw> = {
   'depths compared': (on, c) => { on.set(['CULLMODE', 1]); on.wipe(0x203040, 0.5); for (let i = 0; i < 4; i++) { on.set(['ZFUNC', i === 0 ? 8 : c.from(1, 8)], ['ZWRITEENABLE', c.one([0, 1, 1])]); on.draw(LIT, TRIANGLES, 1, some(c, 1, () => c.below(17) / 16)); } },
   'colours blended': (on, c) => { on.set(['CULLMODE', 1], ['ALPHABLENDENABLE', 1], ['SHADEMODE', 1]); for (let i = 0; i < 4; i++) { on.set(['SRCBLEND', c.one(BLENDS)], ['DESTBLEND', c.one(BLENDS.slice(0, 10))]); on.draw(LIT, TRIANGLES, 1, some(c, 1)); } },
   'operations of blending': (on, c) => { on.set(['CULLMODE', 1], ['ALPHABLENDENABLE', 1]); for (let i = 0; i < 4; i++) { on.set(['SRCBLEND', c.one([2, 5])], ['DESTBLEND', c.one([2, 6])], ['BLENDOP', c.from(1, 5)]); on.draw(LIT, TRIANGLES, 1, some(c, 1)); } },
@@ -185,19 +197,20 @@ const fragments = pictures('Direct3D: what becomes of a dot', 2, 5, {
     use(); show(); on.do('ApplyStateBlock', { at: block }); show();
   },
   'the second colour': (on, c) => { on.set(['CULLMODE', 1], ['SPECULARENABLE', 1]); on.draw(LIT | SPECULAR, TRIANGLES, 3, corners(9, () => joined(spot(c), words(colour(c), colour(c))))); },
-});
+};
+const fragments = pictures('Direct3D: what becomes of a dot', 2, 5, FRAGMENTS);
 
 // A projection that makes what is far away small: 60 degrees, from 1/2 to 20.
-const FAR = [1.7320508, 0, 0, 0, 0, 1.7320508, 0, 0, 0, 0, 20 / 19.5, 1, 0, 0, -10 / 19.5, 0];
+export const FAR = [1.7320508, 0, 0, 0, 0, 1.7320508, 0, 0, 0, 0, 20 / 19.5, 1, 0, 0, -10 / 19.5, 0];
 const distant = (c: Chance): Uint8Array => reals(c.from(-32, 32) / 16, c.from(-32, 32) / 16, c.from(8, 80) / 16);
-const FORMS: [number, number][] = [[A8R8G8B8, 4], [X8R8G8B8, 4], [R5G6B5, 2], [X1R5G5B5, 2], [A1R5G5B5, 2], [A4R4G4B4, 2], [A8, 1], [L8, 1], [A8L8, 2], [X4R4G4B4, 2], [0x31545844, 0.5], [0x33545844, 1], [0x35545844, 1]];
+export const FORMS: [number, number][] = [[A8R8G8B8, 4], [X8R8G8B8, 4], [R5G6B5, 2], [X1R5G5B5, 2], [A1R5G5B5, 2], [A4R4G4B4, 2], [A8, 1], [L8, 1], [A8L8, 2], [X4R4G4B4, 2], [0x31545844, 0.5], [0x33545844, 1], [0x35545844, 1]];
 // Places in a texture, none of which lies between two texels.
-const mapped = (c: Chance, most = 1): Uint8Array => reals(c.from(-16 * (most - 1), 16 * most) / 16 + 0.013, c.from(-16 * (most - 1), 16 * most) / 16 + 0.017);
-const sheet = (c: Chance, n: number, most = 1, w = (): number => 1): Uint8Array => corners(3 * n, () => joined(reals(place(c), place(c), 0, w()), words(colour(c)), mapped(c, most)));
-const square = (on: On, c: Chance, side = 8, form = FORMS[0]): There => { const t = on.texture(side, side, 1, form[0], () => noise(c.below(100000), side * side * form[1])); on.do('SetTexture', 0, t); return t; };
+export const mapped = (c: Chance, most = 1): Uint8Array => reals(c.from(-16 * (most - 1), 16 * most) / 16 + 0.013, c.from(-16 * (most - 1), 16 * most) / 16 + 0.017);
+export const sheet = (c: Chance, n: number, most = 1, w = (): number => 1): Uint8Array => corners(3 * n, () => joined(reals(place(c), place(c), 0, w()), words(colour(c)), mapped(c, most)));
+const square = (on: Drawing, c: Chance, side = 8, form = FORMS[0]): There => { const t = on.texture(side, side, 1, form[0], () => noise(c.below(100000), side * side * form[1])); on.do('SetTexture', 0, t); return t; };
 const OPS = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 24, 25, 26];
 const argument = (c: Chance): number => c.from(0, 3) | c.one([0, 0, 0x10, 0x20]);
-const textures = pictures('Direct3D: textures', 3, 5, {
+export const TEXTURES: Record<string, Draw> = {
   'texels as large dots': (on, c) => { on.set(['CULLMODE', 1]); on.stage(0, ['COLOROP', 2]); square(on, c); on.draw(LIT | TEX1, TRIANGLES, 2, sheet(c, 2)); },
   'an upright picture': (on, c) => { square(on, c, 32); if (c.below(2)) on.stage(0, ['MAGFILTER', 2], ['MINFILTER', 2]); on.set(...OVER); const [x, y] = [c.below(10) - c.one([0, 0.5]), c.below(10) - c.one([0, 0.5])]; on.draw(LIT | TEX1, FAN, 2, corners(4, (i) => { const [u, v] = [[0, 0], [1, 0], [1, 1], [0, 1]][i]; return joined(reals(x + u * 32, y + v * 32, 0, 1), words(0xFFFFFFFF), reals(u, v)); })); },
   'a picture turned and made larger': (on, c) => { square(on, c, 16); on.set(['CULLMODE', 1], ...OVER); const [turn, size] = [c.below(64) / 10, c.from(8, 48) / 32]; on.draw(LIT | TEX1, STRIP, 2, corners(4, (i) => { const [u, v] = [i & 1, i >> 1]; const [x, y] = [(u * 16 - 8) * size, (v * 16 - 8) * size]; return joined(reals(24 + x * Math.cos(turn) - y * Math.sin(turn), 24 + x * Math.sin(turn) + y * Math.cos(turn), 0, 1), words(0x80FFFFFF), reals(u, v)); })); },
@@ -212,7 +225,8 @@ const textures = pictures('Direct3D: textures', 3, 5, {
   'triangles seen at an angle': (on, c) => { on.set(['CULLMODE', 1], ['LIGHTING', 0]); on.matrix(PROJECTION, ...FAR); on.matrix(VIEW, 0.8, 0, 0.6, 0, 0, 1, 0, 0, -0.6, 0, 0.8, 0, 0, 0.25, 1, 1); on.matrix(WORLD, 1, 0, 0, 0, 0, 0.6, 0.8, 0, 0, -0.8, 0.6, 0, 0.5, 0, 0, 1); on.draw(XYZ | DIFFUSE, TRIANGLES, 4, corners(12, () => joined(distant(c), words(colour(c))))); },
   'places in a texture that a matrix moves': (on, c) => { on.set(['CULLMODE', 1], ['LIGHTING', 0]); on.stage(0, ['COLOROP', 2], ['TEXTURETRANSFORMFLAGS', 2]); on.matrix(TEXTURE0, 0.5, 0.25, 0, 0, -0.5, 1, 0, 0, c.below(9) / 8, 0.25, 1, 0, 0, 0, 0, 1); square(on, c); on.draw(XYZ | DIFFUSE | TEX1, TRIANGLES, 2, corners(6, () => joined(reals(c.from(-16, 16) / 16, c.from(-16, 16) / 16, 0.5), words(colour(c)), mapped(c)))); },
   'places in a texture that Direct3D counts': (on, c) => { on.set(['CULLMODE', 1], ['LIGHTING', 0], ['NORMALIZENORMALS', 1]); on.matrix(PROJECTION, ...FAR); on.stage(0, ['COLOROP', 2], ['TEXCOORDINDEX', c.from(1, 3) << 16], ['TEXTURETRANSFORMFLAGS', 2]); on.matrix(TEXTURE0, 0.5, 0, 0, 0, 0, 0.5, 0, 0, 0.125, 0, 1, 0, 0.5, 0.5, 0, 1); square(on, c); on.draw(XYZ | NORMAL, TRIANGLES, 2, corners(6, () => joined(distant(c), reals(c.from(-4, 4) / 4, c.from(-4, 4) / 4, -1)))); },
-});
+};
+const textures = pictures('Direct3D: textures', 3, 5, TEXTURES);
 const forms: Sheet = {
   name: 'Direct3D: forms of texels',
   make(p) {
@@ -232,7 +246,7 @@ const forms: Sheet = {
   },
 };
 
-const lights = pictures('Direct3D: light', 4, 8, {
+export const LIGHTS: Record<string, Draw> = {
   'light on corners': (on, c) => {
     const four = (): number[] => [c.below(256) / 255, c.below(256) / 255, c.below(256) / 255, 1];
     on.matrix(PROJECTION, ...FAR);
@@ -246,7 +260,8 @@ const lights = pictures('Direct3D: light', 4, 8, {
     on.draw(XYZ | NORMAL | DIFFUSE | SPECULAR, TRIANGLES, 4, corners(12, () => joined(distant(c), reals(c.from(-4, 4) / 4, c.from(-4, 4) / 4, -c.from(1, 4) / 4), words(colour(c), colour(c)))));
   },
   'fog by the distance of corners': (on, c) => { on.matrix(PROJECTION, ...FAR); on.set(['CULLMODE', 1], ['LIGHTING', 0], ['FOGENABLE', 1], ['FOGCOLOR', 0x80FF], [c.one(['FOGVERTEXMODE', 'FOGTABLEMODE'] as const), c.from(1, 3)], ['FOGSTART', f(1)], ['FOGEND', f(5)], ['FOGDENSITY', f(0.25)], ['RANGEFOGENABLE', c.below(2)]); on.draw(XYZ | DIFFUSE, TRIANGLES, 3, corners(9, () => joined(distant(c), words(colour(c))))); },
-});
+};
+const lights = pictures('Direct3D: light', 4, 8, LIGHTS);
 
 const kept: Sheet = {
   name: 'Direct3D: what a program is told',
