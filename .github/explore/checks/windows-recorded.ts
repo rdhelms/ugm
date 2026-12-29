@@ -23,11 +23,12 @@ const ENDED = 4n;
 export const resultsOf = (p: Program, told: Uint8Array): (string | null)[] =>
   p.cases.map(({ from, to, tidy }) => (to > told.length ? null : sha256(tidy ? tidy(told.slice(from, to)) : told.slice(from, to)).slice(0, 16)));
 
-// A machine that runs such programs: it gives what a program told.
-export async function windows(env: CheckEnv): Promise<{ run(p: Program): Uint8Array; known: Map<string, string> }> {
-  const m = wasm(elaborate(await Promise.all(SOURCES.map(async (file) => ({ file, text: await env.text(file) }))), 'windows_pc')) as WasmMachine;
+// A machine that runs such programs, with these fonts: it gives what a program told.
+export async function windows(env: Pick<CheckEnv, 'text'>, root = 'windows_pc', fonts?: Uint8Array): Promise<{ run(p: Program): Uint8Array; known: Map<string, string> }> {
+  const m = wasm(elaborate(await Promise.all(SOURCES.map(async (file) => ({ file, text: await env.text(file) }))), root)) as WasmMachine;
   const cell = (name: string, at: number): number => Number(m.memValue(m.memSlot(name), at));
   const bytes = (name: string, at: number, n: number): Uint8Array => Uint8Array.from({ length: n }, (_, i) => cell(name, at + i));
+  if (fonts) m.writeMemory(m.memSlot('font'), Uint32Array.from(fonts), 0);
   const waiting = m.held();
   return {
     known: libraries(await env.text('machines/windows-pc/api.ugm')),

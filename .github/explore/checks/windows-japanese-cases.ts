@@ -50,11 +50,17 @@ const pages: Sheet = {
   },
 };
 
-const LETTERS = [0, 1, 0x20, 0x21, 0x22, 0x25, 0x30, 0x32, 0x33, 0x4E, 0x65, 0x72, 0x88, 0x9F, 0xE0, 0xF9, 0xFA, 0xFF];
+const KIND_FIRSTS = [0x81, 0x82, 0x83, 0x84, 0x87, 0x88, 0x89, 0x90, 0x98, 0x99, 0x9F, 0xE0, 0xEA, 0xED, 0xEE, 0xFA, 0xFC];
 const kinds: Sheet = {
   name: 'letters of Japanese',
   make(p) {
-    for (const kind of [1, 2, 3]) for (const n of LETTERS) { p.value('GetStringTypeW', kind, row(n), 256, p.tell(512)); p.end(`GetStringTypeW ${kind}, letters ${n.toString(16)}`); }
+    // Of the letters that code page 932 has; Windows knows of more letters than those since.
+    for (const first of KIND_FIRSTS) {
+      const letters = p.space(512);
+      const n = p.call('MultiByteToWideChar', PAGE, 0, Uint8Array.from(SECONDS.flatMap((b) => [first, b])), SECONDS.length * 2, letters, 256);
+      for (const kind of [1, 3]) p.value('GetStringTypeW', kind, letters, n, p.tell(512));
+      p.end(`GetStringTypeW, letters after the first byte ${first.toString(16)}`);
+    }
     for (const [how, name] of [[0x100, 'small letters'], [0x200, 'capitals'], [0x100000, 'hiragana'], [0x200000, 'katakana']] as const) {
       for (const n of [0, 0x30, 0xFF]) { p.value('LCMapStringW', JAPAN, how, row(n, n === 0 ? 1 : 0), n === 0 ? 255 : 256, p.tell(512), 256); p.end(`LCMapStringW, ${name}, letters ${n.toString(16)}`); }
     }
@@ -146,15 +152,11 @@ const fonts: Sheet = {
   name: 'fonts of Japanese',
   make(p) {
     const dc = p.call('CreateCompatibleDC', 0);
-    const gothic = [0x82, 0x6C, 0x82, 0x72, 0x20]; // "ＭＳ "
-    const NAMES: [string, number[]][] = [
-      ['MS Gothic', [...gothic, 0x83, 0x53, 0x83, 0x56, 0x83, 0x62, 0x83, 0x4E]], ['MS PGothic', [...gothic, 0x82, 0x6F, 0x83, 0x53, 0x83, 0x56, 0x83, 0x62, 0x83, 0x4E]],
-      ['MS UI Gothic', [...'MS UI Gothic'].map((c) => c.charCodeAt(0))], ['no name', []],
-    ];
     const some = [t('日本語 ABC'), t('ｱﾞ１、a.i'), t('Every ア～ソ!')];
-    for (const [name, bytes] of NAMES) for (const [high, heavy] of [[-12, 400], [16, 400], [12, 700], [-16, 400], [-13, 400], [24, 400], [-24, 700]]) {
+    for (const face of ['MS Gothic', 'MS PGothic', 'MS UI Gothic', '']) for (const [high, heavy] of [[-12, 400], [16, 400], [12, 700], [-16, 400], [-13, 400], [24, 400], [-24, 700]]) {
       const at = p.space(60);
-      p.put(at, joined(words(high, 0, 0, 0, heavy), Uint8Array.from([0, 0, 0, 128, 0, 0, 0, 0, ...bytes, 0])));
+      p.put(at, joined(words(high, 0, 0, 0, heavy), Uint8Array.from([0, 0, 0, 128, 0, 0, 0, 0]), t(face)));
+      const name = face || 'no name';
       const font = p.call('CreateFontIndirectA', at);
       const before = p.call('SelectObject', dc, font);
       p.value('GetTextMetricsA', dc, p.tell(56));
@@ -177,5 +179,6 @@ const fonts: Sheet = {
   },
 };
 
+// For a computer that has Japanese fonts, as UGM's of Japan has.
 export const FONTS: Sheet = fonts;
 export const JAPANESE: Sheet[] = [pages, kinds, pairs];
