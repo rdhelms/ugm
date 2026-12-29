@@ -39,12 +39,20 @@ extend windows_pc {
   const C_GAUDIO: u32 = 29;
   const C_GWINDOW: u32 = 30;
   const C_MPORT: u32 = 31;             // music.ugm
-  const C_KINDS: u32 = 32;
+  const C_D7: u32 = 32;                // direct3d7.ugm
+  const C_D7DEVICE: u32 = 33;
+  const C_D7CORNERS: u32 = 34;
+  const C_XFILE: u32 = 35;             // model-files.ugm
+  const C_XLIST: u32 = 36;
+  const C_XDATA: u32 = 37;
+  const C_XREF: u32 = 38;
+  const C_KINDS: u32 = 39;
   const C_FIRST: u16[C_KINDS] = [0, DDraw_Compact, DDraw_Compact, Surface_AddAttachedSurface, Clipper_GetClipList, Palette_GetCaps, DSound_CreateSoundBuffer, Sound_GetCaps, Notify_SetNotificationPositions, DInput_CreateDevice, Device_GetCapabilities,
     D3_RegisterSoftwareDevice, D3Device_TestCooperativeLevel, D3Texture_GetDevice, D3Surface_GetDevice, D3Buffer_GetDevice, D3Buffer_GetDevice,
     MLoad_GetObject, MPerf_Init, MSeg_GetLength, MState_GetRepeats, MPath_GetObjectInPath, MObj_GetDescriptor, Music_EnumPort,
-    Graph_AddFilter, GControl_GetTypeInfoCount, GEvent_GetTypeInfoCount, GSeek_GetCapabilities, GPlace_GetTypeInfoCount, GAudio_GetTypeInfoCount, GWindow_GetTypeInfoCount, MPort_PlayBuffer];
-  const C_COUNT: u8[C_KINDS] = [0, 27, 27, 46, 6, 4, 9, 21, 1, 7, 24, 13, 94, 16, 8, 11, 11, 12, 50, 28, 7, 4, 3, 10, 15, 13, 13, 17, 15, 8, 43, 17];
+    Graph_AddFilter, GControl_GetTypeInfoCount, GEvent_GetTypeInfoCount, GSeek_GetCapabilities, GPlace_GetTypeInfoCount, GAudio_GetTypeInfoCount, GWindow_GetTypeInfoCount, MPort_PlayBuffer, D7_EnumDevices, D7Device_GetCaps, D7Corners_Lock,
+    XFile_CreateEnumObject, XList_GetNextDataObject, XData_GetName, XRef_GetName];
+  const C_COUNT: u8[C_KINDS] = [0, 27, 27, 46, 6, 4, 9, 21, 1, 7, 24, 13, 94, 16, 8, 11, 11, 12, 50, 28, 7, 4, 3, 10, 15, 13, 13, 17, 15, 8, 43, 17, 5, 46, 6, 3, 3, 8, 3];
   mem c_table: u32[C_KINDS];           // where the table of a kind lies, once one was made
   // The words of an object:
   const C_KIND: u32 = 4;
@@ -70,7 +78,7 @@ extend windows_pc {
   const SURFACE_7: u32 = 0x06675A80;
   const DDRAW_4: u32 = 0x9C59509A;
   const DDRAW_7: u32 = 0x15E65EC0;
-  const C_BYTES: u32 = 64;
+  const C_BYTES: u32 = 96;             // direct3d7.ugm has more of a surface
   proc make_com(kind: u32) {           // got: its address
     if c_table[kind] == 0 {
       let n: u32 = zext(C_COUNT[kind], 32);
@@ -96,7 +104,14 @@ extend windows_pc {
   fn bmp(s: u32) -> u32 { return g32(s + C_A); }
   fn first_version(s: u32) -> u32 { return s == 0 || g32(s + S_OF) == 0 ? s : g32(s + S_OF); }
 
+  // A version of a surface is not used any more: the surface stays as long as one of them is.
+  proc surface_left(c: u32) {
+    var v: u32 = first_version(c);
+    for i: u32 in 0..8 { if v != 0 { if g32(v + C_REFS) != 0 { return; } v = g32(v + S_MORE); } }
+    drop_com(first_version(c), C_SURFACE);
+  }
   proc com_call() {
+    if d7_left_n != 0 { drop_left(); }
     // The levels of a texture are used as long as it is.
     let c: u32 = g32(arg(0) + C_KIND) == C_D3SURFACE ? texture_of(arg(0)) : (is_graph(g32(arg(0) + C_KIND)) == 1 ? graph_of(arg(0)) : arg(0));
     let kind: u32 = g32(c + C_KIND);
@@ -109,10 +124,7 @@ extend windows_pc {
         give(n);
         if n != 0 { return; }
         if kind == C_SURFACE {
-          // It stays as long as one of its versions is used.
-          var v: u32 = first_version(c);
-          for i: u32 in 0..8 { if v != 0 { if g32(v + C_REFS) != 0 { return; } v = g32(v + S_MORE); } }
-          drop_com(first_version(c), kind);
+          surface_left(c);
         } else {
           drop_com(c, kind);
         }
@@ -131,6 +143,14 @@ extend windows_pc {
           0xB0210783 => { to = C_NOTIFY; }
           0x89521360 | 0x89521361 | 0x5944E662 | 0x5944E663 | 0x5944E680 | 0x5944E681 | 0x9A4CB684 | 0x9A4CB685 | 0xBF798030 | 0xBF798031 => { to = C_DINPUT; }
           0x5944E682 | 0x5944E683 | 0x57D7C6BC | 0x57D7C6BD | 0x54D41080 | 0x54D41081 => { to = C_DEVICE; }
+          0x3D82AB40 => { to = C_XFILE; }
+          0x3D82AB41 => { to = C_XLIST; }
+          0x3D82AB43 => { to = kind == C_XDATA || kind == C_XREF ? kind : 0; }
+          0x3D82AB44 => { to = C_XDATA; }
+          0x3D82AB45 => { to = C_XREF; }
+          0xF5049E77 => { to = C_D7; }
+          0xF5049E79 => { to = C_D7DEVICE; }
+          0xF5049E7D => { to = C_D7CORNERS; }
           0x1DD9E8DA => { to = C_DIRECT3D; }
           0x7385E5DF => { to = C_D3DEVICE; }
           0x1B36BB7B => { to = kind == C_D3TEXTURE || kind == C_D3CORNERS || kind == C_D3NUMBERS ? kind : 0; }
@@ -155,7 +175,8 @@ extend windows_pc {
           give(0);
           return;
         }
-        let same: u1 = to == kind || (kind == C_DDRAW1 && to == C_DDRAW) || (kind == C_DDRAW && to == C_DDRAW1);
+        let ddraw_n: u1 = kind == C_DDRAW1 || kind == C_DDRAW || kind == C_D7;
+        let same: u1 = to == kind || (ddraw_n == 1 && (to == C_DDRAW1 || to == C_DDRAW || to == C_D7));
         if to == 0 || (same == 0 && !(kind == C_SOUND && to == C_NOTIFY) && !(kind == C_MSEGMENT && to == C_MOBJECT)) { p32(arg(2), 0); give(E_NO_INTERFACE); return; }
         if id != 0 && kind == C_SURFACE {
           var v: u32 = first_version(c);
@@ -185,6 +206,8 @@ extend windows_pc {
   }
   proc drop_com(c: u32, kind: u32) {
     if kind == C_D3DEVICE { drop_device(c); return; }
+    if kind >= C_XFILE { drop_model(c, kind); return; }
+    if kind >= C_D7 { drop_direct3d7(c, kind); return; }
     if kind == C_GRAPH { drop_graph(c); return; }
     if kind >= C_MLOADER { drop_music(c, kind); return; }
     if kind >= C_DIRECT3D { drop_direct3d(c, kind); return; }
@@ -193,15 +216,26 @@ extend windows_pc {
         let i: u32 = bmp(c);
         // The others of its ring go with it.
         var s: u32 = c;
+        var last: u32 = c;
         if g32(c + S_CAPS)[9] == 1 { restore_flips(c); dd_first = 0; }
-        for n: u32 in 0..8 {
+        for n: u32 in 0..16 {
           if s != 0 {
             let more: u32 = g32(s + S_NEXT);
+            let deep: u32 = g32(s + S_DEEP);
+            drop_twin(s);
+            if deep != 0 && g32(s + S_CAPS)[17] == 1 { p32(deep + S_DEEP, 0); }        // depths, and what they belonged to
+            else if deep != 0 {
+              // Depths that nothing else uses go too.
+              p32(deep + S_DEEP, 0);
+              p32(deep + C_REFS, g32(deep + C_REFS) - 1);
+              if g32(deep + C_REFS) == 0 { last = deep; }
+            }
             let b: u32 = bmp(s);
             if b != SCREEN && b != 0 { delete_object(object_handle(b)); }
             var v: u32 = s;
             for j: u32 in 0..8 { if v != 0 { let next_v: u32 = g32(v + S_MORE); free_block_at(v); v = next_v; } }
             s = more == c ? 0 : more;
+            if s == 0 && last != c { s = last; last = c; }
           }
         }
         return;
@@ -251,6 +285,8 @@ extend windows_pc {
     } else if call < Surface_AddAttachedSurface {
       ddraw_call();
     } else if call < Clipper_GetClipList {
+      settle_surfaces();
+      if got == 1 { return; }
       if call == Surface_Blt || call == Surface_BltFast || call == Surface_Flip || call == Surface_Lock { surface_draw(); } else { surface_other(); }
     } else {
       palette_call();
@@ -293,13 +329,16 @@ extend windows_pc {
           if p != 0 {
             let n: u32 = g32(p);
             for l: u32 in 1..96 { if (l << 2) < n { p32(p + (l << 2), 0); } }
-            p32(p + 4, 0x84408640);
+            p32(p + 4, 0x84408641);
             p32(p + 8, 0x20001000);
             p32(p + 12, 0x2200);
             p32(p + 16, 0xC0);
+            p32(p + 56, 0x700);
             p32(p + 60, 16777216);
             p32(p + 64, 16777216);
-            if n >= 108 { p32(p + 104, 0x40 | 0x200 | 0x4 | 0x8 | 0x10 | 0x20 | 0x800 | 0x4000); }
+            // The kinds of surface: old programs read them in the middle, newer ones at the end.
+            if n >= 108 { p32(p + 104, 0x427A7C); }
+            if n >= 380 { p32(p + n - 16, 0x427A7C); }
           }
         }
         give(0);
@@ -380,9 +419,10 @@ extend windows_pc {
     let q: u32 = bmp(s) << 3;
     let n: u32 = g32(p);
     p32(p + 4, 0x100F);
-    p32(p + 8, o[q + B_H]);
-    p32(p + 12, o[q + B_W]);
+    p32(p + 8, surface_h(s));
+    p32(p + 12, surface_w(s));
     p32(p + 16, o[q + B_PITCH]);
+    if g32(s + S_W) != 0 { p32(p + 4, 0x81007); p32(p + 16, o[q + B_PITCH] * o[q + B_H]); }
     p32(p + 20, 0);
     p32(p + 24, 0);
     p32(p + 28, 0);
@@ -390,8 +430,16 @@ extend windows_pc {
     p32(p + 36, 0);
     for i: u32 in 0..8 { p32(p + 40 + (i << 2), 0); }
     if g32(s + S_FLAGS)[0] == 1 { p32(p + 4, 0x1100F); p32(p + 64, g32(s + S_KEY)); p32(p + 68, g32(s + S_KEY)); }
-    describe_dots(p + 72, o[q + B_BITS]);
+    if g32(s + S_FORM) != 0 { describe_form(p + 72, g32(s + S_FORM)); } else { describe_dots(p + 72, o[q + B_BITS]); }
     p32(p + 104, g32(s + S_CAPS));
+    if g32(s + S_CAPS)[22] == 1 {
+      // How many levels there are from this one on.
+      var l: u32 = s;
+      var levels: u32 = 0;
+      for i: u32 in 0..12 { if l != 0 { levels = levels + 1; l = g32(l + S_NEXT); } }
+      p32(p + 4, g32(p + 4) | 0x20000);
+      p32(p + 24, levels);
+    }
     if n >= 124 { for i: u32 in 0..4 { p32(p + 108 + (i << 2), 0); } }
   }
   // The dots that a program describes at p: bits a dot, with F565.
@@ -408,18 +456,31 @@ extend windows_pc {
     let first: u1 = caps_n[9];
     let backs: u32 = has[5] == 1 ? min(g32(p + 20), 4) : 0;
     let mode_bits: u32 = o[(SCREEN << 3) + B_BITS];
-    let w: u32 = first == 1 ? screen_w : (has[2] == 1 ? g32(p + 12) : screen_w);
-    let h: u32 = first == 1 ? screen_h : (has[1] == 1 ? g32(p + 8) : screen_h);
-    let bits: u32 = first == 0 && has[12] == 1 ? dots_kind(p + 72) : mode_bits;
-    if caps_n[17] == 1 && first == 0 { p32(arg(2), 0); give(0x88760233); return; }      // no memory for depths
+    var w: u32 = first == 1 ? screen_w : (has[2] == 1 ? g32(p + 12) : screen_w);
+    var h: u32 = first == 1 ? screen_h : (has[1] == 1 ? g32(p + 8) : screen_h);
+    let managed: u1 = first == 0 && g32(p) >= 124 && (g32(p + 108) & 0x20010) != 0;   // Direct3D says where it is
+    // A form that Direct3D has. The first versions tell only the bits that depths have.
+    let depths: u1 = first == 0 && caps_n[17] == 1;
+    let form: u32 = first == 1 ? 0 : (depths == 1 && has[6] == 1 ? (g32(p + 24) == 16 ? 80 : (g32(p + 24) == 24 ? 77 : 71)) : (has[12] == 1 ? form_told(p + 72) : 0));
+    let in_squares: u1 = squares(form);
+    if (depths == 1 && is_deep(form) == 0) || (form > 255 && in_squares == 0) { p32(arg(2), 0); give(0x88760091); return; }
+    let bits: u32 = in_squares == 1 ? 8 : (depths == 1 ? form_size(form) : (first == 0 && has[12] == 1 ? dots_kind(p + 72) : mode_bits));
+    // A texture's smaller levels: as many as are asked for, or all down to one dot.
+    var levels: u32 = 0;
+    if caps_n[12] == 1 && caps_n[22] == 1 && backs == 0 {
+      levels = has[17] == 1 && g32(p + 24) != 0 ? g32(p + 24) - 1 : 11;
+      for i: u32 in 0..12 { if i <= levels && (max(w, h) >> i) <= 1 { levels = i; } }
+    }
     var before: u32 = 0;
     var top: u32 = 0;
-    for n: u32 in 0..5 {
-      if n <= backs {
+    for n: u32 in 0..12 {
+      if n <= backs + levels {
+        if n != 0 && levels != 0 { w = max(w >> 1, 1); h = max(h >> 1, 1); }
         make_com(C_SURFACE);
         let s: u32 = got;
         if n == 0 { top = s; } else { p32(before + S_NEXT, s); }
         before = s;
+        p32(s + S_FORM, form);
         p32(s + S_DDRAW, arg(0));
         let version: u32 = g32(arg(0) + C_KIND) == C_DDRAW1 ? 0 : g32(arg(0) + C_A);
         p32(s + S_VERSION, version == DDRAW_4 ? SURFACE_4 : (version == DDRAW_7 ? SURFACE_7 : SURFACE_1));
@@ -438,11 +499,13 @@ extend windows_pc {
             o[q + B_FLAGS] = 0;
             o[q + B_PAL] = 0;
           } else {
-            make_bitmap(w, h, bits, 32);
+            // Of dots in squares, a row is that of four rows of dots.
+            if in_squares == 1 { p32(s + S_W, w); p32(s + S_H, h); make_bitmap(((w + 3) >> 2) * (form_size(form) << 1), (h + 3) >> 2, 8, 32); }
+            else { make_bitmap(w, h, bits, 32); }
           }
           if got == 0 { p32(arg(2), 0); give(0x8876017C); return; }
           p32(s + C_A, object_at(got));
-          p32(s + S_CAPS, backs != 0 ? 0x10004018 | (n == 1 ? 4 : 0) : (caps_n & 0xFFFFFDFF) | 0x40 | (caps_n[11] == 1 ? 0 : 0x10004000));
+          p32(s + S_CAPS, backs != 0 ? 0x10004018 | (caps_n & 0x2000) | (n == 1 ? 4 : 0) : (caps_n & 0xFFFFFDFF) | (caps_n[12] == 1 || depths == 1 ? 0 : 0x40) | (caps_n[11] == 1 ? 0 : (managed == 1 ? 0x800 : 0x10004000)));
           if (bits & 0xFF) == 8 { let q: u32 = bmp(s) << 3; o[q + B_PAL] = o[(SCREEN << 3) + B_PAL]; }
         }
         if n == 0 && has[16] == 1 { p32(s + S_KEY, g32(p + 64)); p32(s + S_FLAGS, 1); }
@@ -491,13 +554,14 @@ extend windows_pc {
             let a: u32 = o[q + B_AT];
             o[q + B_AT] = o[(bmp(other) << 3) + B_AT];
             o[(bmp(other) << 3) + B_AT] = a;
+            change_twins(s, other);
           } else {
             let a: u32 = o[q + B_AT];
             var c: u32 = s;
             for n: u32 in 0..8 {
               if c != 0 {
                 let d: u32 = g32(c + S_NEXT);
-                if d == s || d == 0 { o[(bmp(c) << 3) + B_AT] = a; c = 0; } else { o[(bmp(c) << 3) + B_AT] = o[(bmp(d) << 3) + B_AT]; c = d; }
+                if d == s || d == 0 { o[(bmp(c) << 3) + B_AT] = a; c = 0; } else { o[(bmp(c) << 3) + B_AT] = o[(bmp(d) << 3) + B_AT]; change_twins(c, d); c = d; }
               }
             }
           }
@@ -539,7 +603,7 @@ extend windows_pc {
           add_job(PATCOPY, to, x, y, w, h, 0x80000000 | (g32(fx + 80) & 0x7FFFFFFF));
           return;
         }
-        if fast == 0 && how[25] == 1 { return; }               // a depth's fill
+        if fast == 0 && how[25] == 1 { add_job(PATCOPY, to, x, y, w, h, 0x80000000 | (g32(fx + 80) & 0x7FFFFFFF)); return; }         // depths
         var code: u32 = SRCCOPY;
         if fast == 0 && how[17] == 1 { code = (g32(fx + 8) >> 16) & 0xFF; }
         if from == 0 {
@@ -578,7 +642,7 @@ extend windows_pc {
         give(0);
       }
       Surface_GetAttachedSurface => {
-        let n: u32 = g32(s + S_NEXT);
+        let n: u32 = g32(arg(1))[17] == 1 ? g32(s + S_DEEP) : g32(s + S_NEXT);
         if n == 0 { p32(arg(2), 0); give(0x887600FF); return; }
         p32(n + C_REFS, g32(n + C_REFS) + 1);
         p32(arg(2), n);
@@ -587,9 +651,22 @@ extend windows_pc {
       Surface_AddAttachedSurface => {
         let other: u32 = first_version(arg(1));
         if g32(other + S_CAPS)[17] == 0 { p32(s + S_NEXT, other); p32(other + S_NEXT, s); }
+        else if g32(s + S_DEEP) == 0 { p32(s + S_DEEP, other); p32(other + S_DEEP, s); p32(other + C_REFS, g32(other + C_REFS) + 1); }
         give(0);
       }
-      Surface_DeleteAttachedSurface => { p32(s + S_NEXT, 0); give(0); }
+      Surface_DeleteAttachedSurface => {
+        let deep: u32 = g32(s + S_DEEP);
+        if deep != 0 && (arg(2) == 0 || first_version(arg(2)) == deep) {
+          p32(s + S_DEEP, 0);
+          p32(deep + S_DEEP, 0);
+          p32(deep + C_REFS, g32(deep + C_REFS) - 1);
+          give(0);
+          if g32(deep + C_REFS) == 0 { drop_com(deep, C_SURFACE); }
+          return;
+        }
+        p32(s + S_NEXT, 0);
+        give(0);
+      }
       Surface_GetCaps => { p32(arg(1), g32(s + S_CAPS)); give(0); }
       Surface_GetClipper => { p32(arg(1), g32(s + S_CLIP)); give(g32(s + S_CLIP) == 0 ? 0x887600CD : 0); }
       Surface_SetClipper => { p32(s + S_CLIP, arg(1)); if arg(1) != 0 { p32(arg(1) + C_REFS, g32(arg(1) + C_REFS) + 1); } give(0); }
@@ -637,7 +714,7 @@ extend windows_pc {
         }
         give(0);
       }
-      Surface_GetPixelFormat => { describe_dots(arg(1), o[q + B_BITS]); give(0); }
+      Surface_GetPixelFormat => { if g32(s + S_FORM) != 0 { describe_form(arg(1), g32(s + S_FORM)); } else { describe_dots(arg(1), o[q + B_BITS]); } give(0); }
       Surface_GetSurfaceDesc => { describe_surface(arg(1), s); give(0); }
       Surface_GetDDInterface => { p32(arg(1), g32(s + S_DDRAW)); give(0); }
       Surface_EnumAttachedSurfaces | Surface_EnumOverlayZOrders => { give(0); }

@@ -44,6 +44,8 @@ extend windows_pc {
       gl_call();
     } else if call < FIRST_WINSPOOL {
       direct3d_call();
+    } else if call >= FIRST_D3DXOF {
+      model_file_call();
     } else if call >= FIRST_MSVFW32 {
       media_window_call();
     } else if call >= FIRST_MSACM32 {

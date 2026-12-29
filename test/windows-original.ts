@@ -1,6 +1,6 @@
-// Runs the programs of checks/windows-cases.ts, checks/windows-gl-cases.ts and checks/windows-d3d-cases.ts on Microsoft's Windows, on a
-// computer that has it: `node test/windows-original.ts` requires of every case the result that checks/windows-results.ts,
-// checks/windows-gl-results.ts or checks/windows-d3d-results.ts has, and `node test/windows-original.ts FOLDER` writes what each
+// Runs the programs of checks/windows-cases.ts, windows-gl-cases.ts, windows-d3d-cases.ts and windows-d3d7-cases.ts on Microsoft's
+// Windows, on a computer that has it: `node test/windows-original.ts` requires of every case the result that the file of results with
+// the same name has (checks/windows-results.ts and so on), and `node test/windows-original.ts FOLDER` writes what each
 // program tells to a file of FOLDER instead, and those results to files of FOLDER with these names.
 
 import { execFileSync } from 'node:child_process';
@@ -9,6 +9,8 @@ import { release, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { program, SHEETS } from '../checks/windows-cases.ts';
+import { DIRECT3D7 } from '../checks/windows-d3d7-cases.ts';
+import { TOLD as DIRECT3D7_TOLD } from '../checks/windows-d3d7-results.ts';
 import { DIRECT3D } from '../checks/windows-d3d-cases.ts';
 import { TOLD as DIRECT3D_TOLD } from '../checks/windows-d3d-results.ts';
 import { OPENGL } from '../checks/windows-gl-cases.ts';
@@ -52,8 +54,8 @@ for (const sheet of [...SHEETS, FONTS]) {
   });
   results[sheet.name] = resultsOf(is.p, is.told);
 }
-const PICTURES = [['gl', OPENGL, OPENGL_TOLD], ['d3d', DIRECT3D, DIRECT3D_TOLD]] as const;
-const pictures: Record<string, Record<string, string[]>> = { gl: {}, d3d: {} };
+const PICTURES = [['gl', OPENGL, OPENGL_TOLD], ['d3d', DIRECT3D, DIRECT3D_TOLD], ['d3d7', DIRECT3D7, DIRECT3D7_TOLD]] as const;
+const pictures: Record<string, Record<string, string[]>> = { gl: {}, d3d: {}, d3d7: {} };
 for (const [api, sheets, kept] of PICTURES) for (const sheet of sheets) {
   const is = await told(sheet, async (p, told) => {
     const [got, before] = [lessened(p, told), lessened(p, await toldOnWindows(p, kept[sheet.name]))];

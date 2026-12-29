@@ -14,7 +14,7 @@ import { RESULTS } from './windows-results.ts';
 
 export const SOURCES = [
   'webassembly/float', 'lua/elementary', 'deflate/inflate', 'x86/x86', 'adpcm/adpcm', 'mp3/mp3', 'midi-module/midi-module', ...['windows-pc', 'memory', 'calls', 'files', 'loader', 'base', 'storage', 'texts', 'windows', 'messages', 'user', 'objects', 'blitter', 'shapes', 'fonts', 'draw', 'screen',
-    'dialogs', 'menus', 'directx', 'audio', 'music', 'media', 'media-calls', 'others', 'hooks', 'images', 'crt', 'crt-texts', 'crt-pairs', 'letters', 'crt-numbers', 'crt-reals', 'crt-files', 'crt-time', 'api', 'gl-lists', 'gl', 'direct3d', 'direct3d-draw', 'gl-shapes', 'raster', 'gl-textures', 'gl-windows', 'gl-curves', 'glu'].map((f) => `windows-pc/${f}`),
+    'dialogs', 'menus', 'directx', 'direct3d7', 'model-files', 'audio', 'music', 'media', 'media-calls', 'others', 'hooks', 'images', 'crt', 'crt-texts', 'crt-pairs', 'letters', 'crt-numbers', 'crt-reals', 'crt-files', 'crt-time', 'api', 'gl-lists', 'gl', 'direct3d', 'direct3d-draw', 'gl-shapes', 'raster', 'gl-textures', 'gl-windows', 'gl-curves', 'glu'].map((f) => `windows-pc/${f}`),
 ].map((f) => `machines/${f}.ugm`);
 const [TICKS_MS, STEP_MS, LONGEST_MS] = [3200, 5, 2000];
 const ENDED = 4n;

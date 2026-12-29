@@ -10,7 +10,9 @@ import { join } from 'node:path';
 import { wav } from '../checks/scratch-projects.ts';
 import { program } from '../checks/windows-cases.ts';
 import { On } from '../checks/windows-d3d-cases.ts';
+import { On7 } from '../checks/windows-d3d7-cases.ts';
 import { FONTS } from '../checks/windows-japanese-cases.ts';
+import { Files } from '../checks/windows-model-cases.ts';
 import { libraries, Program, words, type There } from '../checks/windows-program.ts';
 import { resultsOf, windows } from '../checks/windows-recorded.ts';
 import { RESULTS } from '../checks/windows-results.ts';
@@ -199,6 +201,28 @@ test('Windows PC: what Direct3D draws comes to a window, as large as that is, wh
   assert.notEqual(colour(before, 2, 62), 'ff0000');
   const after = last(s.run(SECOND));
   assert.deepEqual([colour(after, 2, 62), colour(after, 2, 2), colour(after, 62, 62), colour(after, 30, 34), colour(after, 34, 34)], ['ff0000', '0000ff', '0000ff', 'ff0000', '0000ff']);
+});
+
+test('Windows PC: what Direct3D 7 draws comes to the screen that DirectDraw has, in the colour that a file of models tells', async () => {
+  const p = new Program(known);
+  const on = new On7(p);
+  const [list, colours] = [p.space(4), p.space(4)];
+  const files = new Files(p);
+  files.templates('template Colours { <00000001-1234-5678-9abc-def012345678> DWORD n; array DWORD v[n]; }');
+  files.tells(files.reader, 'XFile_CreateEnumObject', 'models/two.x', 0, list);
+  files.tells(files.next({ at: list }), 'XData_GetData', 'v', 0, colours);
+  const [first, second] = [p.space(4), p.space(4)];
+  p.call('RtlMoveMemory', first, { at: colours }, 4);
+  p.call('InterlockedExchangeAdd', colours, 4);
+  p.call('RtlMoveMemory', second, { at: colours }, 4);
+  on.do('Clear', 0, 0, 1, { at: first }, 0, 0);
+  on.do('Clear', 1, words(0, 24, 24, 48), 1, { at: second }, 0, 0); // the lower left quarter of a picture of 48 by 48 dots
+  const screen = on.surface(0, 0, 22, 0x200);
+  on.of('Surface', screen, 'Blt', words(0, 0, 48, 48), on.target, 0, 0x1000000, 0);
+  p.call('Sleep', 60_000);
+  const text = 'xof 0302txt 0032\n// two colours\nColours { 2; 255, 16711680; }';
+  const f = last((await running(zip([{ name: 'a.exe', bytes: p.build() }, { name: 'models/two.x', bytes: new TextEncoder().encode(text) }]))).run(SECOND));
+  assert.deepEqual([colour(f, 2, 2), colour(f, 46, 46), colour(f, 2, 46), colour(f, 22, 26), colour(f, 26, 26)], ['0000ff', '0000ff', 'ff0000', 'ff0000', '0000ff']);
 });
 
 test('Windows PC: a program that cannot go on says why, and one that ended says so', async () => {

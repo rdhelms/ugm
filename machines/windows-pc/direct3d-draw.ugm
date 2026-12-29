@@ -61,7 +61,8 @@ extend windows_pc {
     d3[D_VIEW + 5] = ONE_32;
     d3_stale = 1;
   }
-  fn matrix_at(n: u32) -> u32 {                // where the matrix that a program calls n is, or NEVER
+  fn matrix_at(v: u32) -> u32 {                // where the matrix that a program calls v is, or NEVER
+    let n: u32 = g32(d3_device + C_KIND) == C_D7DEVICE ? matrix_number(v) : v;
     if n == 2 || n == 3 { return D_MATRICES + ((n - 2) << 4); }
     if n >= 16 && n < 24 { return D_MATRICES + ((n - 14) << 4); }
     return n >= 256 && n < 260 ? D_MATRICES + ((n - 246) << 4) : NEVER;
@@ -228,6 +229,7 @@ extend windows_pc {
     pt_size = ONE_32;
     pt_smooth = 0;
     ra_keyed = 0;
+    if d3[D_TEXTURES] != 0 && rs(41) != 0 { let s_n: u32 = g32(d3[D_TEXTURES] + X_OF); if s_n != 0 { ra_keyed = g32(s_n + S_FLAGS)[0]; } }
     sd_cull = rs(22)[1:0];
     sd_fill = rs(8)[1:0];
     // The middle of a dot has whole numbers for its place.

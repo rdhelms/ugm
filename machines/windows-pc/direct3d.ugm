@@ -55,12 +55,18 @@ extend windows_pc {
   mem d3_sizes: u32[2];                // of the picture in the window
 
   // The counts of uses that the device itself has of an object.
-  proc keep_object(c: u32) { if c != 0 { p32(c + C_REFS, g32(c + C_REFS) + 1); } }
+  // A texture that is a surface of DirectDraw (direct3d7.ugm) keeps that surface too.
+  proc keep_object(c: u32) {
+    if c == 0 { return; }
+    p32(c + C_REFS, g32(c + C_REFS) + 1);
+    if g32(c + C_KIND) == C_D3TEXTURE { keep_surface(g32(c + X_OF)); }
+  }
   proc leave_object(c: u32) {
     if c == 0 { return; }
     let n: u32 = g32(c + C_REFS) - 1;
     if n[31] == 1 { return; }
     p32(c + C_REFS, n);
+    if g32(c + C_KIND) == C_D3TEXTURE { leave_surface(g32(c + X_OF)); }
     if n == 0 { drop_direct3d(c, g32(c + C_KIND)); }
   }
   proc drop_direct3d(c: u32, kind: u32) {
@@ -178,6 +184,9 @@ extend windows_pc {
   reg cy_h: u32;
   reg cy_x: u32;
   reg cy_y: u32;
+  reg cy_colours: u32;         // the palette of dots that are numbers of colours
+  reg cy_keyed: u1;            // the dots that are cy_key become 0
+  reg cy_key: u32;
   proc carry_dots() {
     if cy_y == cy_h { cy_on = 0; return; }
     let n: u32 = min(cy_w - cy_x, 64);
@@ -190,13 +199,14 @@ extend windows_pc {
       for i: u32 in 0..64 { if i < n { let x: u32 = cy_x0 + cy_x + i; video[v + i] = dxt_dot(p + (x >> 2) * (form_size(cy_form) << 1), ((cy_y & 3) << 2) | (x & 3)); } }
     } else {
       let p: u32 = cy_p + cy_y * cy_p_next;
-      let bits: u32 = form_size(cy_form);
+      let bits: u32 = cy_form == FORM_INDEXED ? 8 : form_size(cy_form);
       if cy_on == 1 {
         for i: u32 in 0..64 {
           if i < n {
             let x: u32 = cy_x0 + cy_x + i;
             let d: u32 = dot(p, 0, bits, x, 0);
-            video[v + i] = cy_form == 21 ? d : (cy_form == 22 ? d | 0xFF000000 : (is_deep(cy_form) == 1 ? depth_in(d) : dot_in(cy_form, d)));
+            if cy_keyed == 1 && (d & (bits == 32 ? 0xFFFFFF : NEVER)) == cy_key { video[v + i] = 0; }
+            else { video[v + i] = cy_form == FORM_INDEXED ? 0xFF000000 | g32(cy_colours + (d << 2)) : (cy_form == 21 ? d : (cy_form == 22 ? d | 0xFF000000 : (is_deep(cy_form) == 1 ? depth_in(d) : dot_in(cy_form, d)))); }
           }
         }
       } else {
@@ -320,6 +330,7 @@ extend windows_pc {
     let l: u32 = g32(s + Y_PLACE) & 0xFFFF;
     let u: u32 = g32(s + Y_PLACE) >> 16;
     cy_on = on;
+    cy_keyed = 0;
     cy_form = g32(s + Y_FORM);
     cy_p_next = form_row(cy_form, g32(s + Y_W));
     cy_p = g32(s + Y_BLOCK) + (squares(cy_form) == 1 ? (u >> 2) * cy_p_next : 0);
@@ -357,7 +368,8 @@ extend windows_pc {
   // ----- calls ------------------------------------------------------------------------------------------------------
 
   proc direct3d_call() {
-    if call < D3Device_TestCooperativeLevel { d3_call(); }
+    if call >= D7_EnumDevices { direct3d7_call(); }
+    else if call < D3Device_TestCooperativeLevel { d3_call(); }
     else if call < D3Device_SetTransform { d3_device_call(); }
     else if call < D3Device_DrawPrimitive { d3_state_call(); }
     else if call < D3Texture_GetDevice { d3_draw_call(); }
