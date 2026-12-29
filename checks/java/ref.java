@@ -2,8 +2,7 @@
 package java.lang.ref;
 
 public abstract class Reference {
-  // An object that the machine's collector of unused memory follows as any other: a reference holds on to it.
-  Object to;
+  Object to;  // the machine takes it away when nothing else holds on to it
   Reference(Object o) { to = o; }
   public Object get() { return to; }
   public void clear() { to = null; }

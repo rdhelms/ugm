@@ -274,8 +274,10 @@ export class Rewind {
     d.mems.forEach((x, slot) => {
       if (!this.written.has(slot) && !loaded.has(slot)) return;
       const shadow = this.shadowMems[slot];
+      const blocks = m.writtenSince?.(slot, since) ?? null;
+      const ranges = blocks ? blocks.map((b) => [b * WRITTEN_BLOCK, Math.min(x.size, (b + 1) * WRITTEN_BLOCK)]) : [[0, x.size]];
       if (Array.isArray(shadow)) {
-        for (let at = 0; at < x.size; at += CHUNK) {
+        for (const [from, to] of ranges) for (let at = from; at < to; at += CHUNK) {
           let old: bigint[] | null = null;
           for (let i = at; i < Math.min(x.size, at + CHUNK); i++) {
             const v = m.memValue(slot, i);
@@ -292,9 +294,7 @@ export class Rewind {
         m.copyMemory(slot, cells, at);
         compareBlock(shadow, cells, at, (c) => add(back, { mem: slot, at: c, values: shadow.slice(c, Math.min(x.size, c + CHUNK)) }));
       };
-      const blocks = m.writtenSince?.(slot, since) ?? null;
-      if (blocks) for (const b of blocks) compare(b * WRITTEN_BLOCK, Math.min(WRITTEN_BLOCK, x.size - b * WRITTEN_BLOCK));
-      else for (let at = 0; at < x.size; at += BLOCK) compare(at, Math.min(BLOCK, x.size - at));
+      for (const [from, to] of ranges) for (let at = from; at < to; at += BLOCK) compare(at, Math.min(BLOCK, to - at));
     });
     return back;
   }

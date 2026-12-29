@@ -32,7 +32,7 @@ import { fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit,
 import { pixelAt, shownSize } from './picture.ts';
 import { Sight, type Colours, type Seeing } from './sight.ts';
 import { Steps } from './steps.ts';
-import { blankBytes, chooseRoot, lighterChoice, placed, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, filesForGame, makeStorages, takesFolder, zipFolder, type FolderFile, type Offered, type Setup, type Setups } from './setup.ts';
+import { blankBytes, chooseRoot, compressedOnSite, lighterChoice, placed, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, filesForGame, makeStorages, sitePath, takesFolder, zipFolder, type FolderFile, type Offered, type Pinned, type Setup, type Setups } from './setup.ts';
 import { cabinetPads, contentOf, nearestSet } from './sets.ts';
 import { anyWays, asksOf, asOneGame, byName, checkedBy, commandsOf, filesOf, gameName, gameOfDisks, gameStorages, ownEntries, sortFiles, waysToPlay, type Asked, type Machine, type OpenedFile, type Way } from './ways.ts';
 import { sha256 } from '../src/sha256.ts';
@@ -1382,21 +1382,22 @@ const setupOf = (root: string): Setup | null => (setups ? setupOfRoot(setups, ro
 // The bytes of a served medium, from the module of the site that holds them (setup.ts, servedModule).
 async function servedBytes(all: Setups, id: string): Promise<Uint8Array> {
   const { base64 } = (await import(new URL(`../${all.served[id].module}`, import.meta.url).href)) as { base64: string };
-  return Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0));
+  const bytes = fromBase64(base64);
+  return compressedOnSite(all.served[id].file) ? new Uint8Array(await inflated(new Blob([bytes as BlobPart]), 'gzip').arrayBuffer()) : bytes;
 }
 
 // A served medium as the setup panel shows it: what it is, the file itself, and each of its parts with its licence's
 // text, its source, and its notice, all served from this site.
 function servedItem(all: Setups, id: string): HTMLLIElement {
   const s = all.served[id];
-  const link = (path: string, text: string) => make('a', { href: `${s.dir}/${path}`, download: '' }, text);
+  const link = (f: Pinned, text: string) => make('a', { href: `${s.dir}/${sitePath(f)}`, download: '' }, text);
   const parts = s.parts.map((p) => make('li', { className: 'setup-part' },
     make('strong', {}, p.name), ` — under ${LICENCES[p.licence].name}: `,
-    ...p.licenceFiles.flatMap((f, i) => [i > 0 ? ', ' : '', link(f.path, p.licenceFiles.length > 1 ? `licence text ${i + 1}` : 'its licence')]),
-    ...(p.source.length === 0 ? [] : ['; ', ...p.source.flatMap((f, i) => [i > 0 ? ', ' : '', link(f.path, p.source.length > 1 ? f.path.split('/').at(-1)! : 'its source')])]),
+    ...p.licenceFiles.flatMap((f, i) => [i > 0 ? ', ' : '', link(f, p.licenceFiles.length > 1 ? `licence text ${i + 1}` : 'its licence')]),
+    ...(p.source.length === 0 ? [] : ['; ', ...p.source.flatMap((f, i) => [i > 0 ? ', ' : '', link(f, p.source.length > 1 ? f.path.split('/').at(-1)! : 'its source')])]),
     '. ', make('span', { className: 'note' }, p.notice)));
   return make('li', { dataset: { kept: 'true', served: id } }, make('strong', {}, s.name), ' — ', s.about, '. ',
-    make('span', { className: 'setup-kept' }, 'UGM serves it with this page: '), link(s.file.path, s.file.path), '.',
+    make('span', { className: 'setup-kept' }, 'UGM serves it with this page: '), link(s.file, sitePath(s.file)), '.',
     make('details', { className: 'setup-parts' }, make('summary', {}, s.parts.length === 1 ? 'Its licence and source' : `Its ${s.parts.length} parts, with their licences and sources`), make('ul', {}, ...parts)));
 }
 
