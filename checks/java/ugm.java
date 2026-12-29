@@ -86,6 +86,7 @@ public final class Machine {
   // The machine starts here. The program is a suite of MIDlets, or a class with a method that begins as programs for other
   // computers do, which its manifest names (Main-Class) or which is called Main.
   private static void start() { new Thread(new First(), "main").start(); }
+  static void begun(Thread t) { t.begun(); }
   static void run() {
     try {
       if (manifest().get("MIDlet-1") != null || manifest.get("Main-Class") == null && file("Main.class") == null) Suite.start();
@@ -135,6 +136,7 @@ final class Faults {
       case 18: throw new CloneNotSupportedException(Machine.name(value, 0));
       case 19: throw new IndexOutOfBoundsException();
       case 20: throw new ExceptionInInitializerError(Machine.name(value, 0));
+      case 21: throw new NoSuchMethodError("native");
       default: throw new VirtualMachineError("" + kind);
     }
   }

@@ -9,9 +9,10 @@
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { basename, dirname, join, relative, sep } from 'node:path';
 import { checkedClaims, CHECKED_FILE, compiledIndex, compiledModules, dist as distDir, machines, machineModules, releaseFiles, servedSite, siteInput, versionOf, type CheckedRecord } from '../web/build.ts';
-import { flat, LICENCES, servedModule, servedProblems, type Pinned, type Served } from '../web/setup.ts';
+import { compressedOnSite, flat, LICENCES, servedModule, servedProblems, sitePath, type Pinned, type Served } from '../web/setup.ts';
 import type { Derived } from '../web/listing.ts';
 import { iconFiles, keptPicture, pictureIndex, picturePath, pictureSizes, shownGames } from '../web/pictures.ts';
 import { blankFloppy, writeFile } from '../web/fat.ts';
@@ -140,7 +141,7 @@ test('the built site holds exactly the files built from the repository, the serv
   for (const f of served) {
     const bytes = readFileSync(join(dist, APP, f.path));
     if (f.module) assert.equal(bytes.toString('utf8'), servedModule(readFileSync(join(dist, APP, served.find((g) => !g.module && g.sha256 === f.sha256)!.path))), f.path);
-    else assert.equal(sha256(bytes), f.sha256, f.path);
+    else assert.equal(sha256(f.compressed ? gunzipSync(bytes) : bytes), f.sha256, f.path);
   }
   // The pages, the feed, the style sheet, _headers and _redirects are exactly what web/site/pages.ts generates from the
   // repository; the app's page is web/index.html with the site's navigation, and its script and style sheet at their addresses of
@@ -271,7 +272,7 @@ test('every served medium on the site is the file pinned, and comes with its lic
   for (const m of machines()) {
     for (const [id, s] of Object.entries(m.setups?.served ?? {})) {
       count++;
-      const read = (p: Pinned) => { try { return new Uint8Array(readFileSync(join(dist, APP, s.dir, p.path))); } catch { return null; } };
+      const read = (p: Pinned) => { try { const b = readFileSync(join(dist, APP, s.dir, sitePath(p))); return new Uint8Array(compressedOnSite(p) ? gunzipSync(b) : b); } catch { return null; } };
       assert.deepEqual(servedProblems(id, s, read), [], `${m.name}: ${id}`);
       for (const p of s.parts) assert.ok(p.notice.length > 0 && p.licenceFiles.length > 0, `${id}: ${p.name}`);
     }

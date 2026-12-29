@@ -11,7 +11,7 @@ import { wasm } from '../src/wasm.ts';
 import { archive, compiled, library, librarySource, programSource, type Files } from './java-library.ts';
 import type { ClassFile } from './java-compiler.ts';
 
-const MACHINE = ['webassembly/float', 'webassembly/number', 'lua/elementary', 'deflate/inflate', 'java/java', 'java/classes', 'java/code', 'java/run', 'java/natives'];
+const MACHINE = ['webassembly/float', 'webassembly/number', 'lua/elementary', 'deflate/inflate', 'java/java', 'java/classes', 'java/code', 'java/run', 'java/dex', 'java/natives', 'java/reflect'];
 export async function javaDesign(env: Pick<CheckEnv, 'text'>, root: string, others: string[]): Promise<Design> {
   return elaborate(await Promise.all([...MACHINE, ...others].map(async (f) => ({ file: `machines/${f}.ugm`, text: await env.text(`machines/${f}.ugm`) }))), root);
 }

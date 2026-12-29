@@ -2,9 +2,11 @@
 // Machine Specification, chapter 4) of version 49, which every Java since 2004 runs. The class library of UGM's Java machine
 // (checks/java-library.ts), its test programs and its own game are compiled with it, so nothing here needs a Java kit.
 //
-// Left out of the language: classes within classes, generics, `assert`, `for` over collections, annotations but @At, and most of
+// Left out of the language: classes within classes, generics, `assert`, `for` over a collection that is no array, annotations but @At, and most of
 // what a compiler refuses: a program that Java does not allow may be compiled here, and what it then does is not said.
 // `@At(N) native` gives a method of the library the number by which the machine's description knows it, in an attribute "At".
+
+import { parameters, readClass, type ClassInfo, type Member } from './class-files.ts';
 
 export type ClassFile = { name: string; bytes: Uint8Array }; // name: with "/" between its parts, as class files write it
 
@@ -122,6 +124,7 @@ type Stmt = { line: number } & (
   | { k: 'expr'; e: Expr }
   | { k: 'if'; c: Expr; t: Stmt; f: Stmt | null }
   | { k: 'loop'; first: Stmt[]; c: Expr | null; next: Stmt[]; body: Stmt; atEnd: boolean }
+  | { k: 'each'; type: Type; name: string; of: Expr; body: Stmt }
   | { k: 'switch'; e: Expr; arms: { labels: (Expr | null)[]; body: Stmt[] }[] }
   | { k: 'break' | 'continue'; label: string }
   | { k: 'label'; label: string; body: Stmt }
@@ -318,6 +321,18 @@ class Parser {
       out.push({ k: 'loop', first: [], c, next: [], body, atEnd: true, line });
     } else if (this.take('for')) {
       this.need('(');
+      if (this.declares()) {
+        const from = this.at;
+        const type = this.type();
+        const name = this.name();
+        if (this.take(':')) {
+          const of = this.expr();
+          this.need(')');
+          out.push({ k: 'each', type, name, of, body: this.one(), line });
+          return;
+        }
+        this.at = from;
+      }
       const first: Stmt[] = [];
       if (!this.is(';')) { if (this.declares()) this.locals(first); else this.list(first); }
       this.need(';');
@@ -473,6 +488,17 @@ class Parser {
   private primary(): Expr {
     const t = this.t;
     const line = t.line;
+    if (t.k === 'name' || (t.k === 'word' && t.s in PRIMITIVE)) { // the class of an array
+      let n = 1;
+      while (this.look(n).s === '.' && this.look(n + 1).k === 'name') n += 2;
+      const first = n;
+      while (this.look(n).s === '[' && this.look(n + 1).s === ']') n += 2;
+      if (n > first && this.look(n).s === '.' && this.look(n + 1).s === 'class') {
+        const type = this.type();
+        this.at += 2;
+        return { k: 'class', type, line };
+      }
+    }
     switch (t.k) {
       case 'int': this.at++; return { k: 'lit', type: 'I', v: BigInt.asIntN(32, t.n), line };
       case 'long': this.at++; return { k: 'lit', type: 'J', v: BigInt.asIntN(64, t.n), line };
@@ -578,24 +604,44 @@ const className = (t: Type): string => (t[0] === 'L' ? t.slice(1, -1) : t); // a
 
 type Constant = bigint | number | string;
 
+// What a class file declares, but for what its compiler added.
+function declared(c: ClassInfo): Class {
+  const SYNTHETIC = 0x1000;
+  const view = new DataView(c.bytes.buffer, c.bytes.byteOffset);
+  const value = (m: Member): Constant | undefined => {
+    const a = m.attributes.find((x) => x.name === 'ConstantValue');
+    if (!a) return undefined;
+    const k = c.constants[view.getUint16(a.at)];
+    return k.tag === 3 ? BigInt(view.getInt32(k.at + 1)) : k.tag === 4 ? view.getFloat32(k.at + 1) : k.tag === 5 ? view.getBigInt64(k.at + 1) : k.tag === 6 ? view.getFloat64(k.at + 1) : c.constants[k.a].text;
+  };
+  return {
+    file: `${c.name}.class`, name: c.name, flags: c.flags, up: c.up && `L${c.up};`, interfaces: c.interfaces.map((i) => `L${i};`), first: [], each: [], pack: '', imports: [], line: 0,
+    fields: c.fields.map((f) => ({ name: f.name, type: f.type, flags: f.flags, init: null, line: 0, value: value(f) })),
+    methods: c.methods.filter((m) => !(m.flags & SYNTHETIC)).map((m) => ({ name: m.name, params: parameters(m.type).map((type) => ({ name: '', type })), type: m.type.slice(m.type.indexOf(')') + 1), flags: m.flags, throws: [], body: null, at: 0, line: 0 })),
+  };
+}
+
 // The classes that are compiled together, and those that they may use.
 export class Program {
   private readonly classes = new Map<string, Class>();
   private readonly own: Class[] = [];
 
   // sources: by file name, to compile; others: to use, such as the class library.
-  constructor(sources: Record<string, string>, others: Record<string, string> = {}) {
+  // known: class files, by the names of their classes, that they may use too.
+  private readonly known: (name: string) => Uint8Array | undefined;
+  constructor(sources: Record<string, string>, others: Record<string, string> = {}, known: (name: string) => Uint8Array | undefined = () => undefined) {
+    this.known = known;
     for (const [file, text] of Object.entries(others)) for (const c of new Parser(text, file).classes) this.classes.set(c.name, c);
     for (const [file, text] of Object.entries(sources)) for (const c of new Parser(text, file).classes) { this.classes.set(c.name, c); this.own.push(c); }
-    for (const c of this.classes.values()) this.settle(c);
+    for (const c of [...this.classes.values()]) this.settle(c);
   }
   private find(c: Class, name: string): string | null {
-    if (name.includes('/')) return this.classes.has(name) ? name : null;
+    if (name.includes('/')) return this.has(name) ? name : null;
     const same = c.imports.find((i) => i.endsWith(`/${name}`));
     if (same) return same;
     const local = c.pack ? `${c.pack}/${name}` : name;
-    if (this.classes.has(local)) return local;
-    for (const i of [...c.imports.filter((x) => x.endsWith('/*')).map((x) => x.slice(0, -2)), 'java/lang']) if (this.classes.has(`${i}/${name}`)) return `${i}/${name}`;
+    if (this.has(local)) return local;
+    for (const i of [...c.imports.filter((x) => x.endsWith('/*')).map((x) => x.slice(0, -2)), 'java/lang']) if (this.has(`${i}/${name}`)) return `${i}/${name}`;
     return null;
   }
   // A type with its class's whole name.
@@ -619,8 +665,13 @@ export class Program {
       m.throws = m.throws.map((t) => w(t, m.line));
     }
   }
-  get(name: string): Class { const c = this.classes.get(name); if (!c) throw new JavaError(`no class ${name}`); return c; }
-  has(name: string): boolean { return this.classes.has(name); }
+  get(name: string): Class { const c = this.has(name) && this.classes.get(name); if (!c) throw new JavaError(`no class ${name}`); return c; }
+  has(name: string): boolean {
+    if (this.classes.has(name)) return true;
+    const bytes = this.known(name);
+    if (bytes) this.classes.set(name, declared(readClass(bytes)));
+    return bytes !== undefined;
+  }
 
   supers(name: string): string[] { // the class itself, what it extends and implements, nearest first
     const out: string[] = [];
@@ -702,10 +753,10 @@ export class Program {
     const found = this.field(of, name);
     if (!found) return null;
     const f = found.f;
-    if (!(f.flags & FINAL) || !f.init || f.busy || !(f.type.length === 1 || f.type === STRING)) return null;
+    if (!(f.flags & FINAL) || (!f.init && !f.value) || f.busy || !(f.type.length === 1 || f.type === STRING)) return null;
     if (f.value === undefined) {
       f.busy = true;
-      const v = this.constant(this.get(found.of), f.init);
+      const v = this.constant(this.get(found.of), f.init!);
       f.busy = false;
       f.value = v ? castConstant(v, f.type) : null;
     }
@@ -977,7 +1028,11 @@ class Code {
         const f = this.typeOf(e.f);
         if (t === f) return t;
         if (isNumber(t) && isNumber(f)) return choiceType(t, f, this.constant(e.t)?.v ?? null, this.constant(e.f)?.v ?? null);
-        return t === 'N' || this.p.fits(t, f) ? f : this.p.fits(f, t) ? t : OBJECT;
+        if (t === 'N' || this.p.fits(t, f)) return f;
+        // The nearest class that both are.
+        let up = t;
+        while (up !== OBJECT && !this.p.fits(f, up)) up = up[0] === 'L' ? this.p.get(className(up)).up || OBJECT : OBJECT;
+        return up;
       }
       case 'binary': {
         if (['==', '!=', '<', '>', '<=', '>=', '&&', '||'].includes(e.op)) return 'Z';
@@ -1324,7 +1379,9 @@ class Code {
         return;
       }
       case 'loop': this.loop(s, ''); return;
+      case 'each': this.each(s, ''); return;
       case 'label': {
+        if (s.body.k === 'each') { this.each(s.body, s.label); return; }
         if (s.body.k === 'loop') { this.loop(s.body, s.label); return; }
         const end = this.label();
         this.targets.push({ label: s.label, onBreak: end, onContinue: null, tries: this.tries.length });
@@ -1363,6 +1420,19 @@ class Code {
         this.attempt(s.body, [], () => { this.load(OBJECT, at); this.op(0xc3, -1); });
       });
     }
+  }
+  private each(s: Stmt & { k: 'each' }, label: string): void { // over an array
+    const { line } = s;
+    const name = (n: string): Expr => ({ k: 'name', name: `${n} ${s.name}`, line }); // no name of the program's
+    const length: Expr = { k: 'field', of: name('all'), name: 'length', line };
+    const item: Stmt = { k: 'local', type: s.type, name: s.name, init: { k: 'index', of: name('all'), at: name('i'), line }, line };
+    this.inScope(() => {
+      this.stmt({ k: 'local', type: this.typeOf(s.of), name: `all ${s.name}`, init: s.of, line });
+      this.loop({
+        k: 'loop', first: [{ k: 'local', type: 'I', name: `i ${s.name}`, init: { k: 'lit', type: 'I', v: 0n, line }, line }], c: { k: 'binary', op: '<', l: name('i'), r: length, line },
+        next: [{ k: 'expr', e: { k: 'step', op: '++', e: name('i'), before: false, line }, line }], body: { k: 'block', body: [item, s.body], line }, atEnd: false, line,
+      }, label);
+    });
   }
   private loop(s: Stmt & { k: 'loop' }, label: string): void {
     this.inScope(() => {

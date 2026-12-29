@@ -56,7 +56,7 @@ extend java_phone {
         let p: u32 = given(1);
         if p == 0 { return; }
         kept[4 + slot] = p;
-        s_tune[slot] = heap[p][11:0] == 10;
+        s_tune[slot] = heap[p][15:0] == 10;
         s_step[slot] = (zext(given(2), 64) << 32) / 44100;
         s_turns[slot] = given(4);
         s_over[slot] = 0;

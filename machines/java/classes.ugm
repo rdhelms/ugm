@@ -1,13 +1,14 @@
 // The classes of Java's machine: the archives that hold them, their names, what a class file says, and where the fields and methods
 // of a class are.
 
-const JAVA_NAMES: u8[202] = [
+const JAVA_NAMES: u8[304] = [
   "java/lang/Object;java/lang/String;java/lang/Class;[Z;[C;[F;[D;[B;[S;[I;[J;java/lang/Thread;ugm/Machine;ugm/Faults;",
-  "Code;At;ConstantValue;<init>;<clinit>;main;start;raise;begun;()V;([Ljava/lang/String;)V;"
+  "java/lang/ref/Reference;java/lang/ref/SoftReference;",
+  "Code;At;ConstantValue;<init>;<clinit>;main;start;raise;begun;finalize;()V;([Ljava/lang/String;)V;java/lang/Cloneable;java/io/Serializable;"
 ];
 // The number of letters of each, since a type has a ";" too.
-const JAVA_NAME_N: u32 = 25;
-const JAVA_NAME_LENGTHS: u8[JAVA_NAME_N] = [16, 16, 15, 2, 2, 2, 2, 2, 2, 2, 2, 16, 11, 10, 4, 2, 13, 6, 8, 4, 5, 5, 5, 3, 22];
+const JAVA_NAME_N: u32 = 30;
+const JAVA_NAME_LENGTHS: u8[JAVA_NAME_N] = [16, 16, 15, 2, 2, 2, 2, 2, 2, 2, 2, 16, 11, 10, 23, 27, 4, 2, 13, 6, 8, 4, 5, 5, 5, 8, 3, 22, 19, 20];
 
 extend java {
   // The classes and names that the machine itself knows, by their numbers: that of the class is that of its name.
@@ -20,21 +21,26 @@ extend java {
   const THREAD_CLASS: u32 = 12;
   const MACHINE: u32 = 13;
   const FAULTS: u32 = 14;
-  const N_CODE: u32 = 15;
-  const N_AT: u32 = 16;
-  const N_CONSTANT: u32 = 17;
-  const N_INIT: u32 = 18;
-  const N_CLINIT: u32 = 19;
-  const N_MAIN: u32 = 20;
-  const N_START: u32 = 21;
-  const N_RAISE: u32 = 22;
-  const N_BEGUN: u32 = 23;
-  const N_NOTHING: u32 = 24;       // ()V
-  const N_TEXTS: u32 = 25;         // ([Ljava/lang/String;)V
+  const REFERENCE: u32 = 15;
+  const SOFT: u32 = 16;
+  const KNOWN: u32 = 16;           // so many classes
+  const N_CODE: u32 = 17;
+  const N_AT: u32 = 18;
+  const N_CONSTANT: u32 = 19;
+  const N_INIT: u32 = 20;
+  const N_CLINIT: u32 = 21;
+  const N_MAIN: u32 = 22;
+  const N_START: u32 = 23;
+  const N_RAISE: u32 = 24;
+  const N_BEGUN: u32 = 25;
+  const N_FINALIZE: u32 = 26;
+  const N_NOTHING: u32 = 27;       // ()V
+  const N_TEXTS: u32 = 28;         // ([Ljava/lang/String;)V
+  const N_CLONEABLE: u32 = 29;
+  const N_SERIALIZABLE: u32 = 30;
 
   // ----- the archives (ZIP): their files are found by their names
 
-  const FILES: u32 = 8192;
   mem z_name: u32[FILES];
   mem z_name_n: u16[FILES];
   mem z_at: u32[FILES];
@@ -47,6 +53,7 @@ extend java {
   reg text_n: u32;
   reg have: u32;                   // the file, and 1 more, that is unpacked after the classes in `bytes`
   reg having: u32;
+  reg archive_from: u32;           // the first file that is the program's
   reg found: u32;                  // the file, or NONE
   const NONE: u32 = 0xFFFFFFFF;
 
@@ -74,7 +81,7 @@ extend java {
       for i: u32 in 0..1024 { if i < n { h = h * 31 + zext(z_byte(own, at + 46 + i), 32); } }
       var done: u1 = 0;
       for i: u32 in 0..FILES * 2 {
-        if done == 0 && z_table[(h + i)[13:0]] == 0 { z_table[(h + i)[13:0]] = (file_n + 1)[15:0]; done = 1; }
+        if done == 0 && z_table[(h + i) & (FILES * 2 - 1)] == 0 { z_table[(h + i) & (FILES * 2 - 1)] = (file_n + 1)[15:0]; done = 1; }
       }
       file_n = file_n + 1;
       at = at + 46 + n + z_two(own, at + 30) + z_two(own, at + 32);
@@ -85,7 +92,7 @@ extend java {
     for i: u32 in 0..1024 { if i < text_n { h = h * 31 + zext(text[i], 32); } }
     found = NONE;
     for i: u32 in 0..FILES * 2 {
-      let k: u32 = zext(z_table[(h + i)[13:0]], 32);
+      let k: u32 = zext(z_table[(h + i) & (FILES * 2 - 1)], 32);
       if k == 0 { return; }
       if z_own[k - 1] == own && zext(z_name_n[k - 1], 32) == text_n {
         var same: u1 = 1;
@@ -120,11 +127,10 @@ extend java {
   // ----- names: each has a number, by which it is compared
 
   reg bytes_n: u32;                // so much of `bytes` holds classes and names
-  const SYMBOLS: u32 = 32768;
   mem sym_at: u32[SYMBOLS];
   mem sym_n: u16[SYMBOLS];
   mem sym_class: u16[SYMBOLS];     // the class with this name, or 0
-  mem sym_table: u16[SYMBOLS * 2];
+  mem sym_table: u32[SYMBOLS * 2];
   reg symbols: u32;
   reg symbol: u32;
   proc intern(at: u32, n: u32) {
@@ -132,14 +138,14 @@ extend java {
     for i: u32 in 0..65536 { if i < n { h = h * 31 + zext(bytes[at + i], 32); } }
     h = h ^ (h >> 16);
     for i: u32 in 0..SYMBOLS * 2 {
-      let k: u32 = zext(sym_table[(h + i)[15:0]], 32);
+      let k: u32 = sym_table[(h + i) & (SYMBOLS * 2 - 1)];
       if k == 0 {
         symbols = symbols + 1;
         symbol = symbols;
         if symbols >= SYMBOLS { doing = ENDED; return; }
         sym_at[symbol] = at;
         sym_n[symbol] = n[15:0];
-        sym_table[(h + i)[15:0]] = symbol[15:0];
+        sym_table[(h + i) & (SYMBOLS * 2 - 1)] = symbol;
         return;
       }
       if zext(sym_n[k], 32) == n {
@@ -165,7 +171,7 @@ extend java {
   // ----- classes
 
   reg class_n: u32;
-  mem cl_name: u16[CLASSES];
+  mem cl_name: u32[CLASSES];
   mem cl_state: u3[CLASSES];
   const NAMED: u3 = 0;             // nothing but its name is known
   const MISSING: u3 = 1;           // there is none
@@ -190,32 +196,35 @@ extend java {
   mem cl_method_n: u16[CLASSES];
   mem cl_ref_at: u32[CLASSES];     // which words of an object refer to others, in `refs`
   mem cl_ref_n: u16[CLASSES];
+  mem cl_weak: u2[CLASSES];        // 1 for the kinds of java.lang.ref.Reference, 2 for those of SoftReference
+  mem cl_final: u1[CLASSES];       // its objects have a method `finalize` of their own
   mem cl_table: u32[CLASSES];      // the methods that its objects have, in `methods`
   mem cl_table_n: u16[CLASSES];
   mem cl_mirror: u32[CLASSES];     // its object of java.lang.Class
-  mem ifs: u16[16384];
+  mem cl_named_at: u32[CLASSES];   // those that it names itself, in `named_ifs`
+  mem cl_named_n: u16[CLASSES];
+  mem named_ifs: u16[INTERFACES];
+  reg named_n: u32;
+  mem ifs: u16[INTERFACES];
   reg if_n: u32;
-  mem refs: u16[65536];
+  mem refs: u16[REFERENCES];
   reg ref_n: u32;
-  mem methods: u16[262144];
+  mem methods: u16[TABLES];
   reg table_n: u32;
   // Each constant of a class file: the number of a name, or where another one is.
-  const POOL: u32 = 262144;
   mem pool: u32[POOL];
   reg pool_n: u32;
 
-  const FIELDS: u32 = 16384;
-  mem f_name: u16[FIELDS];
-  mem f_type: u16[FIELDS];
+  mem f_name: u32[FIELDS];
+  mem f_type: u32[FIELDS];
   mem f_flags: u16[FIELDS];
   mem f_class: u16[FIELDS];
   mem f_at: u16[FIELDS];           // the word of the object, or the number in `statics`
   mem f_value: u16[FIELDS];        // the constant that it has at first, or 0
   reg field_n: u32;
 
-  const METHODS: u32 = 32768;
-  mem m_name: u16[METHODS];
-  mem m_type: u16[METHODS];
+  mem m_name: u32[METHODS];
+  mem m_type: u32[METHODS];
   mem m_flags: u16[METHODS];
   mem m_class: u16[METHODS];
   mem m_code: u32[METHODS];        // its code in `bytes`, or 0
@@ -247,7 +256,7 @@ extend java {
     class = class_n;
     if class >= CLASSES { doing = ENDED; return; }
     sym_class[s] = class[15:0];
-    cl_name[class] = s[15:0];
+    cl_name[class] = s;
     if sym_first(s) != 91 { return; } // "["
     let c: u32 = class;
     cl_array[c] = 1;
@@ -285,7 +294,7 @@ extend java {
   }
   // The class of arrays of class c.
   proc array_of(c: u32) {
-    let s: u32 = zext(cl_name[c], 32);
+    let s: u32 = cl_name[c];
     let n: u32 = zext(sym_n[s], 32);
     let whole: u32 = cl_array[c] == 1 ? 0 : 1;
     bytes[NAME_AT] = 91;
@@ -365,12 +374,12 @@ extend java {
   reg at_code: u32;
   reg at_number: u32;
   reg at_constant: u32;
-  proc read_class(c: u32) {
+  proc read_class(c: u32, size: u32, own: u1) { // its file is at the end of `bytes`
     let base: u32 = pool_n;
     file_at = bytes_n + 8;
-    bytes_n = bytes_n + z_size[found];
+    bytes_n = bytes_n + size;
     have = 0;
-    cl_own[c] = z_own[found];
+    cl_own[c] = own;
     cl_pool[c] = base;
     read_pool();
     let pool_end: u32 = pool_n;
@@ -381,8 +390,15 @@ extend java {
       class_by_name(pool[base + two(pool[base + super] + 1)]);
       cl_super[c] = class[15:0];
     }
-    cl_if_at[c] = file_at + 6;            // as the file has them, until it is linked
+    cl_if_at[c] = named_n;                // as the file has them, until it is linked
     cl_if_n[c] = two(file_at + 6)[15:0];
+    named_n = named_n + two(file_at + 6);
+    for i: u32 in 0..65536 {
+      if i < two(file_at + 6) {
+        class_by_name(pool[base + two(pool[base + two(file_at + 8 + i * 2)] + 1)]);
+        named_ifs[cl_if_at[c] + i] = class[15:0];
+      }
+    }
     file_at = file_at + 8 + two(file_at + 6) * 2;
     let fields: u32 = two(file_at);
     file_at = file_at + 2;
@@ -391,8 +407,8 @@ extend java {
     for i: u32 in 0..65536 {
       if i < fields && field_n < FIELDS {
         f_flags[field_n] = two(file_at)[15:0];
-        f_name[field_n] = pool[base + two(file_at + 2)][15:0];
-        f_type[field_n] = pool[base + two(file_at + 4)][15:0];
+        f_name[field_n] = pool[base + two(file_at + 2)];
+        f_type[field_n] = pool[base + two(file_at + 4)];
         f_class[field_n] = c[15:0];
         file_at = file_at + 6;
         at_constant = 0;
@@ -410,8 +426,8 @@ extend java {
         let flags: u16 = two(file_at)[15:0];
         let type: u32 = pool[base + two(file_at + 4)];
         m_flags[method_n] = flags;
-        m_name[method_n] = pool[base + two(file_at + 2)][15:0];
-        m_type[method_n] = type[15:0];
+        m_name[method_n] = pool[base + two(file_at + 2)];
+        m_type[method_n] = type;
         m_class[method_n] = c[15:0];
         m_args[method_n] = (places(type) + (flags & STATIC != 0 ? 0 : 1))[7:0];
         file_at = file_at + 6;
@@ -431,7 +447,7 @@ extend java {
 
   // The part of a class's name before the last "/".
   fn package_n(c: u32) -> u32 {
-    let s: u32 = zext(cl_name[c], 32);
+    let s: u32 = cl_name[c];
     var n: u32 = 0;
     for i: u32 in 0..65536 { if i >= zext(sym_n[s], 32) { return n; } if bytes[sym_at[s] + i] == 47 { n = i; } }
     return n;
@@ -439,8 +455,8 @@ extend java {
   fn same_package(a: u32, b: u32) -> u1 {
     let n: u32 = package_n(a);
     if n != package_n(b) { return 0; }
-    let x: u32 = sym_at[zext(cl_name[a], 32)];
-    let y: u32 = sym_at[zext(cl_name[b], 32)];
+    let x: u32 = sym_at[cl_name[a]];
+    let y: u32 = sym_at[cl_name[b]];
     for i: u32 in 0..65536 { if i >= n { return 1; } if bytes[x + i] != bytes[y + i] { return 0; } }
     return 1;
   }
@@ -455,11 +471,13 @@ extend java {
     // The interfaces: its super class's, then each of its own with those that it extends.
     let listed: u32 = cl_if_at[c];
     let n: u32 = zext(cl_if_n[c], 32);
+    cl_named_at[c] = listed;
+    cl_named_n[c] = n[15:0];
     let from: u32 = if_n;
     for i: u32 in 0..16384 { if i < zext(cl_if_n[super], 32) { add_interface(from, zext(ifs[cl_if_at[super] + i], 32)); } }
     for i: u32 in 0..65536 {
       if i < n {
-        let k: u32 = zext(sym_class[pool[cl_pool[c] + two(pool[cl_pool[c] + two(listed + 2 + i * 2)] + 1)]], 32);
+        let k: u32 = zext(named_ifs[listed + i], 32);
         add_interface(from, k);
         for j: u32 in 0..16384 { if j < zext(cl_if_n[k], 32) { add_interface(from, zext(ifs[cl_if_at[k] + j], 32)); } }
       }
@@ -473,7 +491,7 @@ extend java {
     for i: u32 in 0..65536 {
       if i < zext(cl_field_n[c], 32) {
         let f: u32 = cl_field_at[c] + i;
-        let type: u32 = zext(f_type[f], 32);
+        let type: u32 = f_type[f];
         if f_flags[f] & STATIC != 0 {
           f_at[f] = static_n[15:0];
           statics[static_n] = is_ref(type) == 1 ? ref(0) : 0;
@@ -481,11 +499,18 @@ extend java {
           static_n = static_n + 1;
         } else {
           f_at[f] = size[15:0];
-          if is_ref(type) == 1 { refs[ref_n] = size[15:0]; ref_n = ref_n + 1; }
+          // The first field of a Reference is the object that it is about, which does not stay in use for that.
+          if is_ref(type) == 1 && (c != REFERENCE || size != 1) { refs[ref_n] = size[15:0]; ref_n = ref_n + 1; }
           size = size + (is_wide(type) == 1 ? 2 : 1);
         }
       }
     }
+    // A word of the machine's own after the fields.
+    if c == CLASS_CLASS || c == THREAD_CLASS || c == REFERENCE { size = size + 1; }
+    cl_weak[c] = c == REFERENCE ? 1 : (c == SOFT ? 2 : cl_weak[super]);
+    own_method(c, N_FINALIZE, N_NOTHING);
+    cl_final[c] = c != OBJECT && (cl_final[super] == 1 || found != NONE);
+    if dex_of(c) != 0 { dex_values(c); }
     cl_size[c] = size;
     cl_ref_at[c] = refs_from;
     cl_ref_n[c] = (ref_n - refs_from)[15:0];
@@ -497,7 +522,7 @@ extend java {
       if i < zext(cl_method_n[c], 32) {
         let m: u32 = cl_method_at[c] + i;
         let flags: u16 = m_flags[m];
-        if flags & (STATIC | PRIVATE) == 0 && zext(m_name[m], 32) != N_INIT {
+        if flags & (STATIC | PRIVATE) == 0 && m_name[m] != N_INIT {
           var place: u32 = NONE;
           for k: u32 in 0..65536 {
             if k < zext(cl_table_n[super], 32) {
@@ -555,8 +580,8 @@ extend java {
           var next: u32 = super != 0 && cl_state[super] < LINKED ? super : 0;
           for j: u32 in 0..65536 {
             if j < zext(cl_if_n[k], 32) && next == 0 {
-              class_by_name(pool[cl_pool[k] + two(pool[cl_pool[k] + two(cl_if_at[k] + 2 + j * 2)] + 1)]);
-              if cl_state[class] < LINKED { next = class; }
+              let o: u32 = zext(named_ifs[cl_if_at[k] + j], 32);
+              if cl_state[o] < LINKED { next = o; }
             }
           }
           if next == 0 { known = 1; } else { k = next; }
@@ -566,24 +591,24 @@ extend java {
         join_up(k);
         if k == c { ok = 1; return; }
       } else if cl_state[k] == MISSING {
-        fault(F_NO_CLASS, zext(cl_name[k], 32));
+        fault(F_NO_CLASS, cl_name[k]);
         ok = 0;
         return;
       } else {
         class_file(k);
         if found == NONE {
-          cl_state[k] = MISSING;
+          if in_dex(k) == 1 { read_dex_class(k); } else { cl_state[k] = MISSING; }
         } else {
           unpack();
           if ok == 0 { return; }
-          read_class(k);
+          read_class(k, z_size[found], z_own[found]);
         }
       }
     }
     ok = 0;
   }
   proc class_file(c: u32) {
-    let s: u32 = zext(cl_name[c], 32);
+    let s: u32 = cl_name[c];
     let n: u32 = zext(sym_n[s], 32) > 1000 ? 1000 : zext(sym_n[s], 32);
     for i: u32 in 0..1000 { if i < n { text[i] = bytes[sym_at[s] + i]; } }
     text[n] = 46;                    // ".class"
@@ -599,7 +624,7 @@ extend java {
 
   // ----- finding a field or method
 
-  proc field_named(c0: u32, name: u16, type: u16) { // `found`
+  proc field_named(c0: u32, name: u32, type: u32) { // `found`
     var c: u32 = c0;
     found = NONE;
     for i: u32 in 0..256 {
@@ -626,7 +651,7 @@ extend java {
       if c == 0 { return; }
     }
   }
-  proc own_method(c: u32, name: u16, type: u16) {
+  proc own_method(c: u32, name: u32, type: u32) {
     found = NONE;
     let from: u32 = cl_method_at[c];
     for k: u32 in 0..65536 {
@@ -634,7 +659,7 @@ extend java {
       if m_name[from + k] == name && m_type[from + k] == type { found = from + k; return; }
     }
   }
-  proc method_named(c0: u32, name: u16, type: u16) {
+  proc method_named(c0: u32, name: u32, type: u32) {
     var c: u32 = c0;
     for i: u32 in 0..256 {
       own_method(c, name, type);
@@ -659,7 +684,7 @@ extend java {
         t = zext(cl_elem[t], 32);
         if c == 0 || t == 0 { return 0; }
       } else if cl_array[c] == 1 || cl_array[t] == 1 {
-        return 0;
+        return cl_name[t] == N_CLONEABLE || cl_name[t] == N_SERIALIZABLE;
       } else if cl_flags[t] & INTERFACE != 0 {
         for k: u32 in 0..16384 {
           if k >= zext(cl_if_n[c], 32) { return 0; }
@@ -675,11 +700,16 @@ extend java {
 
   // ----- the object of a class, and texts
 
+  // The words of the machine's own: the class that an object of java.lang.Class is about, and the thread, and 1 more, of a
+  // java.lang.Thread that runs.
+  fn class_in(p: u32) -> u32 { return heap[p + cl_size[CLASS_CLASS] - 1]; }
+  fn thread_in(p: u32) -> u32 { return heap[p + cl_size[THREAD_CLASS] - 1]; }
+
   proc mirror(c: u32) { // `made`
     if cl_mirror[c] == 0 {
       make(CLASS_CLASS, cl_size[CLASS_CLASS]);
       if made == 0 { return; }
-      heap[made + 1] = c;
+      heap[made + cl_size[CLASS_CLASS] - 1] = c;
       cl_mirror[c] = made;
     }
     made = cl_mirror[c];
@@ -721,7 +751,6 @@ extend java {
     heap[made + 1] = c;
     heap[made + 3] = letter_n;
   }
-  const INTERNED: u32 = 16384;
   mem interned: u32[INTERNED];     // the texts of which there is one each
   proc intern_text() { // the one with these letters: `made`
     var h: u32 = 0;

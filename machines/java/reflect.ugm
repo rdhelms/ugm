@@ -1,0 +1,280 @@
+// What a class library asks of the machine about classes and their members, by numbers from 100 on: what java.lang.reflect and
+// sun.misc.Unsafe rest on, and the lists of references for java.lang.ref. A field or method is a number, that of its place in the
+// tables of classes.ugm, and a word of an object is known by its distance from the object's first one.
+
+extend java {
+  proc give_text(s: u32, base: u32) { // the name s, as class files have it
+    text_of(sym_at[s], zext(sym_n[s], 32));
+    intern_text();
+    stack[base] = ref(made);
+  }
+  proc give_class(c: u32, base: u32) {
+    if c == 0 { stack[base] = ref(0); } else { mirror(c); stack[base] = ref(made); }
+  }
+  fn class_fact(c: u32, what: u32) -> u32 {
+    match what {
+      0 => { return zext(cl_flags[c], 32); }
+      1 => { return zext(cl_array[c], 32); }
+      2 => { return zext(cl_named_n[c], 32); }
+      3 => { return zext(cl_own[c], 32); }
+      4 => { return cl_field_at[c]; }
+      5 => { return zext(cl_field_n[c], 32); }
+      6 => { return cl_method_at[c]; }
+      7 => { return zext(cl_method_n[c], 32); }
+      9 => { return dex_of(c) == 0 ? 0 : d_at[dex_of(c)]; }
+      10 => { return dex_of(c) == 0 ? 0 : cl_def[c]; }
+      _ => { return zext(cl_state[c], 32); }
+    }
+  }
+  fn number_class(c: u32) -> u32 { // the kind of numbers that c stands for, as Integer.TYPE does, 8 for `void`; 9: none
+    let s: u32 = cl_name[c];
+    if cl_state[c] > MISSING || sym_n[s] > 7 { return 9; }
+    for j: u32 in 0..9 {
+      var same: u1 = NUMBER_LENGTHS[j] == sym_n[s][7:0];
+      for x: u32 in 0..8 { if x < zext(sym_n[s], 32) && bytes[sym_at[s] + x] != NUMBER_NAMES[j * 8 + x] { same = 0; } }
+      if same == 1 { return j; }
+    }
+    return 9;
+  }
+  proc letter_class(k: u8) { // `class`: of the numbers that this letter stands for in the type of a field
+    var at: u32 = 0;
+    for j: u32 in 0..8 { if NUMBER_LETTERS[j] == k { at = j; } }
+    for j: u32 in 0..8 { bytes[NAME_AT + j] = NUMBER_NAMES[at * 8 + j]; }
+    intern_new(zext(NUMBER_LENGTHS[at], 32));
+    class_by_name(symbol);
+  }
+  proc give_other(base: u32) { // classOf(c, what, i): 0 what it extends, 1 of its elements, 2 the i-th that it implements
+    let c: u32 = class_in(int_at(base));
+    let i: u32 = int_at(base + 2);
+    match int_at(base + 1) {
+      0 => { give_class(cl_flags[c] & INTERFACE != 0 ? 0 : zext(cl_super[c], 32), base); }
+      1 => {
+        if cl_array[c] == 0 { stack[base] = ref(0); }
+        else if cl_elem[c] != 0 { give_class(zext(cl_elem[c], 32), base); }
+        else { // of numbers
+          letter_class(bytes[sym_at[cl_name[c]] + 1]);
+          give_class(class, base);
+        }
+      }
+      _ => { give_class(zext(named_ifs[cl_named_at[c] + i], 32), base); }
+    }
+  }
+  proc give_fact(base: u32) { // memberFact(m, what)
+    let m: u32 = int_at(base);
+    match int_at(base + 1) {
+      0 => { give_int(base, zext(f_flags[m], 32)); }
+      1 => { give_int(base, zext(m_flags[m], 32)); }
+      _ => { give_int(base, zext(f_at[m], 32)); }
+    }
+  }
+  proc give_member_text(base: u32) { // memberText(m, what)
+    let m: u32 = int_at(base);
+    match int_at(base + 1) {
+      0 => { give_text(f_name[m], base); }
+      1 => { give_text(f_type[m], base); }
+      2 => { give_text(m_name[m], base); }
+      _ => { give_text(m_type[m], base); }
+    }
+  }
+
+  // call(m, refs, values): calls method m with the arguments that `refs` has, and `values` where that has none.
+  proc call_number(base: u32) {
+    var m: u32 = int_at(base);
+    let refs0: u32 = int_at(base + 1);
+    let values: u32 = int_at(base + 2);
+    if m_flags[m] & STATIC != 0 {
+      init(zext(m_class[m], 32));
+      if ok == 0 { return; }
+      partial = 0;
+    } else {
+      let o: u32 = heap[refs0 + 2];
+      if o == 0 { fault(F_NULL, 0); return; }
+      if m_flags[m] & PRIVATE == 0 && m_name[m] != N_INIT {
+        method_named(class_of(o), m_name[m], m_type[m]);
+        if found == NONE { fault(F_ABSTRACT, m_name[m]); return; }
+        m = found;
+      }
+    }
+    let own: u1 = m_flags[m] & NATIVE != 0;
+    let to: u32 = own == 1 ? base + 3 : base;
+    for i: u32 in 0..256 {
+      if i < zext(m_args[m], 32) {
+        let o: u32 = heap[refs0 + 2 + i];
+        stack[to + i] = o != 0 ? ref(o) : cat(heap[values + 3 + i * 2], heap[values + 2 + i * 2]);
+      }
+    }
+    if own == 1 { called = m; again_at = base; } else { call_later(m, base, 0); }
+  }
+  reg called: u32;                 // a native method that call_number calls next; its arguments are after those of `call`
+  reg again_at: u32;
+
+  proc field_of_object(base: u32) { // `spot`: the word, of `heap` for the object at `base`, else of `statics`
+    let f: u32 = int_at(base + 1);
+    ok = 1;
+    if f_flags[f] & STATIC != 0 {
+      init(zext(f_class[f], 32));
+      partial = 0;
+      spot = zext(f_at[f], 32);
+    } else {
+      if int_at(base) == 0 { fault(F_NULL, 0); ok = 0; return; }
+      spot = int_at(base) + zext(f_at[f], 32);
+    }
+  }
+  proc get_field(base: u32) { // (o, f)
+    field_of_object(base);
+    if ok == 0 { return; }
+    let f: u32 = int_at(base + 1);
+    if f_flags[f] & STATIC != 0 { stack[base] = statics[spot]; }
+    else if is_ref(f_type[f]) == 1 { stack[base] = ref(heap[spot]); }
+    else if is_wide(f_type[f]) == 1 { stack[base] = cat(heap[spot + 1], heap[spot]); }
+    else { give_int(base, heap[spot]); }
+  }
+  proc put_field(base: u32) { // (o, f, v)
+    field_of_object(base);
+    if ok == 0 { return; }
+    let f: u32 = int_at(base + 1);
+    let v: u64 = stack[base + 2];
+    if f_flags[f] & STATIC != 0 { statics[spot] = v; }
+    else {
+      heap[spot] = v[31:0];
+      if is_wide(f_type[f]) == 1 { heap[spot + 1] = v[63:32]; }
+    }
+  }
+
+  proc trace(base: u32) { // the methods that run in this thread, the innermost first
+    var n: u32 = 0;
+    var h: u32 = hp;
+    for i: u32 in 0..FRAMES { if stack[h + 1][47:32] != 0 { n = n + 1; h = stack[h + 1][31:0]; } }
+    make_array(INTS, n);
+    if made == 0 { fault(F_MEMORY, 0); return; }
+    h = hp;
+    for i: u32 in 0..FRAMES { if i < n { heap[made + 2 + i] = zext(stack[h + 1][47:32], 32); h = stack[h + 1][31:0]; } }
+    stack[base] = ref(made);
+  }
+
+  fn memory_byte(a: u32) -> u8 { return (heap[a >> 2] >> cat(a[1:0], 3'd0))[7:0]; }
+  proc put_memory_byte(a: u32, v: u8) {
+    let s: u5 = cat(a[1:0], 3'd0);
+    heap[a >> 2] = heap[a >> 2] & ~(32'd255 << s) | (zext(v, 32) << s);
+  }
+  proc copy_memory(to: u32, from0: u32, n: u32) {
+    let back: u1 = to > from0 && to < from0 + n;
+    if to[1:0] == 0 && from0[1:0] == 0 && n[1:0] == 0 { copy_words(to >> 2, from0 >> 2, n >> 2, back); return; }
+    for j: u32 in 0..HEAP {
+      if j >= n { return; }
+      let e: u32 = back == 1 ? n - 1 - j : j;
+      put_memory_byte(to + e, memory_byte(from0 + e));
+    }
+  }
+
+  proc reflect(k: u8, base: u32) {
+    let p: u32 = int_at(base);
+    match k {
+      100 => { // find(name, start)
+        let start: u1 = stack[base + 1][0];
+        class_found(base, start);
+      }
+      101 | 102 => {
+        let c: u32 = class_in(p);
+        if cl_array[c] == 0 && number_class(c) == 9 { need(c); if ok == 0 { return; } }
+        if k == 101 { give_int(base, class_fact(c, int_at(base + 1))); } else { give_other(base); }
+      }
+      103 => { give_fact(base); }
+      104 => { give_member_text(base); }
+      105 => { give_class(int_at(base + 1) == 0 ? zext(f_class[p], 32) : zext(m_class[p], 32), base); }
+      106 => { call_number(base); }
+      107 => { get_field(base); }
+      108 => { put_field(base); }
+      109 => { init(class_in(p)); if ok == 1 { partial = 0; new_object(base, class_in(p)); } }
+      110 => { // newArray(c, n)
+        let c: u32 = class_in(p);
+        let at: u32 = number_class(c);
+        if at < 8 { new_array(base, 4 + at, int_at(base + 1)); }
+        else { array_of(c); new_array(base, class, int_at(base + 1)); }
+      }
+      112 => { trace(base); }
+      113 => { give_bit(base, heap[p][27:21] != 0 && zext(heap[p][20:16], 32) == thread); }
+      // Of sun.misc.Unsafe, whose own object comes first: (o, at, was, now), and so on.
+      114 => {
+        let a: u32 = int_at(base + 1) + int_at(base + 2);
+        let same: u1 = heap[a] == int_at(base + 4);
+        if same == 1 { heap[a] = int_at(base + 5); }
+        give_bit(base, same);
+      }
+      115 => {
+        let a: u32 = int_at(base + 1) + int_at(base + 2);
+        let same: u1 = cat(heap[a + 1], heap[a]) == stack[base + 4];
+        if same == 1 { heap[a] = int_at(base + 6); heap[a + 1] = stack[base + 6][63:32]; }
+        give_bit(base, same);
+      }
+      116 => { give_int(base, heap[int_at(base + 1) + int_at(base + 2)]); }
+      117 => { stack[base] = ref(heap[int_at(base + 1) + int_at(base + 2)]); }
+      118 => { let a: u32 = int_at(base + 1) + int_at(base + 2); stack[base] = cat(heap[a + 1], heap[a]); }
+      119 => { heap[int_at(base + 1) + int_at(base + 2)] = int_at(base + 4); }
+      120 => { let a: u32 = int_at(base + 1) + int_at(base + 2); heap[a] = int_at(base + 4); heap[a + 1] = stack[base + 4][63:32]; }
+      121 => { // the next reference that lost what it was about
+        if cleared <= 1 { stack[base] = ref(0); return; }
+        let at: u32 = cleared;
+        cleared = heap[at + cl_size[REFERENCE] - 1];
+        heap[at + cl_size[REFERENCE] - 1] = 0;
+        stack[base] = ref(at);
+      }
+      122 => { collect(0); }
+      123 => { // a new object like the other, of any class
+        let c: u32 = class_of(p);
+        if cl_array[c] == 1 { copy_object(base); return; }
+        new_object(base, c);
+        if made != 0 { copy_words(made + 1, p + 1, cl_size[c] - 1, 0); }
+      }
+      124 => { // the class of a name, not looked for
+        let n: u32 = heap[p + 3];
+        for i: u32 in 0..1000 { if i < n { bytes[NAME_AT + i] = letter(p, i) == 46 ? 47 : letter(p, i)[7:0]; } }
+        intern_new(n);
+        class_by_name(symbol);
+        give_class(class, base);
+      }
+      125 => { stack[base] = time * 1000000 + now * 1000000000 / zext(RATE, 64); }
+      // Memory by the byte: an address is four times that of the word, which holds its lowest byte first.
+      111 => { stack[base] = zext(p + 2, 64) << 2; }
+      126 => { // peek(at, n): n bytes
+        if int_at(base + 2) == 4 && p[1:0] == 0 { give_int(base, heap[p >> 2]); return; }
+        var v: u64 = 0;
+        for i: u32 in 0..8 { if i < int_at(base + 2) { v = v | zext(memory_byte(p + i), 64) << cat(i[2:0], 3'd0); } }
+        stack[base] = v;
+      }
+      127 => { for i: u32 in 0..8 { if i < int_at(base + 2) { put_memory_byte(p + i, (stack[base + 3] >> cat(i[2:0], 3'd0))[7:0]); } } }
+      128 => { copy_memory(int_at(base + 2), p, int_at(base + 4)); } // copy(from, to, n)
+      130 => { // the name of the program's i-th file
+        let f: u32 = archive_from + p;
+        if p >= file_n - archive_from { stack[base] = ref(0); return; }
+        let n: u32 = zext(z_name_n[f], 32);
+        for i: u32 in 0..1000 { if i < n { bytes[NAME_AT + i] = z_byte(1, z_name[f] + i); } }
+        text_of(NAME_AT, n);
+        intern_text();
+        stack[base] = ref(made);
+      }
+      129 => { // the next object whose `finalize` is to run
+        if ending_n == 0 { stack[base] = ref(0); return; }
+        ending_n = ending_n - 1;
+        stack[base] = ref(ending[ending_n]);
+      }
+      131 => { // define(c, file): the class c, is what this class file says, unless it is known already
+        let c: u32 = class_in(p);
+        let q: u32 = int_at(base + 1);
+        let n: u32 = heap[q + 1];
+        if cl_state[c] > MISSING { return; }
+        if n > NAME_AT || bytes_n > NAME_AT - n { fault(F_MEMORY, 0); return; }
+        for i: u32 in 0..BYTES { if i < n { bytes[bytes_n + i] = memory_byte((q + 2 << 2) + i); } }
+        read_class(c, n, 1);
+      }
+      132 => { give_int(base, low32(p)); } // what a .dex file says at a place in `bytes`
+      _ => { fault(F_NO_CODE, 0); }
+    }
+  }
+}
+// The kinds of numbers, in the order of the classes of their arrays, from 4 on, and `void`.
+const NUMBER_LETTERS: u8[8] = "ZCFDBSIJ";
+const NUMBER_NAMES: u8[72] = [
+  "boolean", 0, "char", 0, 0, 0, 0, "float", 0, 0, 0, "double", 0, 0, "byte", 0, 0, 0, 0, "short", 0, 0, 0, "int", 0, 0, 0, 0, 0, "long", 0, 0, 0, 0, "void", 0, 0, 0, 0
+];
+const NUMBER_LENGTHS: u8[9] = [7, 4, 5, 6, 4, 5, 3, 4, 4];

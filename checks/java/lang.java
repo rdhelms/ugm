@@ -21,7 +21,6 @@ public class Object {
 }
 
 public final class Class {
-  private int number;  // the machine's, which makes these objects
   private Class() {}
   @At(7) private static native Class find(String name);  // null: there is none
   @At(8) public native String getName();
@@ -664,7 +663,7 @@ public class Thread implements Runnable {
   public static final int MIN_PRIORITY = 1;
   public static final int NORM_PRIORITY = 5;
   public static final int MAX_PRIORITY = 10;
-  private int number;  // the machine's, and 1 more; 0: it does not run
+  private boolean over;
   private Runnable target;
   private String name;
   private int priority = NORM_PRIORITY;
@@ -689,15 +688,16 @@ public class Thread implements Runnable {
     started = true;
     if (!begin()) throw new OutOfMemoryError("too many threads");
   }
-  private void begun() {
+  void begun() {
     try { run(); } catch (Throwable t) {
       System.err.print("Exception in thread \"" + name + "\" ");
       t.printStackTrace();
     }
-    synchronized (this) { number = 0; notifyAll(); }
+    synchronized (this) { over = true; notifyAll(); }
   }
   public void run() { if (target != null) target.run(); }
-  public final boolean isAlive() { return number != 0; }
+  @At(54) private native boolean runs();
+  public final boolean isAlive() { return !over && runs(); }
   public final void join() throws InterruptedException { join(0L); }
   public final synchronized void join(long ms) throws InterruptedException {
     long until = System.currentTimeMillis() + ms;

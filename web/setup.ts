@@ -203,6 +203,8 @@ export const LICENCES: Record<string, { name: string; phrases: string[]; source:
   'Sharp-X-Series': { name: 'the terms of the Sharp Products Users Forum: free of charge, for Sharp X computers and their emulators only', phrases: ['リーズ上及びそのエミュレータ上でのみ使用できます', '営利を目的 とするいかなる行為も禁止します', '本文書の添付を必ず行って下さい'], source: false, encoding: 'shift_jis' },
   'Unicode-3.0': { name: 'the Unicode License, version 3', phrases: ['UNICODE LICENSE V3', 'this copyright and permission notice appear with all copies of the Data Files or Software'], source: false },
   'W3C-20150513': { name: 'the W3C Software and Document Notice and License of 13 May 2015', phrases: ['Permission to copy, modify, and distribute this work, with or without modification,', 'The full text of this NOTICE in a location viewable to users'], source: false },
+  'LicenseRef-public-domain': { name: 'a statement that the work is in the public domain', phrases: ['are in the public domain'], source: false },
+  'W3C-19980720': { name: 'the W3C Software Notice and License of 20 July 1998', phrases: ['Permission to use, copy, modify, and distribute this software and its documentation, with or without modification,', 'The full text of this NOTICE in a location viewable to users of the redistributed or derivative work'], source: false },
   'WTFPL': { name: 'the Do What The Fuck You Want To Public License, version 2', phrases: ['DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE', 'Version 2, December 2004', 'Everyone is permitted to copy and distribute verbatim or modified'], source: false },
   'Zlib': { name: 'the zlib License', phrases: ['Permission is granted to anyone to use this software for any purpose', 'Altered source versions must be plainly marked as such'], source: false },
 };
@@ -238,8 +240,14 @@ export function optionRom(file: Uint8Array, size: number): Uint8Array {
 // Every pinned file of a served medium: the medium, then each part's licence files and source.
 export const pinnedFiles = (s: Served): Pinned[] => [s.file, ...s.parts.flatMap((p) => [...p.licenceFiles, ...p.source])];
 
-// The text of the module that holds a served medium's bytes, which the page imports: the site's policy lets the page
-// load scripts from the site and nothing else (test/legal.test.ts).
+// The most bytes that the site's host, Cloudflare Pages, takes in one file: 25 MiB. A pinned file is served as it is when it and the
+// module below are within that, and compressed by gzip when they are not, at its path with ".gz" after it.
+export const MAX_FILE = 25 * 2 ** 20;
+export const compressedOnSite = (p: Pick<Pinned, 'bytes'>): boolean => p.bytes > MAX_FILE * 3 / 4 - 1024;
+export const sitePath = (p: Pinned): string => (compressedOnSite(p) ? `${p.path}.gz` : p.path);
+
+// The text of the module that holds a served medium's bytes as the site has them (sitePath), which the page imports: the site's
+// policy lets the page load scripts from the site and nothing else (test/legal.test.ts).
 export function servedModule(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
