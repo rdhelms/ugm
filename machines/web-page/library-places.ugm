@@ -1,7 +1,7 @@
 // Of the part of a web page that is written in JavaScript: where everything stands.
 
 extend web_page {
-  const LIBRARY_PLACES_BYTES: u32 = 67273;
+  const LIBRARY_PLACES_BYTES: u32 = 67287;
   const LIBRARY_PLACES: u8[LIBRARY_PLACES_BYTES] = [
     10,
     "  // ----- where everything stands. A box's place is given from the corner of the box it stands in (`host`, or true for the page itself)", 10,
@@ -158,7 +158,7 @@ extend web_page {
     "    if (d.name === 'button' || d.name === 'input' || d.name === 'select' || S.display === 'table-cell' && S.stand !== 'baseline' && S.stand !== 'top') { const rest = b.h - b.ev - c; if (rest > 0) shiftInside(b, S.stand === 'bottom' ? rest : rest / 2); }", 10,
     "    return b;", 10,
     "  }", 10,
-    "  function shiftInside(b, dy) { if (!dy) return; b.moved += dy; for (const k of b.flow) k.b.y += dy; for (const k of b.floats) k.b.y += dy; for (const l of b.lines) { l.y += dy; for (const f of l.parts) if (f.d && f.box) f.d.b.y += dy; for (const r of l.rects || []) r.y += dy; } if (b.base !== null) b.base += dy; for (const a of b.still || []) a.still.y += dy; }", 10,
+    "  function shiftInside(b, dy) { if (!dy) return; b.moved += dy; for (const k of b.flow) k.b.y += dy; for (const k of b.floats) k.b.y += dy; for (const l of b.lines) { l.y += dy; l.base += dy; for (const f of l.parts) if (f.d && f.box) f.d.b.y += dy; for (const r of l.rects || []) r.y += dy; } if (b.base !== null) b.base += dy; for (const a of b.still || []) a.still.y += dy; }", 10,
     "  const lowest = f => { let y = 0; for (const e of f.l) y = Math.max(y, e.bottom); for (const e of f.r) y = Math.max(y, e.bottom); return y; };", 10,
     "  function autoMargins(b, S, cw, o) {", 10,
     "    if (o.shrink || isInlineLevel(S) || S.float !== 'none') return;", 10,

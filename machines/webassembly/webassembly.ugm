@@ -24,22 +24,25 @@
 // Floating point. Results that are not a number are the canonical one (float.ugm), as in the deterministic profile of
 // the standard's later release.
 //
-// The embedder.
-//   `length`    how many bytes the first module has, from module[from] on; 0 while there is none. For another module, the embedder
-//               writes its bytes behind those of the earlier ones, which must stay, and holds `load` at 1 for one tick.
-//   `imports`   1 when the imports have been read, until the embedder answers `linked`. It finds them in import_*, from 0 to
+// The embedder says what the machine is to do by writing one of these to `order`, which the machine puts back to 0 in its next tick:
+//   LOAD        a module is given, the `length` bytes from module[from] on. Those of the earlier ones must stay where they are.
+//   LINKED      the answer to `imports`.
+//   CALL        function `entry` is called. The embedder has written its arguments to stack[top] and up; when the machine is ready again, the
+//               results are there.
+//   DONE        the answer to `hosted`.
+//   UNDO        while `hosted` or `ready`, gives up the call of the embedder's that the waiting function runs in; while `imports`, the module.
+//   GROWN       the answer to `grows`.
+// And the machine says what it has come to:
+//   `imports`   1 when the imports have been read, until the embedder answers LINKED. It finds them in import_*, from 0 to
 //               import_n - 1, and writes to import_to what each is: the place in the store of a function, a table, a memory or a
 //               global; or, for a function of the embedder's own, OWN and a number.
 //   `ready`     1 when no function runs, or the one that runs waits for the embedder. The exports of the module given last are then
-//               in export_*, each with its place in the store. To call function `entry`, the embedder writes its arguments to
-//               stack[top] and up, and holds `call` at 1 for one tick; when the machine is ready again, the results are there.
-//   `hosted`    1 when the program has called one of the embedder's own functions, host_fn, until the embedder answers `done` for
-//               one tick. Its arguments are at stack[host_at] and up, and its results go to the same place. Before it answers, the
-//               embedder may call functions and give modules: the machine is `ready` after each, with the first still waiting.
-//   `undo`      held at 1 for one tick while `hosted` or `ready`, gives up the call of the embedder's that the waiting function runs in;
-//               while `imports`, the module.
+//               in export_*, each with its place in the store.
+//   `hosted`    1 when the program has called one of the embedder's own functions, host_fn, until the embedder answers DONE. Its arguments
+//               are at stack[host_at] and up, and its results go to the same place. Before it answers, the embedder may call functions
+//               and give modules: the machine is `ready` after each, with the first still waiting.
 //   `grows`     1 when a program asks for `grow_by` more pages of memory `grow_what`, if MOVES is 1, until the embedder has written the
-//               memory's new place and size, or has not, and answers `grown`. If MOVES is 0, a memory grows where it is.
+//               memory's new place and size, or has not, and answers GROWN. If MOVES is 0, a memory grows where it is.
 //   `stopped`   1 when the program has trapped, and `trap` why. The machine can then be used as if it were ready.
 // Tables, memories and globals that the embedder makes itself, it writes to the store, at the next place of each.
 //
@@ -70,15 +73,16 @@ component webassembly(
   EXPORTS: u32 = 1024,
   BLOCKS: u32 = 1024       // blocks within blocks
 ) {
-  in from: u32;
-  in length: u32;
-  in load: u1;
-  in linked: u1;
-  in call: u1;
-  in entry: u32;
-  in done: u1;
-  in undo: u1;
-  in grown: u1;
+  reg order: u3;
+  const LOAD: u3 = 1;
+  const LINKED: u3 = 2;
+  const CALL: u3 = 3;
+  const DONE: u3 = 4;
+  const UNDO: u3 = 5;
+  const GROWN: u3 = 6;
+  reg from: u32;
+  reg length: u32;
+  reg entry: u32;
   out imports: u1;
   out ready: u1;
   out hosted: u1;
@@ -238,10 +242,10 @@ component webassembly(
 
   // What the machine is doing.
   reg doing: u4;
-  const HEADER: u4 = 0;
+  const NO_MODULE: u4 = 0;        // so far
   const SECTIONS: u4 = 1;
   const COMPARE: u4 = 2;          // a type with those before it
-  const LINK: u4 = 3;             // waits for `linked`
+  const LINK: u4 = 3;             // waits for LINKED
   const BODY: u4 = 4;             // an instruction of a function is decoded
   const PATCH: u4 = 5;            // branches to a place now known
   const ELEMENTS: u4 = 6;         // the elements of a segment are read
@@ -252,7 +256,7 @@ component webassembly(
   const MOVE: u4 = 11;            // many bytes, elements or values are moved
   const STOPPED: u4 = 12;
   const JOIN: u4 = 13;            // the imports are what the embedder has said
-  const GROW: u4 = 14;            // waits for `grown`
+  const GROW: u4 = 14;            // waits for GROWN
 
   comb {
     imports = doing == LINK;
@@ -1607,28 +1611,30 @@ component webassembly(
 
   tick {
     let rests: u1 = doing == READY || doing == STOPPED || doing == WAIT;
-    if doing == HEADER && length != 0 || load == 1 && rests == 1 {
+    let what: u3 = order;
+    order = 0;
+    if what == LOAD && (rests == 1 || doing == NO_MODULE) {
       begin_module();
-    } else if call == 1 && rests == 1 {
+    } else if what == CALL && rests == 1 {
       invoke(entry);
-    } else if undo == 1 && (rests == 1 || doing == LINK) && entered != 0 {
+    } else if what == UNDO && (rests == 1 || doing == LINK) && entered != 0 {
       trapped = 0;
       fail(UNDONE);
-    } else if done == 1 && rests == 1 && depth != 0 {
+    } else if what == DONE && rests == 1 && depth != 0 {
       // (The function that waits, whose results are where its arguments were, has no values but these.)
       let n: u32 = zext(type_results[func_type[host_call]], 32);
       trapped = 0;
       leave(n, n);
       if doing == RUN { use(used); }
-    } else if linked == 1 && doing == LINK {
+    } else if what == LINKED && doing == LINK {
       item = 0;
       first_global = global_n;
       doing = JOIN;
-    } else if grown == 1 && doing == GROW {
+    } else if what == GROWN && doing == GROW {
       after_grow();
     }
     for i: u32 in 0..STEPS same_path(pc, doing) {
-      if doing == READY || doing == WAIT || doing == LINK || doing == GROW || doing == STOPPED || doing == HEADER { return; }
+      if doing == READY || doing == WAIT || doing == LINK || doing == GROW || doing == STOPPED || doing == NO_MODULE { return; }
       if doing == RUN { run(); } else { other(); }
     }
   }

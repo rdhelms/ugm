@@ -1,7 +1,7 @@
 // The part of the standard library that is written in JavaScript.
 
 extend javascript {
-  const OWN_LIBRARY_BYTES: u32 = 283669;
+  const OWN_LIBRARY_BYTES: u32 = 283777;
   const OWN_LIBRARY: u8[OWN_LIBRARY_BYTES] = [
     "(function () {", 10,
     "  // What a value is, as %kind says.", 10,
@@ -1580,8 +1580,8 @@ extend javascript {
     "  const mapProto = plain(), setProto2 = plain(), weakMapProto = plain(), weakSetProto = plain();", 10,
     "  function Map(entries) { if (new.target === undefined) wrong('Constructor Map requires \'new\''); return withEntries(%make(MAP, protoFor(new.target, mapProto), undefined, 0, 1), entries, 'set'); }", 10,
     "  function Set(values) { if (new.target === undefined) wrong('Constructor Set requires \'new\''); return withEntries(%make(SET, protoFor(new.target, setProto2), undefined, 0, 1), values, 'add'); }", 10,
-    "  function WeakMap(entries) { if (new.target === undefined) wrong('Constructor WeakMap requires \'new\''); return withEntries(%make(MAP, protoFor(new.target, weakMapProto), undefined, 0, 2), entries, 'set'); }", 10,
-    "  function WeakSet(values) { if (new.target === undefined) wrong('Constructor WeakSet requires \'new\''); return withEntries(%make(SET, protoFor(new.target, weakSetProto), undefined, 0, 2), values, 'add'); }", 10,
+    "  function WeakMap(entries) { if (new.target === undefined) wrong('Constructor WeakMap requires \'new\''); return withEntries(%make(MAP, protoFor(new.target, weakMapProto), undefined, 0, 2, undefined), entries, 'set'); }", 10,
+    "  function WeakSet(values) { if (new.target === undefined) wrong('Constructor WeakSet requires \'new\''); return withEntries(%make(SET, protoFor(new.target, weakSetProto), undefined, 0, 2, undefined), values, 'add'); }", 10,
     "  maker(Map, mapProto, { groupBy(items, callback) { const m = new Map(); groups(items, callback, (k, v) => { k = zeroed(k); if (%map_find(m, k)) add(%map_value(m, k), v); else %map_put(m, k, [v]); }); return m; }, get [symSpecies]() { return this; } }, 0);", 10,
     "  maker(Set, setProto2, { get [symSpecies]() { return this; } }, 0);", 10,
     "  maker(WeakMap, weakMapProto, undefined, 0);", 10,
@@ -3839,8 +3839,10 @@ extend javascript {
     "  const bytesOf = k => k <= 2 ? 1 : k <= 4 ? 2 : k <= 7 ? 4 : 8;", 10,
     "  const bufferProto = plain(), viewProto = plain(), typedProto = plain(), typedProtos = [], typedMakers = [];", 10,
     "  function newBuffer(n, proto) {", 10,
-    "    if (n > 25165824) throw new RangeError('Array buffer allocation failed');", 10,
-    "    return %make(BUFFER, proto || bufferProto, %bytes(n), n);", 10,
+    "    let row;", 10,
+    "    if (n <= 268435424) try { row = %bytes(n); } catch (e) {}", 10,
+    "    if (row === undefined) throw new RangeError('Array buffer allocation failed');", 10,
+    "    return %make(BUFFER, proto || bufferProto, row, n);", 10,
     "  }", 10,
     "  const needBuffer = (b, name) => { if (%kind(b) !== BUFFER) wrong('Method ArrayBuffer.prototype.' + name + ' called on incompatible receiver ' + shown(b)); return b; };", 10,
     "  function ArrayBuffer(length) {", 10,
@@ -3853,7 +3855,7 @@ extend javascript {
     "    get byteLength() { return %slot(needBuffer(this, 'byteLength'), 1); },", 10,
     "    get maxByteLength() { return %slot(needBuffer(this, 'maxByteLength'), 1); },", 10,
     "    get resizable() { needBuffer(this, 'resizable'); return false; },", 10,
-    "    get detached() { needBuffer(this, 'detached'); return false; },", 10,
+    "    get detached() { return %slot(needBuffer(this, 'detached'), 0) === null; },", 10,
     "    slice(start, end) {", 10,
     "      const b = needBuffer(this, 'slice'), n = %slot(b, 1), from = place(start, n), to = placeEnd(end, n), m = to > from ? to - from : 0;", 10,
     "      const C = speciesMaker(b, ArrayBuffer), r = new C(m);", 10,

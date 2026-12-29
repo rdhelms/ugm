@@ -28,7 +28,7 @@
     {
       "id": "passes-webgl-tests",
       "subject": "web_page",
-      "statement": "On the WebAssembly tier (src/wasm.ts), web_page, which draws with machines/opengl-es and machines/glsl, passes all tests of 1,286 of 1,326 pages of the conformance tests of WebGL 1 and 2, which the makers of web browsers keep together. (This is no claim of conformance by the rules of the Khronos Group, which ask for all tests.) A page calls WebGL, looks at what it answers and at the dots that it drew, and says whether they are right. Most of the 40 other pages are about what web_page does not have: programs that run beside a page (Worker), WebAssembly in a page, and pictures from other places on the internet. Not run, because of the time that they take: the pages below deqp/, 7 of each 8 of those below conformance/ogles/, 3 of each 4 of those that try each format of a texture of WebGL 2 with each kind of picture, the 3 that the tests' own lists call slow, and the 9 that try one word after another as a name in a shader. Not compared: how fast WebGL draws.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), web_page, which draws with machines/opengl-es and machines/glsl, passes all tests of 1,286 of 1,326 pages of the conformance tests of WebGL 1 and 2, which the makers of web browsers keep together. (This is no claim of conformance by the rules of the Khronos Group, which ask for all tests.) A page calls WebGL, looks at what it answers and at the dots that it drew, and says whether they are right. Most of the 40 other pages are about what web_page does not have: programs that run beside a page (Worker), WebAssembly memories of 16 GiB, video, and pictures from other places on the internet. Not run, because of the time that they take: the pages below deqp/, 7 of each 8 of those below conformance/ogles/, 3 of each 4 of those that try each format of a texture of WebGL 2 with each kind of picture, the 3 that the tests' own lists call slow, and the 9 that try one word after another as a name in a shader. Not compared: how fast WebGL draws.",
       "evidence": "corpus",
       "source": {
         "name": "The WebGL conformance tests, which the makers of web browsers share (sdk/tests)",
@@ -46,6 +46,52 @@
         "unit": "page",
         "total": 1326,
         "passing": 1286
+      }
+    },
+    {
+      "id": "passes-webassembly-tests",
+      "subject": "web_page",
+      "statement": "On the WebAssembly tier (src/wasm.ts), web_page, which runs programs in WebAssembly with machines/webassembly, passes all tests of 30 of 31 pages of the web platform tests about what a page can do with WebAssembly (wasm/jsapi). A page compiles modules, instantiates them, gives them functions, memories, tables and globals, calls what they export, and says whether what came of it is right. The other page asks for a memory that several programs share, which web_page does not have. Not run: the tests of what is proposed for the standard, of what its version 3 adds, and of memories whose buffers change their size, and the one that compares the names of everything with the standard's text. How each instruction runs is the subject of the claims of machines/webassembly.",
+      "evidence": "corpus",
+      "source": {
+        "name": "web-platform-tests, the tests that the makers of web browsers share (wasm/jsapi)",
+        "url": "https://github.com/web-platform-tests/wpt/tree/61c600e7c9397b4b131ca7b569105c50eb7f16aa/wasm/jsapi",
+        "revision": "61c600e7c9397b4b131ca7b569105c50eb7f16aa",
+        "licence": "BSD-3-Clause",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the WebAssembly JavaScript Interface, a standard of the World Wide Web Consortium",
+          "url": "https://github.com/web-platform-tests/wpt/blob/61c600e7c9397b4b131ca7b569105c50eb7f16aa/README.md"
+        }
+      },
+      "check": "web-page-webassembly",
+      "expect": {
+        "unit": "page",
+        "total": 31,
+        "passing": 30
+      }
+    },
+    {
+      "id": "passes-database-tests",
+      "subject": "web_page",
+      "statement": "On the WebAssembly tier (src/wasm.ts), web_page passes all tests of 203 of 208 pages of the web platform tests about the databases that a page keeps (IndexedDB). A page makes databases, writes, looks up, changes and deletes records in them, and says whether every answer and every event is right, and in the right order. The 5 other pages need a server that answers, more room than a page has here, an array of 16-bit numbers with fractions (Float16Array), a copy of a list of elements, or the error of a key path that holds itself. Not run: pages that are not one program each, the one that compares the names of everything with the standard's text, one about a proposal, and two that write more than a page may keep here (interleaved-cursors). Not compared by them: what is kept until the page is opened again, which UGM's own tests cover (test/web-page.test.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "web-platform-tests, the tests that the makers of web browsers share (IndexedDB)",
+        "url": "https://github.com/web-platform-tests/wpt/tree/61c600e7c9397b4b131ca7b569105c50eb7f16aa/IndexedDB",
+        "revision": "61c600e7c9397b4b131ca7b569105c50eb7f16aa",
+        "licence": "BSD-3-Clause",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the Indexed Database API, a standard of the World Wide Web Consortium",
+          "url": "https://github.com/web-platform-tests/wpt/blob/61c600e7c9397b4b131ca7b569105c50eb7f16aa/README.md"
+        }
+      },
+      "check": "web-page-databases",
+      "expect": {
+        "unit": "page",
+        "total": 208,
+        "passing": 203
       }
     },
     {

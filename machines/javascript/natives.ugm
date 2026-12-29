@@ -757,7 +757,7 @@ extend javascript {
       Q_map_number => { set(a, int_of(heap[map_row(p) + 6 + y[31:0] * 3][63:32])); }
       Q_map_key => { set(a, heap[map_row(p) + 4 + y[31:0] * 3]); }
       Q_map_value => { map_find(p, y); set(a, map_at == 0 ? UNDEFINED : heap[map_at + 1]); }
-      Q_map_count => { let r: u32 = map_row(p); set(a, r == 0 ? int_of(0) : int_of(heap[r + 1][31:0] - zext(heap[r + 1][47:32], 32))); }
+      Q_map_count => { let r: u32 = map_row(p); set(a, r == 0 ? int_of(0) : int_of(heap[r + 1][31:0] - heap[r + 1][63:32])); }
       Q_map_clear => { heap[p + 3] = UNDEFINED; }
       Q_match_text => { begin_match(a, x, y, z[31:0], u[31:0], v[31:0], stack[base + 5][31:0]); }  // (program, string, from, 1 only there + 2 by code points + 4 any case, groups, counters)
       Q_trace => { trace_text(a); }
@@ -877,9 +877,10 @@ extend javascript {
 
   // The entries of a MAP or SET are in a VALUES row in the order in which they came, three words each from word 4 on: key, value, and
   // the next entry of the same place (31..0, counted from 1) with the entry's number (63..32), which counts all that the map ever got.
-  // The row's first words: how many entries it has (31..0) and how many of them are gone (47..32), and the row of the places (REF).
+  // The row's first words: how many entries it has (31..0) and how many of them are gone (63..32), and the row of the places (REF).
   // Entries that are gone have the key HOLE. Who goes through a map keeps the number of an entry, which stays right when the row is
-  // made again without those that are gone. The second word of a map's own is the next number.
+  // made again without those that are gone. The second word of a map's own is the next number, and the third is 2 in a weak one, whose
+  // entries stand in a RAW row, so that they keep nothing from being garbage (javascript.ugm).
   fn map_row(p: u32) -> u32 { return heap[p + 3][63:48] == REF ? heap[p + 3][31:0] : 0; }
   reg map_at: u32;
   reg map_from: u32;              // what leads to it
@@ -925,12 +926,12 @@ extend javascript {
     var r: u32 = map_row(p);
     let used_n: u32 = r == 0 ? 0 : heap[r + 1][31:0];
     if r == 0 || (used_n + 2) * 3 + 4 > size_of(r) {
-      let live: u32 = r == 0 ? 0 : used_n - zext(heap[r + 1][47:32], 32);
+      let live: u32 = r == 0 ? 0 : used_n - heap[r + 1][63:32];
       var most: u32 = 8;
       for i: u32 in 0..22 { if most < live + (live >> 1) + 2 { most = most << 1; } }
       room(most * 4 + 16);
       if short == 1 { no_room(); return; }
-      make_map(most);
+      make_map(most, is_weak(p));
       if r != 0 { map_copy(made, r, used_n); }
       heap[p + 3] = ref(made);
       r = made;
@@ -940,10 +941,10 @@ extend javascript {
     heap[p + 4] = int_of(number + 1);
     map_add(r, map_key_of(k0), v, number);
   }
-  proc make_map(most: u32) {
+  proc make_map(most: u32, weak: u1) {
     make_filled(RAW, most + 2, 0);
     let places: u32 = made;
-    make_filled(VALUES, most * 3 + 4, UNDEFINED);
+    make_filled(weak ? RAW : VALUES, most * 3 + 4, UNDEFINED);
     heap[made + 1] = 0;
     heap[made + 2] = ref(places);
     heap[made + 3] = 0;

@@ -410,14 +410,16 @@ async function takeStep(bytes: Uint8Array, st: Step, upstream: (id: string) => P
     return bytes.slice(offset, offset + length);
   }
   if ('c_array' in st) return cArray(bytes, st.c_array);
-  if ('append' in st) {
-    let more = await upstream(st.append);
-    for (const s of st.steps ?? []) more = await takeStep(more, s, upstream);
-    return new Uint8Array(Buffer.concat([bytes, more]));
-  }
+  const other = async (from: string, steps: Step[]): Promise<Uint8Array> => {
+    let b = await upstream(from);
+    for (const s of steps) b = await takeStep(b, s, upstream);
+    return b;
+  };
+  if ('append' in st) return new Uint8Array(Buffer.concat([bytes, await other(st.append, st.steps ?? [])]));
   if ('tar' in st) return tarFile(bytes, st.tar);
   if ('lzh' in st) return lzhFile(bytes, st.lzh);
   if ('part' in st) return zipPart(bytes, st.part.folder, st.part.files);
+  if ('pack' in st) return zip([{ name: st.pack.name, bytes }, ...await Promise.all(st.pack.with.map(async (f) => ({ name: f.name, bytes: await other(f.from, f.steps) })))]);
   if ('code' in st) return exported(st.code.module, st.code.export)(bytes);
   return optionRom(bytes, st.option_rom);
 }
@@ -471,7 +473,7 @@ export async function servedBytes(setups: Setups): Promise<Map<string, Uint8Arra
         key = next;
       }
       const b = steps.get(key)!;
-      if (b.length !== p.bytes || sha256(b) !== p.sha256) throw new Error(`${p.path}, taken from ${from}, is not the file pinned (${p.bytes} bytes, SHA-256 ${p.sha256})`);
+      if (b.length !== p.bytes || sha256(b) !== p.sha256) throw new Error(`${p.path}, taken from ${from}, has ${b.length} bytes and the SHA-256 ${sha256(b)}, and the file pinned has ${p.bytes} bytes and the SHA-256 ${p.sha256}`);
       writeAtomically(servedCache(p.sha256), b);
       out.set(p.sha256, b);
     }

@@ -84,7 +84,7 @@ extend web_page {
   const P_CLOSE: u64 = 2;
   reg path: u32;
   reg path_end: u32;
-  proc use_path(row: u32) { path = row + ROW_HEAD; path_end = row + zext(heap[row][47:24], 32); }
+  proc use_path(row: u32) { path = row + ROW_HEAD; path_end = row + zext(cat(heap[row][47:24], 1'd0), 32); }
   fn path_n() -> u32 { return heap[path][31:0]; }
   fn path_at(i: u32) -> u32 { return path + 4 + 3 * i; }
   // Whether a curve may no longer fit.

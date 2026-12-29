@@ -130,18 +130,18 @@ export class Store {
     bytes.forEach((b, i) => m.setMemValue(module, this.end + i, BigInt(b)));
     m.setInput('from', BigInt(this.end));
     m.setInput('length', BigInt(bytes.length));
-    if (this.end > 0) this.pulse('load');
+    this.order(ORDER.load);
     this.end += bytes.length;
     const why = this.wait(from);
     if (why !== null) return why;
     return new Map(Array.from({ length: Number(m.reg('vm.export_n')) }, (_, k) => [hex(this.name(this.of('export_at', k)).bytes), { kind: this.of('export_kind', k), at: this.of('export_index', k) }]));
   }
 
-  // Holds an input at 1 for one tick.
-  private pulse(input: string): void {
-    this.m.setInput(input, 1n);
+  // Says what the machine is to do.
+  private order(what: number): void {
+    this.m.setInput('what', BigInt(what));
     this.m.step();
-    this.m.setInput(input, 0n);
+    this.m.setInput('what', 0n);
   }
 
   // Runs until the machine is ready or has trapped; the reason of a trap.
@@ -159,10 +159,10 @@ export class Store {
       if (m.signalNumber(ready) === 1) return null;
       if (m.signalNumber(imports) === 1) {
         const why = this.link(from);
-        this.pulse(why === null ? 'linked' : 'undo');
+        this.order(why === null ? ORDER.linked : ORDER.undo);
         if (why !== null) return why;
       } else if (m.signalNumber(hosted) === 1) {
-        this.pulse('done');
+        this.order(ORDER.done);
       }
       if (ran >= MAX_TICKS) return 'no end';
     }
@@ -178,13 +178,14 @@ export class Store {
     const top = Number(m.reg('vm.top'));
     a.args.forEach((v, k) => m.setMemValue(stack, top + k, v.bits as bigint));
     m.setInput('entry', BigInt(e.at));
-    this.pulse('call');
+    this.order(ORDER.call);
     const why = this.wait(() => undefined);
     if (why !== null) return why;
     return Array.from({ length: this.of('type_results', this.of('func_type', e.at)) }, (_, k) => m.memValue(stack, top + k));
   }
 }
 
+const ORDER = { load: 1, linked: 2, call: 3, done: 4, undo: 5 }; // (machines/webassembly)
 const VALUES: Record<number, string> = { 0x7f: 'i32', 0x7e: 'i64', 0x7d: 'f32', 0x7c: 'f64' };
 const FUNCTIONS: [name: string, params: string][] = [
   ['print', ''], ['print_i32', 'i32'], ['print_i64', 'i64'], ['print_f32', 'f32'], ['print_f64', 'f64'], ['print_i32_f32', 'i32 f32'], ['print_f64_f64', 'f64 f64'],

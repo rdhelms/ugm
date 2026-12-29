@@ -136,3 +136,83 @@ test('web page: a page goes on to another page of its archive', () => {
   s.run(600 * MS);
   assert.deepEqual(printed().split('\n'), ['first', 'next ?n=2 undefined', 'true']);
 });
+
+test('web page: a program in WebAssembly calls the page and is called by it, and both work on one memory', async () => {
+  const { default: wabt } = await import('wabt');
+  const module = (await wabt()).parseWat('m.wat', `(module
+    (import "page" "tell" (func $tell (param i32 f64) (result i32)))
+    (memory (export "memory") 1 3)
+    (data (i32.const 8) "UGM")
+    (type $f (func (param i32) (result i32)))
+    (table (export "table") 2 funcref)
+    (elem (i32.const 0) $twice)
+    (func $twice (param i32) (result i32) (i32.mul (local.get 0) (i32.const 2)))
+    (func (export "down") (param $n i32) (result i32)
+      (if (result i32) (i32.eqz (local.get $n)) (then (i32.const 100)) (else (call $tell (local.get $n) (f64.convert_i32_s (local.get $n))))))
+    (func (export "sum") (result i64) (local $i i32) (local $s i64)
+      (loop $l (local.set $s (i64.add (local.get $s) (i64.load8_u (local.get $i)))) (br_if $l (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 65536))))
+      (local.get $s))
+    (func (export "by") (param i32 i32) (result i32) (call_indirect (type $f) (local.get 1) (local.get 0)))
+    (func (export "over") (i32.store (i32.const 65533) (i32.const 1))))`).toBinary({}).buffer;
+  const { s, printed } = page(zip([
+    { name: 'index.html', bytes: bytes(`<script>
+      WebAssembly.instantiateStreaming(fetch('m.wasm'), { page: { tell: (n, half) => { if (n === 7) throw new Error('no 7'); return x.down(n - 1) + half / 2; } } }).then(({ instance }) => {
+        x = instance.exports;
+        console.log(new TextDecoder().decode(new Uint8Array(x.memory.buffer, 8, 3)), x.down(4), x.sum(), x.by(0, 21));
+        for (const f of [() => x.down(9), () => x.over(), () => x.by(1, 0)]) try { f(); } catch (e) { console.log(e.name + (e instanceof WebAssembly.RuntimeError)); }
+        const old = x.memory.buffer;
+        new Uint8Array(old)[65535] = 200;
+        console.log(x.sum(), x.memory.grow(1), old.byteLength, new Uint8Array(x.memory.buffer).length, x.sum(), x.down(2));
+      }, e => console.log(e));</script>`) },
+    { name: 'm.wasm', bytes: new Uint8Array(module) },
+  ]));
+  s.run(600 * MS);
+  assert.deepEqual(printed().split('\n'), ['UGM 104 233 42', 'Errorfalse', 'RuntimeErrortrue', 'RuntimeErrortrue', '433 1 0 131072 433 101']);
+});
+
+test('web page: the databases that a program keeps are there when the page is opened again', () => {
+  const file = bytes(html(`
+    const r = indexedDB.open('game', 2);
+    r.onupgradeneeded = e => { const s = r.result.createObjectStore('scores', { keyPath: 'id', autoIncrement: true }); s.createIndex('points', 'points'); console.log('made from ' + e.oldVersion); };
+    r.onsuccess = () => {
+      const t = r.result.transaction('scores', 'readwrite'), s = t.objectStore('scores');
+      s.add({ points: 7, when: new Date(5), bytes: new Uint8Array([1, 2, 3]), more: new Map([['a', 1n]]) });
+      s.index('points').getAll(IDBKeyRange.lowerBound(7)).onsuccess = e => console.log(e.target.result.map(v => [v.id, +v.when, v.bytes.join('.'), v.more.get('a')].join()).join(' '));
+      t.oncomplete = () => { console.log('done'); r.result.transaction('scores', 'readwrite').objectStore('scores').add({ points: 1 }).transaction.abort(); };
+    };`));
+  const first = page(file);
+  first.s.run(500 * MS);
+  assert.deepEqual(first.printed().split('\n'), ['made from 0', '1,5,1.2.3,1', 'done']);
+  const second = page(file);
+  second.s.load('storage', first.s.read('storage'));
+  second.s.run(500 * MS);
+  assert.deepEqual(second.printed().split('\n'), ['1,5,1.2.3,1 2,5,1.2.3,1', 'done']); // the record of the transaction that was given up took the number 2 with it, and gave it back
+});
+
+test('web page: objects that only a WeakMap or a WeakSet has are freed', () => {
+  const { s, printed } = page(bytes(html(`
+    const m = new WeakMap(), kept = {}, set = new WeakSet();
+    m.set(kept, { next: {} });
+    m.set(m.get(kept).next, 'reached through it');
+    let k = 0;
+    const more = () => { for (let i = 0; i < 40; i++, k++) { const o = {}; m.set(o, { o, room: new ArrayBuffer(1000000) }); set.add(o); } if (k < 1200) setTimeout(more, 0); else console.log(k, m.get(m.get(kept).next)); };
+    more();`)));
+  s.run(4000 * MS);
+  assert.equal(printed(), '1200 reached through it');
+});
+
+test('web page: the parts of a table that a page leaves out are there', () => {
+  const { s, printed } = page(bytes(html("console.log(document.getElementById('t').outerHTML); const d = document.createElement('table'); d.innerHTML = '<tr><td>1'; console.log(d.innerHTML);", '<table id="t"><col><tr><th>a<td>b<tfoot><td>c</table>')));
+  s.run(300 * MS);
+  assert.deepEqual(printed().split('\n'), ['<table id="t"><colgroup><col></colgroup><tbody><tr><th>a</th><td>b</td></tr></tbody><tfoot><tr><td>c</td></tr></tfoot></table>', '<tbody><tr><td>1</td></tr></tbody>']);
+});
+
+test('web page: a Map counts right after many were taken out, and a function tells its own text', () => {
+  const { s, printed } = page(bytes(html(`
+    const m = new Map([['stays', 1]]);
+    for (let i = 0; i < 70000; i++) { m.set(i, i); m.delete(i); }
+    console.log(m.size, [...m.keys()].join());
+    for (const f of [(a, b) => a + b, () => 1, async x => { await x; }, { m(a) { return a; } }.m]) console.log(f.toString());`)));
+  s.run(2000 * MS);
+  assert.deepEqual(printed().split('\n'), ['1 stays', '(a, b) => a + b', '() => 1', 'async x => { await x; }', 'm(a) { return a; }']);
+});

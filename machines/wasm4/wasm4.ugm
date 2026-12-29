@@ -46,13 +46,16 @@ component wasm4(FRAME: u32 = 16384) {
   reg import_n: u32;
   reg export_n: u32;
   reg memories: u32;
+  reg order: u3;
+  reg length: u32;
+  reg entry: u32;
   mem memory_pages: u32[4];
   mem memory_max: u32[4];
   mem memory_most: u32[4];
 
   inst vm: webassembly(STEPS = 64, module = program, memory = memory, stack = stack, import_at = import_at, import_kind = import_kind,
     import_to = import_to, export_at = export_at, export_kind = export_kind, export_index = export_index, import_n = import_n, export_n = export_n,
-    memories = memories, memory_pages = memory_pages, memory_max = memory_max, memory_most = memory_most);
+    order = order, length = length, entry = entry, memories = memories, memory_pages = memory_pages, memory_max = memory_max, memory_most = memory_most);
   inst apu: wasm4_apu;
 
   host clock main(ticks = FRAME * 60);
@@ -112,9 +115,6 @@ component wasm4(FRAME: u32 = 16384) {
   reg shown: u1;
   reg acc: u32;
 
-  reg linked: u1;
-  reg calling: u1;
-  reg function: u32;
   reg tone_due: u1;
   reg frame_done: u1;
 
@@ -126,15 +126,6 @@ component wasm4(FRAME: u32 = 16384) {
   comb {
     due = acc >= FRAME - 735;
     visible = shown;
-    vm.from = 0;
-    vm.load = 0;
-    vm.undo = 0;
-    vm.grown = 0;
-    vm.length = doing == EMPTY ? 0 : size;
-    vm.linked = linked;
-    vm.call = calling;
-    vm.entry = function;
-    vm.done = doing == ANSWER;
     apu.tone = tone_due;
     apu.frequency = p0;
     apu.duration = p1;
@@ -189,7 +180,7 @@ component wasm4(FRAME: u32 = 16384) {
       }
       at = at + 1;
     } else {
-      linked = 1;
+      order = webassembly.LINKED;
       doing = RUN;
     }
   }
@@ -584,6 +575,8 @@ component wasm4(FRAME: u32 = 16384) {
     memory[2] = 64'h0000120300071821;
     memory[3] = 64'h00007FFF7FFF0000;
     first = 1;
+    length = size;
+    order = webassembly.LOAD;
     doing = RUN;
   }
   proc begin_frame() {
@@ -614,8 +607,8 @@ component wasm4(FRAME: u32 = 16384) {
       if k == 1 { ran_update = 1; }
       todo = todo & ~(4'b0001 << k);
       if entries[k] != 0 {
-        function = entries[k] - 1;
-        calling = 1;
+        entry = entries[k] - 1;
+        order = webassembly.CALL;
         doing = RUN;
       }
     }
@@ -640,12 +633,9 @@ component wasm4(FRAME: u32 = 16384) {
       }
       CALL => { call_next(); }
       RUN => {
-        // The virtual machine's answer to a call given in this tick comes in the next.
-        if calling == 1 {
-          calling = 0;
-        } else if vm.stopped == 1 {
+        if vm.stopped == 1 {
           doing = BROKEN;
-        } else if vm.imports == 1 && linked == 0 {
+        } else if vm.imports == 1 {
           at = 0;
           doing = LINK;
         } else if vm.hosted == 1 {
@@ -659,7 +649,7 @@ component wasm4(FRAME: u32 = 16384) {
         }
       }
       DRAW => { draw(); }
-      ANSWER => { started = 0; doing = RUN; }
+      ANSWER => { started = 0; order = webassembly.DONE; doing = RUN; }
       SHOW => {
         for k: u32 in 0..32 {
           let i: u32 = at + k;

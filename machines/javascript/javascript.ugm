@@ -31,7 +31,8 @@
 // of its own (objects.ugm).
 //
 // Garbage. When no room is left, what can be reached from the machine's own words is marked, and the rest is free. This happens
-// only at the start of an instruction, which first asks for all the room that it needs (`room`).
+// only at the start of an instruction, which first asks for all the room that it needs (`room`). What a WeakMap has for a key is
+// marked once the key is, and entries whose keys are garbage leave it.
 //
 // Time. The language gives its instructions no duration. A tick runs up to STEPS steps, each an instruction or a part of the
 // compiler's work.
@@ -141,9 +142,10 @@ component javascript(
   const STAYS: u7 = 4;            // the code or the machine names it
   const WIDE: u7 = 8;             // a ROPE with a unit that needs 16 bits
 
-  fn head(kind: u8, marks: u7, size: u32, low: u32) -> u64 { return cat(kind, 1'd0, marks, size[23:0], low[23:0]); }
+  fn head(kind: u8, marks: u7, size: u32, low: u32) -> u64 { return cat(kind, 1'd0, marks, size[24:1], low[23:0]); }   // (rows have an even number of words)
   fn kind_of(p: u32) -> u8 { return heap[p][63:56]; }
-  fn size_of(p: u32) -> u32 { return zext(heap[p][47:24], 32); }
+  fn size_in(h: u64) -> u32 { return zext(cat(h[47:24], 1'd0), 32); }
+  fn size_of(p: u32) -> u32 { return size_in(heap[p]); }
   fn low_of(p: u32) -> u32 { return zext(heap[p][23:0], 32); }
   fn has_mark(p: u32, m: u7) -> u1 { return heap[p][54:48] & m != 0; }
   proc set_mark(p: u32, m: u7) { heap[p] = heap[p] | (zext(m, 64) << 48); }
@@ -166,12 +168,12 @@ component javascript(
   reg made: u32;
   reg short: u1;                  // there is no room, though all garbage was collected
 
-  // The words from `from` to `end` are free. A row has less than 2^24 words, so they may need several.
+  // The words from `from` to `end` are free. A row has less than 2^25 words, so they may need several.
   proc make_free(from: u32, end: u32) {
     for i: u32 in 0..32 {
-      let at: u32 = from + i * 8388608;
+      let at: u32 = from + i * 16777216;
       if at >= end { return; }
-      heap[at] = head(FREE, 0, end - at > 8388608 ? 8388608 : end - at, 0);
+      heap[at] = head(FREE, 0, end - at > 16777216 ? 16777216 : end - at, 0);
     }
   }
   proc close_run() {
@@ -197,7 +199,7 @@ component javascript(
     for i: u32 in 0..HEAP {
       if free_end - free_at >= n || free_end >= (upper == 1 ? HEAP : UPPER) { return; }
       let h: u64 = heap[free_end];
-      let size: u32 = zext(h[47:24], 32);
+      let size: u32 = size_in(h);
       if h[55] == 1 {
         heap[free_end] = cat(h[63:56], 1'd0, h[54:0]);
         close_run();
@@ -264,7 +266,7 @@ component javascript(
     let h: u64 = heap[p];
     if h[55] == 1 || p == 0 { return; }
     heap[p] = h | 0x0080000000000000;
-    used = used + zext(h[47:24], 32);
+    used = used + size_in(h);
     if h[63:56] <= STR16 {
       if h[48] == 0 { heap[p] = cat(h[63:56], 1'd1, h[54:24], 24'd0); } // (it no longer knows its atom, which may go)
       return;
@@ -283,6 +285,7 @@ component javascript(
       for i: u32 in 0..HEAP { if i >= count { return; } mark(heap[p + 3 + i][31:0]); }
     } else if k != INDICES {
       var from: u32 = 1;
+      if is_weak(p) == 1 && heap[p + 6] == UNDEFINED { heap[p + 6] = ref(weak_first); weak_first = p; weak_more = 1; }
       if k == ROPE { mark(heap[p + 2][31:0]); mark(heap[p + 3][31:0]); return; }
       if k >= OBJECT {
         mark(heap[p + 1][31:0]);
@@ -291,6 +294,47 @@ component javascript(
         from = 3;
       }
       for i: u32 in 0..HEAP { if i + from >= n { return; } mark_value(heap[p + from + i]); }
+    }
+  }
+  // Weak maps and sets. While garbage is looked for, those that are in use are a list, from weak_first on through their fourth words.
+  reg weak_first: u32;
+  reg weak_more: u1;              // something was marked since the list was last gone through
+  fn is_weak(p: u32) -> u1 { return (kind_of(p) == MAP || kind_of(p) == SET) && heap[p + 5] == int_of(2); }
+  fn is_marked(v: u64) -> u1 { return v[63:48] < STR || heap[v[31:0]][55] == 1; }
+  proc follow_weak() {
+    var p: u32 = weak_first;
+    for i: u32 in 0..HEAP {
+      if p == 0 { return; }
+      weak_values(map_row(p));
+      p = heap[p + 6][31:0];
+    }
+  }
+  proc weak_values(r: u32) {
+    if r == 0 { return; }
+    mark(r);
+    mark(heap[r + 2][31:0]);
+    let n: u32 = heap[r + 1][31:0];
+    for i: u32 in 0..HEAP {
+      if i >= n { return; }
+      let at: u32 = r + 4 + i * 3;
+      if is_marked(heap[at]) == 1 && is_marked(heap[at + 1]) == 0 { mark_value(heap[at + 1]); weak_more = 1; }
+    }
+  }
+  proc drop_weak() {
+    for i: u32 in 0..HEAP {
+      if weak_first == 0 { return; }
+      let p: u32 = weak_first;
+      if map_row(p) != 0 { drop_unmarked(map_row(p)); }
+      weak_first = heap[p + 6][31:0];
+      heap[p + 6] = UNDEFINED;
+    }
+  }
+  proc drop_unmarked(r: u32) {
+    let n: u32 = heap[r + 1][31:0];
+    for i: u32 in 0..HEAP {
+      if i >= n { return; }
+      let at: u32 = r + 4 + i * 3;
+      if is_marked(heap[at]) == 0 { heap[at] = HOLE; heap[at + 1] = UNDEFINED; heap[r + 1] = heap[r + 1] + 0x100000000; }
     }
   }
   proc follow_all() {
@@ -339,6 +383,23 @@ component javascript(
       p = zext(h[23:0], 32);
     }
   }
+  // What there was no room for in mark_rows, and what weak maps have for keys that are marked.
+  proc follow_rest() {
+    for again: u32 in 0..HEAP {
+      if spilled == 1 { spilled = 0; follow_marked(); }
+      else if weak_more == 1 { weak_more = 0; follow_weak(); follow_all(); }
+      else { return; }
+    }
+  }
+  proc follow_marked() {
+    var p: u32 = 2;
+    for i: u32 in 0..HEAP {
+      if p >= HEAP { return; }
+      let size: u32 = size_of(p);
+      if heap[p][55] == 1 { let k: u8 = kind_of(p); if k > STR16 && k != RAW && k != BIGINT { follow(p); follow_all(); } }
+      p = p + size;
+    }
+  }
   proc collect() {
     close_run();
     // The rows that were not swept since the last marking may still be marked by it.
@@ -349,21 +410,12 @@ component javascript(
     used = 0;
     mark_n = 0;
     spilled = 0;
+    weak_first = 0;
+    weak_more = 0;
     mark_roots();
     follow_all();
-    for again: u32 in 0..1024 {
-      if spilled == 1 {
-        spilled = 0;
-        var p: u32 = 2;
-        for i: u32 in 0..HEAP {
-          if p < HEAP {
-            let size: u32 = size_of(p);
-            if heap[p][55] == 1 { let k: u8 = kind_of(p); if k > STR16 && k != RAW && k != BIGINT { follow(p); follow_all(); } }
-            p = p + size;
-          }
-        }
-      }
-    }
+    follow_rest();
+    drop_weak();
     purge_atoms();
     for i: u32 in 0..FOUND { found_key[i] = 0; }
     start_sweep();

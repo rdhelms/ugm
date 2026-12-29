@@ -1,7 +1,7 @@
 {
   "machine": "web-page",
   "name": "Web browser",
-  "summary": "Games made for web browsers, written in JavaScript, have been played on every kind of computer and phone since the 2000s. A game is a web page: one .html file, or a .zip archive with an index.html and all that it needs. UGM describes what a page meets in a browser: its elements and their styles, drawing on a canvas, drawings in SVG, letters, WebGL (the way in which most games in 3D draw), sound, the keyboard, the mouse and what a game keeps. It is no copy of an existing browser, and it reaches nothing on the internet.",
+  "summary": "Games made for web browsers have been played on every kind of computer and phone since the 2000s. A game is a web page: one .html file, or a .zip archive with an index.html and all that it needs. Its programs are in JavaScript or in WebAssembly, which compilers make of games in C, C++, Rust and other languages. UGM describes what a page meets in a browser: its elements and their styles, drawing on a canvas, drawings in SVG, letters, WebGL (the way in which most games in 3D draw), sound, the keyboard, the mouse and what a game keeps, also in databases. It is no copy of an existing browser, and it reaches nothing on the internet.",
   "games": [
     "ONOFF by Daniel Marino and Brad Dunbar",
     "Bee Kind by picosonic",
@@ -12,7 +12,10 @@
     "Cookie Clicker",
     "HexGL by Thibaut Despoulain",
     "LittleJS Platformer by Frank Force",
-    "LittleJS Puzzle by Frank Force"
+    "LittleJS Puzzle by Frank Force",
+    "Rocket by Adolfo Ochagavía",
+    "Snake by Ian Eito, Albert Martos and Ramon Santamaria",
+    "Gold Fever by Ian Eito, Albert Martos and Ramon Santamaria"
   ],
   "parts": {
     "web_page": {
@@ -20,6 +23,11 @@
       "about": "The page: its window, its files, its drawing, its sound, its clock, and what its programs keep.",
       "members": {
         "vm": "JavaScript",
+        "wa": "WebAssembly",
+        "wa_module": "WebAssembly modules as loaded",
+        "wa_stack": "Values of the WebAssembly functions that run",
+        "wa_globals": "Globals of WebAssembly modules",
+        "wa_table": "Tables of WebAssembly modules",
         "file": "Page and its files",
         "picture": "Picture shown",
         "saved": "What programs keep",
