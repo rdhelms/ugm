@@ -22,7 +22,12 @@ export const orV = (a: Val, b: Val): Val => (typeof a === 'number' ? (a | (b as 
 export const xorV = (a: Val, b: Val): Val => (typeof a === 'number' ? (a ^ (b as number)) >>> 0 : a ^ (b as bigint));
 export const shrV = (v: Val, n: number): Val => (typeof v === 'number' ? (n >= 32 ? 0 : v >>> n) : v >> BigInt(n));
 // The least number of the form 2^n - 1 that is no less than v.
-export const below = (v: Val): Val => (typeof v === 'number' ? (v === 0 ? 0 : v >= 0x80000000 ? 0xffffffff : 2 ** (32 - Math.clz32(v)) - 1) : v === 0n ? 0n : (1n << BigInt(v.toString(2).length)) - 1n);
+export const below = (v: Val): Val => {
+  if (typeof v === 'number') return v === 0 ? 0 : v >= 0x80000000 ? 0xffffffff : 2 ** (32 - Math.clz32(v)) - 1;
+  if (v >= 1n << 64n) return (1n << BigInt(v.toString(2).length)) - 1n;
+  const high = Number(v >> 32n);
+  return MASKS_B[high ? 64 - Math.clz32(high) : 32 - Math.clz32(Number(v))];
+};
 
 const signedN = (v: number, w: number): number => (w >= 32 ? v | 0 : (v << (32 - w)) >> (32 - w));
 

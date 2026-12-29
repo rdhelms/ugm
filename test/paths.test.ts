@@ -36,6 +36,105 @@ const addn = (a: number, n: number): number => 0x40 | (a << 3) | n;
 const store = (a: number, b: number): number => 0x80 | (a << 3) | b;
 const jump = (a: number, to: number): number => 0xc0 | (a << 4) | (to / 2);
 
+// A processor whose tests follow from one another: sums and differences of 32 bits with their flags, eight conditions on
+// them, addresses of values of four bytes that a limit and a table of frames of 16 bytes apply to, a mode, returns to a
+// place held in a register, and a count of the steps left in a tick.
+const FLAGS = `component flags {
+  mem program: u16[256];
+  mem data: u8[60];
+  mem regs: u32[4];
+  mem frame: u2[2];
+  mem limit: u32[2];
+  reg pc: u8;
+  reg mode: u2;
+  reg n: u1;
+  reg z: u1;
+  reg c: u1;
+  reg v: u1;
+  reg credit: u9;
+  fn holds(k: u3, sign: u1, zero: u1, carry: u1, over: u1) -> u1 {
+    match k {
+      0 => { return zero; }
+      1 => { return ~zero; }
+      2 => { return carry; }
+      3 => { return carry | zero; }
+      4 => { return sign ^ over; }
+      5 => { return ~(sign ^ over); }
+      6 => { return ~zero & ~(sign ^ over); }
+      _ => { return sign; }
+    }
+  }
+  tick {
+    credit = (credit[8] == 1 ? credit : 0) + 60;
+    for k: u6 in 0..60 same_path(pc, mode) {
+      if credit[8] == 1 || credit == 0 { return; }
+      let op = program[pc];
+      let x = regs[op[11:10]];
+      let y = op[9] == 1 ? sext(op[8:4], 32) : regs[op[8:7]];
+      pc = pc + 1;
+      credit = credit - 1 - zext(op[3:3], 9);
+      match op[15:12] {
+        0 | 1 => {
+          let s = zext(x, 33) + zext(y, 33);
+          regs[op[11:10]] = s[31:0];
+          n = s[31]; z = s[31:0] == 0; c = s[32]; v = (x[31] ^ s[31]) & (y[31] ^ s[31]);
+        }
+        2 | 3 | 4 | 5 => {
+          let s = zext(x, 33) - zext(y, 33);
+          if op[13] == 1 { regs[op[11:10]] = s[31:0]; }
+          n = s[31]; z = s[31:0] == 0; c = s[32]; v = (x[31] ^ y[31]) & (x[31] ^ s[31]);
+        }
+        6 | 7 | 8 | 9 => { if holds(op[11:9], n, z, c, v) == 1 { pc = pc + sext(op[7:4], 8); } }
+        10 | 11 => {
+          let at = x + sext(op[8:4], 32);
+          let place = cat(frame[mode[0]], at[3:0]);
+          if zext(at, 33) + 3 <= zext(limit[mode[0]], 33) && zext(at[3:0], 5) + 4 <= 16 {
+            if op[12] == 1 {
+              for i: u6 in 0..4 { let from = regs[1] >> cat(i[1:0], 3'd0); data[place + i] = from[7:0]; }
+            } else {
+              regs[1] = cat(data[place + 3], data[place + 2], data[place + 1], data[place]);
+            }
+          }
+        }
+        12 => { regs[3] = zext(pc, 32); pc = op[7:0]; }
+        13 => { pc = regs[3][7:0]; }
+        14 => {
+          if op[9:8] == 0 { mode = op[1:0]; }
+          else if x != 0 { if x <= 40 { if x <= 9 { if x == 6 { regs[0] = y; } regs[2] = regs[2] + 1; } } }
+        }
+        15 => { regs[op[11:10]] = zext(op[9:0], 32); }
+      }
+    }
+  }
+}`;
+
+test('paths give what the reference interpreter gives for programs of any kind, with tests that follow from one another', () => {
+  let made = 0;
+  for (let seed = 1; seed <= 12; seed++) {
+    let x = seed * 0x9e3779b1;
+    const random = (n: number): number => { x = Math.imul(x ^ (x >>> 15), 0x2c1b3c6d) + 0x6d2b79f5; return ((x ^ (x >>> 12)) >>> 0) % n; };
+    const d = elaborate([{ file: 'flags.ugm', text: FLAGS }], 'flags');
+    const fast = wasmWithPaths(3)(d);
+    const both = [interpreter(d), fast];
+    const write = (mem: string, at: number, v: number): void => both.forEach((m) => m.setMemValue(fast.memSlot(mem), at, BigInt(v)));
+    for (let i = 0; i < 256; i++) { write('program', i, random(65536)); write('data', i % 60, random(256)); }
+    const limits = (): void => { for (let i = 0; i < 2; i++) { write('limit', i, [0xffffffff, 63, 40][random(3)]); write('frame', i, random(4)); } };
+    limits();
+    const pc = d.regs.findIndex((r) => r.path.endsWith('pc'));
+    for (let t = 0; t < 400; t++) {
+      // (Most programs soon stay in a short loop: each goes on somewhere else now and then.)
+      if (t % 4 === 3) { const to = BigInt(random(16) * 16); both.forEach((m) => m.setRegValue(pc, to)); }
+      if (t % 5 === 4) write('regs', random(4), [random(64), random(8), 0x80000000 - random(4), 0xffffffff - random(16)][random(4)]);
+      if (t % 100 === 99) limits();
+      if (t % 40 === 39) write('program', random(256), random(65536));
+      for (const m of both) m.run(1, [], () => false);
+      assert.equal(stateDigest(both[1]), stateDigest(both[0]), `program ${seed}, after tick ${t}`);
+    }
+    made += fast.pathsMade;
+  }
+  assert.ok(made > 100, `${made} paths were made`);
+});
+
 // Runs a program on the tier with paths and on the reference interpreter, and compares them after every tick; `change`
 // may change both before a tick. Returns how many paths were made.
 function same(program: number[], ticks: number, change: (tick: number, write: (at: number, v: number) => void) => void = () => {}): number {

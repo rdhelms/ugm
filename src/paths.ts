@@ -24,6 +24,10 @@ import { Body, LOAD, Module, STORE, markWritten, T_F32, T_F64, T_I32, T_I64, ali
 
 // ----- values and nodes --------------------------------------------------------------------------------------------
 
+// Bounds are kept, as numbers, of values of up to so many bits, and looked for in the nodes that so many others lead to.
+const EXACT = 50;
+const DEEP = 6;
+
 type Op = 'const' | 'reg' | 'sig' | 'cell' | 'step' | 'load' | 'table' | 'fn' | 'call' | 'inst' | 'pair' | 'slice' | 'zext' | 'sext' | 'mux' | I.BinOp;
 const OPS: Op[] = ['const', 'reg', 'sig', 'cell', 'step', 'load', 'table', 'fn', 'call', 'inst', 'pair', 'slice', 'zext', 'sext', 'mux', 'add', 'sub', 'mul', 'divu', 'remu', 'and', 'or', 'xor', 'shl', 'shr', 'sar', 'eq', 'ne', 'ltu', 'leu', 'lts', 'les'];
 const OP = Object.fromEntries(OPS.map((o, i) => [o, i])) as Record<Op, number>;
@@ -49,6 +53,12 @@ type Node = {
   args: Node[] | null; // fn, call, inst: its arguments (call: a pair as its two halves)
   next: Node | null; // another node with the same key (Recorder.node)
   shown: Node | null; // the constant that a test has shown it to be
+  by: Act | null; // the test that has (null: it was so when the path was entered)
+  // What it is at least and at most, by `can` and by what tests have shown, and the tests that have. (Kept for up to EXACT bits.)
+  least: number;
+  most: number;
+  leastBy: Act | null;
+  mostBy: Act | null;
   // What its path's code (PathCode) holds of it, for the way through the whole path and for the exit made last: how
   // often it is read, and the local that holds it (-1: none).
   uses: number;
@@ -73,20 +83,28 @@ function each(x: Node, f: (y: Node) => void): void {
 // Why a path ends where it does.
 class Stop extends Error {}
 
+// A test: `guard` when what comes after it in its step must not be done if it fails, such as a load from past the memory's end;
+// `needed` when another test was left out because this one shows the same.
+type Test = { k: 'test'; cond: Node; holds: boolean; step: number; guard: boolean; needed: boolean };
+
 // What a path does, in order. A test belongs to step `step` of the path, whose own writes come after all its tests.
 type Act =
   | { k: 'load'; node: Node }
   | { k: 'call'; halves: Node[] }
-  | { k: 'test'; cond: Node; holds: boolean; step: number }
+  | Test
   | { k: 'store'; mem: number; at: Node; value: Node; bytes: number };
 
 // The places of the state are numbered: the registers by their slots, and after them the elements of memories, CELLS for
 // each memory.
 const CELLS = 64; // a memory of at most so many elements is held element by element
 
+// In place of the test that has shown something: it follows from several.
+const MIXED: Act = { k: 'call', halves: [] };
+
 // The steps of a path, what they do, and what they write of that state: all writes in order, and how many of them come
-// before each step and, last, before the path's end.
-export type Path = { steps: number; acts: Act[]; writes: [slot: number, value: Node][]; before: number[] };
+// before each step and, last, before the path's end. `starts` has, by slot, what the path has read of the state that it
+// starts from.
+export type Path = { steps: number; acts: Act[]; writes: [slot: number, value: Node][]; before: number[]; starts: Map<number, Node> };
 
 // A loop with "same_path".
 export type PathLoop = {
@@ -113,6 +131,7 @@ export type PathHost = {
   loops: PathLoop[];
   next: number; // the address of the table that gives, for each path, the next path of its place
   bytes: Bytes; // what recorders have found where the program is
+  steady: Steady; // and in the state
 };
 
 // The elements of memories that paths have been made for as parts of the program, with the values that they had. One
@@ -133,10 +152,62 @@ export class Bytes {
   changes(mem: number, index: number): boolean { return this.changing[mem]?.has(index) ?? false; }
 }
 
+// The places of the state that no path writes, or only with the value that they have, and that every recorder has found
+// with one value, such as what a processor's mode is: a path is made for that value, and tests it once.
+const SIGHTINGS = 16; // how many recorders have to have found it
+const MOST_BITS = 10; // of the arguments of a tabled fn, for which it is found out which of them make a difference
+const FEW_BITS = 3; // so many are computed with instead of reading the table
+const ALL_BITS: [number, number][] = [[-1, -1]];
+export class Steady {
+  private readonly seen: ({ v: Val; times: number } | undefined)[]; // by slot
+  private readonly changing: boolean[];
+  constructor(d: I.Design) {
+    const slots = d.regs.length + d.mems.length * CELLS;
+    this.seen = new Array(slots).fill(undefined);
+    this.changing = new Array(slots).fill(false);
+  }
+  // Whether the place is one of those, now that a recorder finds it with the value v.
+  found(slot: number, v: Val): boolean {
+    if (this.changing[slot]) return false;
+    const x = this.seen[slot];
+    if (!x) { this.seen[slot] = { v, times: 1 }; return false; }
+    if (x.v !== v) { this.changing[slot] = true; return false; }
+    return ++x.times > SIGHTINGS;
+  }
+  written(slot: number, v: Val | null): void {
+    if (v === null || this.seen[slot]?.v !== v) this.changing[slot] = true;
+  }
+
+  // The bits of the arguments of a tabled fn that make a difference to its value, when the arguments that are constants
+  // are as given: the argument and the bit in it, and the values for all combinations of them (the first bit the lowest).
+  private readonly tables = new Map<string, { bits: [arg: number, bit: number][]; values: Val[] }>();
+  reads(fn: number, args: Node[], of: (args: Node[]) => Val): { bits: [arg: number, bit: number][]; values: Val[] } {
+    let key = `${fn}`;
+    const open: [number, number][] = [];
+    args.forEach((x, i) => { if (isC(x)) key += `,${x.v}`; else { key += ','; for (let j = 0; j < x.w; j++) open.push([i, j]); } });
+    let r = this.tables.get(key);
+    if (r) return r;
+    if (open.length > MOST_BITS) r = { bits: ALL_BITS, values: [] };
+    else {
+      const all: Val[] = [];
+      for (let k = 0; k < 2 ** open.length; k++) {
+        const at = args.map(() => 0);
+        open.forEach(([i, j], n) => { at[i] += ((k >> n) & 1) * 2 ** j; });
+        all.push(of(args.map((x, i) => (isC(x) ? x : constant(x.w, at[i])))));
+      }
+      const used = open.map((_, n) => n).filter((n) => all.some((v, k) => v !== all[k ^ (1 << n)]));
+      r = { bits: used.map((n) => open[n]), values: Array.from({ length: 2 ** used.length }, (_, k) => all[used.reduce((at, n, i) => at + (((k >> i) & 1) << n), 0)]) };
+    }
+    this.tables.set(key, r);
+    return r;
+  }
+}
+
 export const PLACES = 1 << 15; // the entries of a loop's table of places, a power of 2
 export const PLACE_BYTES = 16;
 export const MOST_PATHS = 1 << 13; // the most paths of one machine, about 80 MB of WebAssembly
 
+const LEAST_STEPS = 8; // a path of so many steps ends where another one starts
 const MOST_STEPS = 40; // the most steps of a path
 const MOST_ACTS = 260; // the most acts, after which a path ends with the step that it is in
 // The most acts and computed values of a path with its last step. A step that would take it further, such as one that moves much of a
@@ -183,7 +254,7 @@ export function calledFns(d: I.Design): (CalledFn | null)[] {
 }
 
 function nodeOf(id: number, op: Op, w: number, v: Val, can: Val, a: Node | null, b: Node | null, c: Node | null, n: number, at: number, bytes: number, args: Node[] | null, next: Node | null): Node {
-  return { id, op, w, v, can, a, b, c, n, at, bytes, args, next, shown: null, uses: 0, live: false, ls: -1, order: 0, exit: 0, exitUses: 0, exitLs: -1 };
+  return { id, op, w, v, can, a, b, c, n, at, bytes, args, next, shown: null, by: null, least: 0, most: w > EXACT ? Infinity : typeof can === 'number' ? (can === 0 ? 0 : 2 ** (32 - Math.clz32(can)) - 1) : Number(below(can)), leastBy: null, mostBy: null, uses: 0, live: false, ls: -1, order: 0, exit: 0, exitUses: 0, exitLs: -1 };
 }
 
 // The nodes of constants: those of small numbers are made once.
@@ -203,6 +274,9 @@ const alike = (x: Node | null, y: Node | null): boolean => x === y || (x !== nul
 // The nodes of the path being recorded, by their keys.
 const buckets: (Node | null)[] = new Array(1 << 12).fill(null);
 
+// What the Recorder made last for a tier has as `state` and `slots`: one array for all, since a machine can have very many slots.
+const stateOf = new WeakMap<PathHost, { state: (Node | undefined)[]; slots: number[] }>();
+
 // Where a recorder reads the machine's state, which it never writes.
 export type Source = {
   reg: (slot: number) => Val; // (a bigint for a register of more than 64 bits too)
@@ -219,15 +293,22 @@ export class Recorder {
   private readonly host: PathHost;
   private readonly from: Source;
   private nodes = 1;
+  private readonly keyed: (number | undefined)[] = [undefined]; // by a node's id, its place in `buckets`
   private readonly state: (Node | undefined)[]; // by slot, what the path has read or written of the state
+  private readonly slots: number[]; // which those are
   private readonly wrote: boolean[]; // whether it has written each memory that is held element by element
   private readonly written: Path['writes'] = []; // every write of the state
   private writes: Write[] = []; // the step's writes of memories that are not held element by element
   private readonly version: number[]; // how many of the path's acts so far store into each memory
   private readonly stored: (Map<number, Val> | undefined)[] = []; // the elements that they stored, as recorded
   private acts: Act[] = [];
+  private readonly bounded: [node: Node, least: number, most: number, leastBy: Act | null, mostBy: Act | null][] = []; // the nodes whose bounds tests have shown, and what was known before
   private readonly learned: Node[] = []; // the nodes that tests have shown to be constants, in order
   private step = 0;
+  private first = 0; // the first act of the step
+  private testing: Act | null = null; // the test from which something is being learned
+  private trying = false; // see `untested`
+  private readonly starts = new Map<number, Node>(); // see Path
   private readonly slices = new Map<number, Node>(); // the bits taken of values computed from two others, by value, lowest bit and width
 
   constructor(host: PathHost, from: Source) {
@@ -236,12 +317,16 @@ export class Recorder {
     this.from = from;
     this.version = this.d.mems.map(() => 0);
     this.wrote = this.d.mems.map(() => false);
-    this.state = new Array(this.d.regs.length + this.d.mems.length * CELLS).fill(undefined);
+    let known = stateOf.get(host);
+    if (!known) stateOf.set(host, known = { state: new Array(this.d.regs.length + this.d.mems.length * CELLS).fill(undefined), slots: [] });
+    ({ state: this.state, slots: this.slots } = known);
+    for (const x of this.slots) this.state[x] = undefined;
+    this.slots.length = 0;
     buckets.fill(null);
   }
 
   // The path from the start of step k of a loop, or null when it has no step.
-  record(l: PathLoop, k: number): Path | null {
+  record(l: PathLoop, k: number, known: (key: bigint) => boolean): Path | null {
     const before = [0];
     let acts = 0;
     let steps = 0;
@@ -261,6 +346,12 @@ export class Recorder {
         f.locals[l.loop.local] = this.bin('add', this.node('step', w, toVal(BigInt(k), w), maskV(w), null, null, null, 0), this.constant(w, steps));
         if (steps === 0) code.ends.forEach((e) => this.learn(e(this, f), 0));
         if (code.until && this.truth(code.until(this, f))) break;
+        // Where the program goes on at a place that it has computed, as after a return, the path goes on only at the same one.
+        if (steps > 0) {
+          let key = 0n;
+          code.keys.forEach((e, i) => { const x = this.value(e(this, f)); if (i < l.inKey) key = (key << BigInt(x.w)) | big(x.v); });
+          if (steps >= LEAST_STEPS && known(key)) break;
+        }
         if (code.body(this, f)) break;
         this.commit();
         steps++;
@@ -271,7 +362,7 @@ export class Recorder {
       if (!(e instanceof Stop)) throw e;
     }
     if (steps === 0) return null;
-    return { steps, acts: this.acts.slice(0, acts), writes: this.written, before };
+    return { steps, acts: this.acts.slice(0, acts), writes: this.written, before, starts: this.starts };
   }
 
   // ----- nodes -----
@@ -300,6 +391,7 @@ export class Recorder {
     }
     const x = nodeOf(this.nodes++, op, w, v, can, a, b, c, n, at, bytes, args, buckets[k]);
     buckets[k] = x;
+    this.keyed[x.id] = k;
     return x;
   }
 
@@ -310,6 +402,7 @@ export class Recorder {
   private pair(hi: Node, lo: Node, w: number): Node {
     const v = (big(hi.v) << 64n) | big(lo.v);
     if (isC(hi) && isC(lo)) return this.constant(w, v);
+    this.keyed[this.nodes] = undefined;
     return nodeOf(this.nodes++, 'pair', w, v, (big(hi.can) << 64n) | big(lo.can), lo, hi, null, 0, 0, 0, null, null);
   }
   private low(x: Node): Node { return isC(x) ? this.constant(64, x.v) : this.now(x.a!); }
@@ -367,6 +460,18 @@ export class Recorder {
         }
         break;
       case 'add': case 'sub': case 'mul': case 'and': case 'or': case 'xor': case 'mux': {
+        // (Of a sum, bits do not depend on higher ones.)
+        if (lo > 0 && lo + w < a.w && (a.op === 'add' || a.op === 'sub' || a.op === 'mul')) return this.slice(this.slice(a, 0, lo + w), lo, w);
+        if (a.op === 'add' && isC(a.b!) && a.w <= EXACT) {
+          // Bits that are the same in all numbers between its bounds.
+          const least = Math.floor(this.least(a) / 2 ** lo);
+          if (least === Math.floor(this.most(a) / 2 ** lo)) return this.constant(w, v);
+          // The highest bit of x - n is 1 when x is less than n, unless x is so large that it is 1 for that.
+          const n = 2 ** a.w - Number(a.b!.v);
+          if (w === 1 && lo === a.w - 1 && n <= 2 ** lo && this.most(a.a!) - n < 2 ** lo) return this.bin('ltu', a.a!, this.constant(a.w, toVal(BigInt(n), a.w)));
+        }
+        const borrow = w === 1 && this.borrow(a, lo);
+        if (borrow) return borrow;
         // Kept, as a value that many others are computed from, each from two of them, would be come to in very many ways.
         const key = (a.id * 64 + lo) * 65 + w;
         const kept = this.slices.get(key);
@@ -381,6 +486,19 @@ export class Recorder {
         break;
     }
     return this.node('slice', w, v, can, a, null, null, lo);
+  }
+
+  // Bit n of the sum or the difference of two values of n bits, as a comparison; or null.
+  private borrow(a: Node, n: number): Node | null {
+    if (n > 48 || a.a!.op !== 'zext' || a.a!.a!.w !== n) return null;
+    const x = a.a!.a!;
+    if (a.op === 'sub' && a.b!.op === 'zext' && a.b!.a!.w === n) return this.bin('ltu', x, a.b!.a!);
+    if (a.op !== 'add' || !isC(a.b!) || a.w !== n + 1) return null;
+    const k = Number(a.b!.v);
+    const all = 2 ** n;
+    // x + k has the bit when x is at least 2^n - k; x - (2^n - (k - 2^n)), when x is less than that.
+    if (k < all) return this.not(this.bin('ltu', x, this.constant(n, toVal(BigInt(all - k), n))));
+    return k === all ? this.constant(1, 1) : this.bin('ltu', x, this.constant(n, toVal(BigInt(2 * all - k), n)));
   }
 
   // The same of a value computed from two, when it is computed from bits of these; or null.
@@ -413,6 +531,7 @@ export class Recorder {
       if (isC(t) && isC(f)) return isZero(t.v) ? this.not(c) : c;
       if (isC(t)) return isZero(t.v) ? this.bin('and', this.not(c), f) : this.bin('or', c, f);
       if (isC(f)) return isZero(f.v) ? this.bin('and', c, t) : this.bin('or', this.not(c), t);
+      if (this.same(t, this.not(f))) return this.bin('xor', c, f);
     }
     // One bit of a value set to c: (x | K) when c, (x & ~K) when not.
     if (w > 1 && f.op === 'and' && isC(f.b!) && t.op === 'or' && isC(t.b!) && this.same(t.a!, f.a!) && t.b!.v === xorV(f.b!.v, maskV(w))) {
@@ -457,6 +576,9 @@ export class Recorder {
         if (a === b) return zero();
         // (x + k) - y as (x - y) + k
         if (a.op === 'add' && isC(a.b!)) return this.bin('add', this.bin('sub', a.a!, b), a.b!);
+        // x - (y + k) as (x - y) - k, and x - (x - y) as y
+        if (b.op === 'add' && isC(b.b!)) return this.bin('sub', this.bin('sub', a, b.a!), b.b!);
+        if (b.op === 'sub' && b.a === a) return b.b!;
         break;
       case 'add':
         if (kb && isZero(b.v)) return a;
@@ -471,6 +593,7 @@ export class Recorder {
         break;
       case 'and':
         if (a === b) return a;
+        if (w === 1 && !kb) { const x = this.nextTo(a, b, 'ltu', 'ne') ?? this.nextTo(b, a, 'ltu', 'ne'); if (x) return x; }
         if (isZero(andV(a.can, b.can))) return zero();
         if (kb) {
           if (andV(a.can, b.v) === a.can) return a;
@@ -483,6 +606,7 @@ export class Recorder {
         }
         break;
       case 'or': {
+        if (w === 1 && !kb) { const x = this.nextTo(a, b, 'leu', 'eq') ?? this.nextTo(b, a, 'leu', 'eq'); if (x) return x; }
         if (a === b || (kb && isZero(b.v))) return a;
         if (kb && b.v === all) return b;
         if (kb && a.op === 'or' && isC(a.b!)) return this.bin('or', a.a!, this.bin('or', a.b!, b));
@@ -492,6 +616,7 @@ export class Recorder {
       }
       case 'xor':
         if (a === b) return zero();
+        if (w === 1 && !kb) { const x = this.less(a, b) ?? this.less(b, a); if (x) return x; }
         if (kb && isZero(b.v)) return a;
         if (kb && a.op === 'xor' && isC(a.b!)) return this.bin('xor', a.a!, this.bin('xor', a.b!, b));
         if (kb && w === 1) {
@@ -541,18 +666,38 @@ export class Recorder {
             return t === eq ? a.a! : this.not(a.a!);
           }
         }
+        if (kb && ow <= EXACT && (Number(b.v) < this.least(a) || Number(b.v) > this.most(a))) return truth(false);
         if (a.op === 'zext' && b.op === 'zext' && a.a!.w === b.a!.w) return this.bin(op, a.a!, b.a!);
         break;
       }
       case 'ltu':
         if (a === b) return zero();
-        if (kb && below(a.can) < b.v) return this.constant(1, 1);
         if (kb && isZero(b.v)) return zero();
         if (isC(a) && a.v === all) return zero();
+        // (Whether a number is at most another is asked in one way.)
+        if (kb) return this.bin('leu', a, this.constant(ow, binaryVal('sub', b.v, wide(ow) ? 1n : 1, ow, ow)));
+        if (isC(a)) {
+          const x = this.bin('leu', b, a);
+          if (isC(x) || x.op !== 'leu') return this.not(x);
+          [a, b] = [x.b!, x.a!];
+          return this.node('ltu', 1, binaryVal('ltu', a.v, b.v, a.w, 1), 1, a, b, null, 0);
+        }
+        if (a.op === 'zext' && b.op === 'zext' && a.a!.w === b.a!.w) return this.bin(op, a.a!, b.a!);
         break;
       case 'leu':
         if (a === b || (isC(a) && isZero(a.v))) return this.constant(1, 1);
+        if (isC(a)) return this.bin('ltu', this.constant(ow, binaryVal('sub', a.v, wide(ow) ? 1n : 1, ow, ow)), b);
         if (kb && below(a.can) <= b.v) return this.constant(1, 1);
+        if (kb && ow <= EXACT) {
+          const c = Number(b.v);
+          const most = this.most(a);
+          if (most <= c) return this.constant(1, 1);
+          if (this.least(a) > c) return zero();
+          // x + k at most c, where the sum cannot be too large for its width, as x at most c - k
+          if (a.op === 'add' && isC(a.b!) && this.most(a.a!) + Number(a.b!.v) < 2 ** ow) return this.bin('leu', a.a!, this.constant(ow, binaryVal('sub', b.v, a.b!.v, ow, ow)));
+        }
+        if (kb && a.op === 'zext') return this.bin('leu', a.a!, this.constant(a.a!.w, b.v));
+        if (a.op === 'zext' && b.op === 'zext' && a.a!.w === b.a!.w) return this.bin(op, a.a!, b.a!);
         break;
       case 'lts': case 'les':
         if (a === b) return this.constant(1, op === 'les' ? 1 : 0);
@@ -560,6 +705,33 @@ export class Recorder {
     }
     const v = binaryVal(op, a.v, b.v, ow, w);
     return this.node(op, w, v, this.canOf(op, a, b, w), a, b, null, 0);
+  }
+
+  // x at most c, or x = c + 1: x at most c + 1. And x more than c, and x not c + 1: x more than c + 1.
+  private nextTo(a: Node, b: Node, order: 'leu' | 'ltu', equal: 'eq' | 'ne'): Node | null {
+    if (a.op !== order || b.op !== equal || !isC(b.b!)) return null;
+    const [x, c] = order === 'leu' ? [a.a!, a.b!] : [a.b!, a.a!];
+    if (!isC(c) || x !== b.a || isZero(b.b!.v) || c.v !== binaryVal('sub', b.b!.v, wide(x.w) ? 1n : 1, x.w, x.w)) return null;
+    return order === 'leu' ? this.bin('leu', x, b.b!) : this.bin('ltu', b.b!, x);
+  }
+
+  // The sign of x - y xor whether that difference is too large for its width: whether x is less than y as signed numbers.
+  // (Too large: x and y have different signs, and so have x and the difference.)
+  private less(sign: Node, over: Node): Node | null {
+    if (sign.op !== 'slice' || over.op !== 'and') return null;
+    const d = sign.a!;
+    const n = d.w - 1;
+    if (sign.n !== n) return null;
+    for (const [p, q] of [[over.a!, over.b!], [over.b!, over.a!]]) {
+      // q: the signs of x and of the difference; p: those of x and y, where y may be a constant.
+      if (q.op !== 'xor' || (q.a !== sign && q.b !== sign)) continue;
+      const s = q.a === sign ? q.b! : q.a!;
+      if (s.op !== 'slice' || s.n !== n || s.a!.w !== d.w) continue;
+      const x = s.a!;
+      const y = this.bin('sub', x, d);
+      if (this.same(p, this.bin('xor', s, this.slice(y, n, 1)))) return this.bin('lts', x, y);
+    }
+    return null;
   }
 
   // An operation on values of more than 64 bits, by their halves.
@@ -615,7 +787,7 @@ export class Recorder {
     if (x.op !== 'load' || y.op !== 'load' || x.n !== y.n || x.at !== y.at || x.at !== this.version[x.n] || x.w !== n || x.bytes * 8 !== n || y.bytes * 8 !== y.w) return null;
     const bytes = x.bytes + y.bytes;
     if (bytes > 8 || bytes * 8 > lo.w || !this.follows(x.a!, y.a!, x.bytes)) return null;
-    if (!this.within(x.n, x.a!)) return null;
+    if (!this.within(x.n, x.a!, bytes)) return null;
     const v = toVal(big(x.v) | (big(y.v) << BigInt(n)), bytes * 8);
     return this.zext(this.load(x.n, x.a!, bytes, v), lo.w);
   }
@@ -625,16 +797,21 @@ export class Recorder {
     return x.w === y.w && this.same(this.bin('add', x, this.constant(x.w, n)), y);
   }
 
-  // Whether 8 elements of a memory from index `at` are there, which a test shows once for an index.
-  private within(mem: number, at: Node): boolean {
-    const last = this.d.mems[mem].size - 8;
+  // Whether `bytes` elements of a memory from index `at` are there, which a test shows.
+  private within(mem: number, at: Node, bytes: number): boolean {
+    const last = this.d.mems[mem].size - bytes;
     // (The indices after `at` must not wrap at its width either.)
-    const most = Math.min(last, at.w > 32 ? last : 2 ** at.w - 8);
+    const most = Math.min(last, at.w > 32 ? last : 2 ** at.w - bytes);
     if (most < 0) return false;
     if (isC(at)) return at.v <= most;
-    const c = this.bin('leu', at, this.constant(at.w, most));
+    let c = this.bin('leu', at, this.constant(at.w, most));
     if (isZero(c.v)) return false;
-    this.truth(c);
+    // (For elements after x, x is tested: one test then shows it for several of them.)
+    if (!isC(c) && at.op === 'add' && isC(at.b!) && at.b!.v < most) {
+      const x = this.bin('leu', at.a!, this.constant(at.w, most - Number(at.b!.v)));
+      if (!isZero(x.v)) c = x;
+    }
+    this.truth(c, true);
     return true;
   }
 
@@ -649,13 +826,56 @@ export class Recorder {
   // ----- tests -----
 
   // Whether a condition holds: known, or as recorded and from here on tested.
-  truth(c: Node): boolean {
+  truth(c: Node, guard = false): boolean {
     if (isC(c)) return !isZero(c.v);
     const holds = !isZero(c.v);
-    if (c.w !== 1) return this.truth(this.bin('ne', c, this.constant(c.w, 0)));
-    this.act({ k: 'test', cond: c, holds, step: this.step });
+    if (c.w !== 1) return this.truth(this.bin('ne', c, this.constant(c.w, 0)), guard);
+    // One that shows more than an earlier one of the step about the same number takes its place.
+    if (guard && !this.trying && c.op === 'leu' && isC(c.b!)) {
+      const by = c.a!.mostBy;
+      if (by?.k === 'test' && by.guard && by.step === this.step && by.holds && by.cond.op === 'leu' && by.cond.a === c.a) {
+        by.cond = c;
+        this.testing = by;
+        this.learn(c, c.v);
+        this.testing = null;
+        return holds;
+      }
+    }
+    const test: Test = { k: 'test', cond: c, holds, step: this.step, guard, needed: false };
+    this.act(test);
+    this.testing = test;
     this.learn(c, c.v);
+    this.testing = null;
     return holds;
+  }
+
+  // The tests of the step that others show too are left out.
+  private spare(): void {
+    const { acts } = this;
+    // Whether a test other than t has shown something.
+    const other = (by: Act | null, t: Test): boolean => {
+      if (by === t || by === MIXED) return false;
+      if (by?.k === 'test') by.needed = true;
+      return true;
+    };
+    let n = this.first;
+    for (let i = n; i < acts.length; i++) {
+      const t = acts[i];
+      if (t.k === 'test' && !t.guard && !t.needed) {
+        const { op, a, b } = t.cond;
+        const [x, c] = a && b && isC(b) ? [a, b] : a && b && isC(a) ? [b, a] : [null, null];
+        if (x && c && x.w <= EXACT) {
+          const k = Number(c.v);
+          if ((op === 'eq' || op === 'ne') && x.shown && other(x.by, t)) continue;
+          if (op === 'leu' || op === 'ltu') {
+            // The test asks whether x is at most k (leu), or more than k (ltu).
+            if ((op === 'leu') === t.holds ? x.most <= k && other(x.mostBy, t) : x.least > k && other(x.leastBy, t)) continue;
+          }
+        }
+      }
+      acts[n++] = t;
+    }
+    acts.length = n;
   }
 
   // The value of a node: known, or as recorded and from here on tested.
@@ -671,15 +891,45 @@ export class Recorder {
   private learn(x: Node, v: Val): void {
     if (isC(x) || x.shown) return;
     x.shown = this.constant(x.w, v);
+    x.by = this.testing;
     this.learned.push(x);
     const one = x.w === 1 && !isZero(v);
     switch (x.op) {
       case 'pair': this.learn(x.a!, big(v) & maskB(64)); this.learn(x.b!, toVal(big(v) >> 64n, x.w - 64)); break;
       case 'zext': this.learn(x.a!, fit(v, x.a!.w)); break;
+      case 'shl': {
+        // (Of the bits that the shift leaves nothing of, nothing is known.)
+        const n = isC(x.b!) ? Number(x.b!.v) : x.w;
+        if (n < x.w && isZero(shrV(x.a!.can, x.w - n))) this.learn(x.a!, shrV(v, n));
+        break;
+      }
+      case 'load':
+        // Of several elements: each.
+        if (x.bytes > 1 && x.at === this.version[x.n]) for (let i = 0; i < x.bytes; i++) this.learn(this.load(x.n, this.bin('add', x.a!, this.constant(x.a!.w, i)), 1, fit(shrV(v, 8 * i), 8)), fit(shrV(v, 8 * i), 8));
+        break;
       case 'eq': case 'ne':
         if (one === (x.op === 'eq') && isC(x.b!)) this.learn(x.a!, x.b!.v);
+        else if (isC(x.b!) && x.a!.w <= EXACT) {
+          const y = x.a!;
+          const k = Number(x.b!.v);
+          if (k === y.least) this.bound(y, k + 1, Infinity, y.leastBy);
+          else if (k === y.most) this.bound(y, 0, k - 1, y.mostBy);
+        }
         break;
       case 'and': if (one) { this.learn(x.a!, 1); this.learn(x.b!, 1); } break;
+      case 'leu': case 'ltu': {
+        const [y, k] = isC(x.b!) ? [x.a!, x.b!] : [x.b!, x.a!];
+        if (!isC(k) || y.w > EXACT) break;
+        if ((x.op === 'leu') === one) this.bound(y, 0, Number(k.v)); else this.bound(y, Number(k.v) + 1, Infinity);
+        break;
+      }
+      case 'slice': {
+        // The highest bits.
+        const y = x.a!;
+        if (y.w > EXACT || x.n + x.w !== y.w) break;
+        this.bound(y, Number(v) * 2 ** x.n, (Number(v) + 1) * 2 ** x.n - 1);
+        break;
+      }
       case 'xor': if (isC(x.b!)) this.learn(x.a!, xorV(v, x.b!.v)); break;
       case 'add': if (isC(x.b!)) this.learn(x.a!, binaryVal('sub', v, x.b!.v, x.w, x.w)); break;
       case 'or':
@@ -688,16 +938,104 @@ export class Recorder {
     }
   }
 
+  // Notes that x is at least `least` and at most `most`, and what follows for the nodes that it is made of. `using`: the
+  // test that has shown something else that this follows from.
+  private bound(x: Node, least: number, most: number, using: Act | null = null): void {
+    if (isC(x) || x.w > EXACT) return;
+    const by = using?.k === 'test' && using !== this.testing && using.step === this.step ? MIXED : using === MIXED ? MIXED : this.testing;
+    if (least <= x.least && least === 0 ? most > x.most : least < x.least && most > x.most) return;
+    this.bounded.push([x, x.least, x.most, x.leastBy, x.mostBy]);
+    if (least > 0 && least >= x.least) { x.least = least; x.leastBy = by; }
+    if (most <= x.most) { x.most = most; x.mostBy = by; }
+    const all = 2 ** x.w;
+    most = Math.min(most, all - 1);
+    if (x.op === 'zext') this.bound(x.a!, least, most, using);
+    if (x.op === 'add' && isC(x.b!)) {
+      const k = Number(x.b!.v);
+      if (least >= k) this.bound(x.a!, least - k, most - k, using);
+      else if (most < k) this.bound(x.a!, least - k + all, most - k + all, using);
+    }
+    if (x.op === 'slice' && x.n === 0 && x.a!.w <= EXACT) this.bound(x.a!, 0, 2 ** x.a!.w - all + most, using);
+  }
+
+  // The most that a value can be, and the least.
+  private most(x: Node, deep = 0): number {
+    if (isC(x)) return Number(x.v);
+    let { most } = x;
+    if (deep > DEEP || x.w > EXACT) return most;
+    const of = (y: Node): number => this.most(y, deep + 1);
+    const all = 2 ** x.w;
+    switch (x.op) {
+      case 'zext': most = Math.min(most, of(x.a!)); break;
+      case 'and': most = Math.min(most, of(x.a!), of(x.b!)); break;
+      case 'or': most = Math.min(most, of(x.a!) + of(x.b!)); break;
+      case 'slice': most = Math.min(most, x.n === 0 ? this.mostOfLow(x.a!, x.w, deep + 1) : Math.floor(of(x.a!) / 2 ** x.n)); break;
+      case 'shl': if (isC(x.b!)) { const y = of(x.a!) * 2 ** Number(x.b!.v); if (y < all) most = Math.min(most, y); } break;
+      case 'add': {
+        const y = of(x.a!);
+        const k = of(x.b!);
+        if (y + k < all) most = Math.min(most, y + k);
+        else if (isC(x.b!) && this.least(x.a!, deep + 1) + k >= all) most = Math.min(most, y + k - all);
+        break;
+      }
+    }
+    return most;
+  }
+  // The most that the low w bits of a value can be.
+  private mostOfLow(x: Node, w: number, deep: number): number {
+    if (w >= x.w) return this.most(x, deep);
+    const low = Number(below(fit(x.can, w)));
+    if (deep > DEEP || x.w > EXACT) return low;
+    const whole = this.most(x, deep);
+    if (whole <= low) return whole;
+    switch (x.op) {
+      case 'zext': return Math.min(low, this.mostOfLow(x.a!, w, deep + 1));
+      case 'or': return Math.min(low, this.mostOfLow(x.a!, w, deep + 1) + this.mostOfLow(x.b!, w, deep + 1));
+      case 'shl': {
+        const n = isC(x.b!) ? Number(x.b!.v) : -1;
+        return n < 0 ? low : n >= w ? 0 : Math.min(low, this.mostOfLow(x.a!, w - n, deep + 1) * 2 ** n);
+      }
+    }
+    return low;
+  }
+  private least(x: Node, deep = 0): number {
+    if (isC(x)) return Number(x.v);
+    let { least } = x;
+    if (deep > DEEP || x.w > EXACT) return least;
+    if (x.op === 'zext') least = Math.max(least, this.least(x.a!, deep + 1));
+    if (x.op === 'or') least = Math.max(least, this.least(x.a!, deep + 1), this.least(x.b!, deep + 1));
+    if (x.op === 'add' && isC(x.b!)) {
+      const k = Number(x.b!.v);
+      const all = 2 ** x.w;
+      const y = this.least(x.a!, deep + 1);
+      if (y + k >= all) least = Math.max(least, y + k - all);
+      else if (this.most(x.a!, deep + 1) + k < all) least = Math.max(least, y + k);
+    }
+    return least;
+  }
+
   // ----- the state -----
+
+  private know(slot: number, x: Node): Node {
+    if (!this.state[slot]) this.slots.push(slot);
+    return this.state[slot] = x;
+  }
+
+  // What the path finds at a place of the state: as recorded, where that is always the same.
+  private found(slot: number, x: Node): Node {
+    this.starts.set(slot, x);
+    this.know(slot, x);
+    return this.host.steady.found(slot, x.v) ? this.value(x) : x;
+  }
 
   reg(slot: number): Node {
     const x = this.state[slot];
     if (x) return x.shown ?? x;
     const w = this.d.regs[slot].width;
     const v = this.from.reg(slot);
-    if (w <= 64) return this.state[slot] = this.node('reg', w, v, maskV(w), null, null, null, slot);
+    if (w <= 64) return this.found(slot, this.node('reg', w, v, maskV(w), null, null, null, slot));
     const half = (bits: number, at: number): Node => this.node('reg', bits, toVal((big(v) >> BigInt(64 * at)) & maskB(bits), bits), maskV(bits), null, null, null, slot, at);
-    return this.state[slot] = this.pair(half(w - 64, 1), half(64, 0), w);
+    return this.know(slot, this.pair(half(w - 64, 1), half(64, 0), w));
   }
 
   private element(mem: number, index: number): Val {
@@ -717,13 +1055,14 @@ export class Recorder {
         const slot = Recorder.cell(mem, i, this.d.regs.length);
         const x = this.state[slot];
         if (x) return x.shown ?? x;
-        return this.state[slot] = this.node('cell', width, this.element(mem, i), maskV(width), null, null, null, mem, i);
+        const y = this.node('cell', width, this.element(mem, i), maskV(width), null, null, null, mem, i);
+        return width <= 64 ? this.found(slot, y) : this.know(slot, y);
       }
     } else {
       const fits = 2 ** at.w <= size;
       if (!fits) {
         const inside = this.bin('ltu', at, this.constant(at.w, size));
-        if (!this.truth(inside)) return this.constant(width, 0);
+        if (!this.truth(inside, true)) return this.constant(width, 0);
       }
       // (An element that the path has written is in the state, not yet in the memory.)
       if (size <= CELLS && this.wrote[mem]) return this.read(mem, this.value(at));
@@ -753,7 +1092,7 @@ export class Recorder {
     const { size } = this.d.mems[mem];
     if (size <= CELLS) at = this.value(at);
     if (isC(at)) return at.v < size ? at : null;
-    return 2 ** at.w <= size || this.truth(this.bin('ltu', at, this.constant(at.w, size))) ? at : null;
+    return 2 ** at.w <= size || this.truth(this.bin('ltu', at, this.constant(at.w, size)), true) ? at : null;
   }
 
   write(mem: number, at: Node, value: Node): void {
@@ -764,12 +1103,18 @@ export class Recorder {
   }
 
   put(slot: number, x: Node): void {
-    this.state[slot] = x;
+    this.know(slot, x);
+    this.host.steady.written(slot, isC(x) ? x.v : null);
     this.written.push([slot, x]);
   }
 
   // The end of a step: its writes of memories, made.
   private commit(): void {
+    this.commitWrites();
+    this.spare();
+    this.first = this.acts.length;
+  }
+  private commitWrites(): void {
     const ws = this.writes;
     const stores: Act[] = [];
     for (let i = 0; i < ws.length;) {
@@ -781,7 +1126,7 @@ export class Recorder {
         while (n < 8 && i + n < ws.length && ws[i + n].mem === mem && this.follows(at, ws[i + n].at, n)) n++;
         for (n = n >= 8 ? 8 : n >= 4 ? 4 : n >= 2 ? 2 : 1; n > 1; n /= 2) {
           const whole = this.gathered(ws.slice(i, i + n).map((x) => x.value));
-          if (whole && this.within(mem, at)) { value = whole; break; }
+          if (whole && this.within(mem, at, n)) { value = whole; break; }
         }
       }
       stores.push({ k: 'store', mem, at, value, bytes: n });
@@ -826,7 +1171,7 @@ export class Recorder {
     const { values } = this.d.tables[table];
     const v = at.v < values.length ? values[Number(at.v)] : 0n;
     if (isC(at)) return this.constant(w, v);
-    if (2 ** at.w > values.length && !this.truth(this.bin('ltu', at, this.constant(at.w, values.length)))) return this.constant(w, 0);
+    if (2 ** at.w > values.length && !this.truth(this.bin('ltu', at, this.constant(at.w, values.length)), true)) return this.constant(w, 0);
     return this.node('table', w, toVal(v, w), maskV(w), at, null, null, table);
   }
 
@@ -839,16 +1184,21 @@ export class Recorder {
     const { nodes } = this;
     const acts = this.acts.length;
     const learned = this.learned.length;
+    const bounded = this.bounded.length;
     let x: Node | null = null;
+    const { trying } = this;
+    this.trying = true;
     try {
       x = f();
     } catch (e) {
       if (!(e instanceof Stop)) throw e;
     }
+    this.trying = trying;
     if (x && !this.acts.slice(acts).some((a) => a.k === 'test')) return x;
     this.acts.length = acts;
-    for (const y of this.learned.splice(learned)) y.shown = null;
-    for (let i = 0; i < buckets.length; i++) while (buckets[i] && buckets[i]!.id >= nodes) buckets[i] = buckets[i]!.next;
+    for (const y of this.learned.splice(learned)) { y.shown = null; y.by = null; }
+    for (const [y, least, most, leastBy, mostBy] of this.bounded.splice(bounded).reverse()) { y.least = least; y.most = most; y.leastBy = leastBy; y.mostBy = mostBy; }
+    for (const x of this.keyed.splice(nodes)) if (x !== undefined) buckets[x] = buckets[x]!.next;
     return null;
   }
 
@@ -874,8 +1224,26 @@ export class Recorder {
     return this.node('inst', w, v, maskV(w), null, null, null, fn, 0, 0, args.map((x) => x.shown ?? x));
   }
 
-  tabled(fn: number, w: number, args: Node[], v: Val): Node {
-    return this.node('fn', w, v, maskV(w), null, null, null, fn, 0, 0, args.map((x) => x.shown ?? x));
+  // `of` gives the fn's value for constants.
+  tabled(fn: number, w: number, args: Node[], v: Val, of: (args: Node[]) => Val): Node {
+    args = args.map((x) => x.shown ?? x);
+    const { bits, values } = this.host.steady.reads(fn, args, of);
+    if (bits.length === 0) return this.constant(w, v);
+    if (bits !== ALL_BITS && bits.length <= FEW_BITS && w === 1) {
+      const from = (n: number, at: number): Node => {
+        if (n === bits.length) return this.constant(1, values[at]);
+        const [arg, bit] = bits[n];
+        return this.mux(this.slice(args[arg], bit, 1), from(n + 1, at + 2 ** n), from(n + 1, at));
+      };
+      return from(0, 0);
+    }
+    // (Bits of the arguments that make no difference need not be known.)
+    const masks = args.map(() => 0);
+    if (bits !== ALL_BITS) {
+      for (const [arg, bit] of bits) masks[arg] += 2 ** bit;
+      args = args.map((x, i) => (isC(x) || masks[i] === Number(maskV(x.w)) ? x : this.bin('and', x, this.constant(x.w, masks[i]))));
+    }
+    return this.node('fn', w, v, maskV(w), null, null, null, fn, 0, 0, args);
   }
 }
 
@@ -926,7 +1294,13 @@ class Code {
       }
       case 'mem': { const { slot } = e; const at = this.expr(e.index); return (r, f) => r.read(slot, at(r, f)); }
       case 'table': { const { table } = e; const at = this.expr(e.index); return (r, f) => r.look(table, w, at(r, f)); }
-      case 'slice': { const { lo } = e; const x = this.expr(e.e); return (r, f) => r.part(x(r, f), lo, w); }
+      case 'slice': {
+        const { lo } = e;
+        if (e.e.k === 'reg') { const { slot } = e.e; return (r) => r.part(r.reg(slot), lo, w); }
+        if (e.e.k === 'local') { const { slot } = e.e; return (r, f) => r.part(r.local(slot, f), lo, w); }
+        const x = this.expr(e.e);
+        return (r, f) => r.part(x(r, f), lo, w);
+      }
       case 'not': { const x = this.expr(e.e); return (r, f) => r.not(x(r, f)); }
       case 'neg': { const zero = constant(w, 0); const x = this.expr(e.e); return (r, f) => r.bin('sub', zero, x(r, f)); }
       case 'zext': { const x = this.expr(e.e); return (r, f) => r.zext(x(r, f), w); }
@@ -954,6 +1328,13 @@ class Code {
       case 'bin': {
         const { op } = e;
         const x = this.expr(e.l);
+        // (Most operands on the right are constants, and most values compared with them are, in a path.)
+        if (e.r.k === 'const') {
+          const y = constant(e.r.w, e.r.v);
+          if (op !== 'eq' && op !== 'ne') return (r, f) => r.bin(op, x(r, f), y);
+          const [same, other] = [constant(1, op === 'eq' ? 1 : 0), constant(1, op === 'eq' ? 0 : 1)];
+          return (r, f) => { const l = x(r, f); return isC(l) ? (l.v === y.v ? same : other) : r.bin(op, l, y); };
+        }
         const y = this.expr(e.r);
         if (w === 1 && (op === 'and' || op === 'or')) {
           // Neither operand changes anything, so the second is needed only when the first does not decide.
@@ -1031,7 +1412,7 @@ class Code {
       const from = locals.slice(0, length) as Node[];
       from.forEach((x, i) => { locals[i] = constant(x.w, x.v); });
       if (!tabled) return r.result(e.fn, w, from, known(r, locals).v);
-      return r.tabled(e.fn, w, from, known(r, locals).v);
+      return r.tabled(e.fn, w, from, known(r, locals).v, (xs) => { const all = new Array(widths.length).fill(null); xs.forEach((x, i) => { all[i] = x; }); return known(r, all).v; });
     };
   }
 
@@ -1107,10 +1488,17 @@ class Code {
     };
     const { slot } = p;
     if (p.k === 'local') {
+      let all: boolean | null = null; // whether the whole local is set
       let whole: ReturnType<typeof merged> | null = null;
-      return (r, f) => { whole ??= merged(f.widths[slot]); f.locals[slot] = whole(r, value(r, f), () => r.local(slot, f)); return false; };
+      return (r, f) => {
+        all ??= lo === 0 && w === f.widths[slot];
+        if (all) { f.locals[slot] = value(r, f); return false; }
+        whole ??= merged(f.widths[slot]); f.locals[slot] = whole(r, value(r, f), () => r.local(slot, f));
+        return false;
+      };
     }
     if (p.k === 'reg') {
+      if (lo === 0 && w === this.d.regs[slot].width) return (r, f) => { r.put(slot, value(r, f)); return false; };
       const whole = merged(this.d.regs[slot].width);
       return (r, f) => { r.put(slot, whole(r, value(r, f), () => r.reg(slot))); return false; };
     }
@@ -1188,6 +1576,9 @@ function placeOf(host: PathHost, slot: number): Place {
 
 const near = new DataView(new ArrayBuffer(16)); // where neighbouring constants are put together
 
+// `bytes` bytes at an address that have a value; `early`: at the start of the path too.
+type Fixed = { at: number; bytes: number; v: bigint; early: boolean };
+
 class PathCode {
   readonly sigs = new Set<number>(); // the signals that the path reads
   readonly calls = new Set<number>(); // the fns that it calls
@@ -1195,7 +1586,7 @@ class PathCode {
   private readonly d: I.Design;
   private readonly path: Path;
   private readonly tested: number[]; // the steps that have a test, in order
-  private readonly program = new Set<Act>(); // tests that an element of a memory, at a place that is known, has a value
+  private readonly fixed = new Map<Act, Fixed>(); // tests that something at a known address has a value
   private b = new Body(1);
   private global: (name: string) => number = () => 0;
   private fn: (n: number) => number = () => 0;
@@ -1228,11 +1619,9 @@ class PathCode {
     };
     for (const a of path.acts) {
       if (a.k === 'test') {
-        const c = a.cond;
-        const x = c.a!;
-        const program = a.holds && c.op === 'eq' && isC(c.b!) && x.op === 'load' && x.bytes === 1 && this.d.mems[x.n].width === 8 && isC(x.a!) && !host.bytes.changes(x.n, Number(x.a!.v));
-        if (program) this.program.add(a); else main(c);
-        tested.add(program && c.a!.at === 0 ? 0 : a.step);
+        const fixed = this.fixedOf(a);
+        if (fixed) this.fixed.set(a, fixed); else main(a.cond);
+        tested.add(fixed?.early ? 0 : a.step);
       } else if (a.k === 'store') { if (!isC(a.at)) main(a.at); if (!isC(a.value)) main(a.value); }
     }
     this.stateAt(path.steps);
@@ -1254,6 +1643,24 @@ class PathCode {
         if (x && !isC(x)) once(x);
       }
     }
+  }
+
+  private fixedOf(a: Test): Fixed | null {
+    const c = a.cond;
+    let x = c;
+    let v = a.holds ? 1n : 0n;
+    if (c.op === 'eq' || c.op === 'ne') {
+      if ((c.op === 'eq') !== a.holds || !isC(c.b!)) return null;
+      x = c.a!;
+      v = big(c.b!.v);
+    } else if (c.op === 'xor' && isC(c.b!)) { x = c.a!; v ^= 1n; }
+    if (x.op === 'load') {
+      if (x.bytes !== 1 || this.d.mems[x.n].width !== 8 || !isC(x.a!) || this.host.bytes.changes(x.n, Number(x.a!.v))) return null;
+      return { at: this.host.memAt[x.n] + Number(x.a!.v), bytes: 1, v, early: x.at === 0 };
+    }
+    if (x.op !== 'reg' && x.op !== 'cell') return null;
+    const p = placeOf(this.host, x.op === 'reg' ? x.n : this.d.regs.length + x.n * CELLS + x.at);
+    return p.bytes > 8 ? null : { at: p.at, bytes: p.bytes, v, early: false };
   }
 
   // Makes `held` the state at the start of a step, or at the path's end.
@@ -1288,12 +1695,12 @@ class PathCode {
       b.brIf(exits.get(step)!);
     };
     // The tests of the program's bytes: those of memory as the path finds it are made first, the others in their step.
-    const groups = new Map<number, (Act & { k: 'test' })[]>();
-    for (const a of this.program) {
+    const groups = new Map<number, Fixed[]>();
+    for (const [a, x] of this.fixed) {
       if (a.k !== 'test') continue;
-      const g = a.cond.a!.at === 0 ? -1 : a.step;
+      const g = x.early || a.step === 0 ? -1 : a.step;
       const list = groups.get(g);
-      if (list) list.push(a); else groups.set(g, [a]);
+      if (list) list.push(x); else groups.set(g, [x]);
     }
     const group = (g: number, step: number): void => {
       const list = groups.get(g);
@@ -1321,7 +1728,7 @@ class PathCode {
       }
       if (a.k === 'test') {
         if (!stored.has(a.step)) stored.set(a.step, bits);
-        if (this.program.has(a)) { group(a.step, a.step); continue; }
+        if (this.fixed.has(a)) { group(a.step, a.step); continue; }
         this.gen(a.cond);
         if (a.holds) b.op(0x45); // eqz
         leave(a.step);
@@ -1397,8 +1804,8 @@ class PathCode {
       b.mem(p.store, p.align, p.at);
       if (high >= 0) { b.i32(0); b.get(high); b.mem(p.store, p.align, p.at + 8); }
     }
-    this.constants();
-    for (let i = 0; i < places.length; i++) if (held[i] !== null && places[i].bits) bits |= places[i].bits;
+    this.constants(steps);
+    for (let i = 0; i < places.length; i++) if (held[i] !== null && places[i].bits && !this.unchanged(i, steps)) bits |= places[i].bits;
     if (bits) {
       b.gget(this.global('changed'));
       b.i64(bits);
@@ -1410,8 +1817,15 @@ class PathCode {
     b.op(0x0f);
   }
 
+  // Whether what a place is to hold after `steps` steps is a constant that those steps have shown it to hold already.
+  private unchanged(i: number, steps: number): boolean {
+    const x = this.held[i];
+    const start = this.path.starts.get(this.places[i].slot);
+    return x !== null && isC(x) && !!start?.shown && start.shown.v === x.v && (start.by === null || (start.by.k === 'test' && start.by.step < steps));
+  }
+
   // Writes the constants among what `held` has: those of neighbouring places together, up to 8 bytes at a time.
-  private constants(): void {
+  private constants(steps: number): void {
     const b = this.b;
     let start = 0; // the address of the bytes that wait in `near`, and how many they are
     let n = 0;
@@ -1430,7 +1844,7 @@ class PathCode {
     };
     for (let i = 0; i < this.places.length; i++) {
       const x = this.held[i];
-      if (x === null || !isC(x)) continue;
+      if (x === null || !isC(x) || this.unchanged(i, steps)) continue;
       const { at, bytes } = this.places[i];
       if (at !== start + n || n + bytes > 8) { flush(); start = at; }
       if (bytes === 16) { near.setBigUint64(0, big(x.v) & maskB(64), true); n = 8; flush(); start = at + 8; near.setBigUint64(0, big(x.v) >> 64n, true); n = 8; continue; }
@@ -1443,11 +1857,11 @@ class PathCode {
     flush();
   }
 
-  // Tests that bytes of memories have the values that they had: as few loads as their places allow.
-  private bytes(list: (Act & { k: 'test' })[], leave: () => void): void {
+  // Tests that bytes have the values that they had: as few loads as their places allow.
+  private bytes(list: Fixed[], leave: () => void): void {
     const b = this.b;
     const at = new Map<number, number>();
-    for (const a of list) at.set(this.host.memAt[a.cond.a!.n] + Number(a.cond.a!.a!.v), Number(a.cond.b!.v));
+    for (const x of list) for (let i = 0; i < x.bytes; i++) at.set(x.at + i, Number((x.v >> BigInt(8 * i)) & 255n));
     const places = [...at.keys()].sort((x, y) => x - y);
     for (let i = 0; i < places.length;) {
       let n = 1;
