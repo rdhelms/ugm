@@ -1,19 +1,26 @@
-// WebAssembly with an embedder that imports nothing and calls what it is told to: for checks, which write the module,
-// the function to call and its arguments.
+// WebAssembly with an embedder that only does what it is told to: for checks, which write the modules, say what they
+// import, name the function to call and give its arguments.
 
 component webassembly_bench {
+  in from: u32;
   in length: u32;
+  in load: u1;
   in linked: u1;
   in call: u1;
   in entry: u32;
   in done: u1;
-  inst vm: webassembly(CODE = 17, PAGES = 1024, ELEMS = 1024, STEPS = 16);
+  in undo: u1;
+  inst vm: webassembly(STEPS = 16, MODULE = 1048576, CODE = 17, WORDS = 8388608, MEMORIES = 64, TYPES = 4096, FUNCS = 16384, TABLES = 256, ELEMS = 1024);
 
   comb {
+    vm.from = from;
     vm.length = length;
+    vm.load = load;
     vm.linked = linked;
     vm.call = call;
     vm.entry = entry;
     vm.done = done;
+    vm.undo = undo;
+    vm.grown = 0;
   }
 }

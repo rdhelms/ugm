@@ -31,7 +31,7 @@ component wasm4(FRAME: u32 = 16384) {
 
   mem program: u8[65536];     // the cartridge
   reg size: u32;              // of the cartridge, in bytes
-  mem memory: u32[16384];     // the program's memory, four bytes in each element, the first in bits 7..0
+  mem memory: u64[8192];      // the program's memory, eight bytes in each element, the first in bits 7..0
   mem saved: u8[1026];        // the size of what is saved, its lower byte first, then the bytes
   mem picture: u24[25600];
 
@@ -39,18 +39,20 @@ component wasm4(FRAME: u32 = 16384) {
   mem stack: u64[16384];
   mem import_at: u32[64];
   mem import_kind: u8[64];
-  mem import_index: u32[64];
+  mem import_to: u32[64];
   mem export_at: u32[1024];
   mem export_kind: u8[1024];
   mem export_index: u32[1024];
   reg import_n: u32;
   reg export_n: u32;
-  reg pages: u32;
-  reg page_max: u32;
+  reg memories: u32;
+  mem memory_pages: u32[4];
+  mem memory_max: u32[4];
+  mem memory_most: u32[4];
 
   inst vm: webassembly(STEPS = 64, module = program, memory = memory, stack = stack, import_at = import_at, import_kind = import_kind,
-    import_index = import_index, export_at = export_at, export_kind = export_kind, export_index = export_index, import_n = import_n, export_n = export_n,
-    pages = pages, page_max = page_max);
+    import_to = import_to, export_at = export_at, export_kind = export_kind, export_index = export_index, import_n = import_n, export_n = export_n,
+    memories = memories, memory_pages = memory_pages, memory_max = memory_max, memory_most = memory_most);
   inst apu: wasm4_apu;
 
   host clock main(ticks = FRAME * 60);
@@ -87,7 +89,6 @@ component wasm4(FRAME: u32 = 16384) {
   const EXPORTED: u8[12 * 4] = [
     "start", 0; 7, "update", 0; 6, "_start", 0; 6, "_initialize", 0; 1,
   ];
-  mem service: u5[64];        // which of them each imported function is, from 1; 0: none of them
   mem entries: u32[4];        // 1 more than the exported functions' indices; 0: the program has none
 
   // What the console is doing.
@@ -125,6 +126,10 @@ component wasm4(FRAME: u32 = 16384) {
   comb {
     due = acc >= FRAME - 735;
     visible = shown;
+    vm.from = 0;
+    vm.load = 0;
+    vm.undo = 0;
+    vm.grown = 0;
     vm.length = doing == EMPTY ? 0 : size;
     vm.linked = linked;
     vm.call = calling;
@@ -141,13 +146,16 @@ component wasm4(FRAME: u32 = 16384) {
 
   // ----- the program's memory ---------------------------------------------------------------------------------------
 
-  fn byte(a: u32) -> u8 { return a >= 65536 ? 0 : (memory[a >> 2] >> cat(a[1:0], 3'd0))[7:0]; }
+  fn byte(a: u32) -> u8 { return a >= 65536 ? 0 : (memory[a >> 3] >> cat(a[2:0], 3'd0))[7:0]; }
   proc put(a: u32, v: u8) {
-    let s: u5 = cat(a[1:0], 3'd0);
-    if a < 65536 { memory[a >> 2] = (memory[a >> 2] & ~(0xFF << s)) | (zext(v, 32) << s); }
+    let s: u6 = cat(a[2:0], 3'd0);
+    if a < 65536 { memory[a >> 3] = (memory[a >> 3] & ~(64'hFF << s)) | (zext(v, 64) << s); }
   }
+  // The four bytes from 4 * i on, and their change.
+  fn word(i: u32) -> u32 { return i[0] == 1 ? memory[i >> 1][63:32] : memory[i >> 1][31:0]; }
+  proc put_word(i: u32, v: u32) { if i[0] == 1 { memory[i >> 1][63:32] = v; } else { memory[i >> 1][31:0] = v; } }
   // The drawing colours are the lower 16 bits of the word at 0x14: colour k's nibble, 0 for none, else 1 more than it.
-  fn ink(k: u2) -> u4 { return (memory[5] >> cat(k, 2'd0))[3:0]; }
+  fn ink(k: u2) -> u4 { return (word(5) >> cat(k, 2'd0))[3:0]; }
   fn outside(from: u32, n: u32) -> u1 { return zext(from, 33) + zext(n, 33) > 65536; }
 
   // ----- finding functions by name ----------------------------------------------------------------------------------
@@ -163,18 +171,24 @@ component wasm4(FRAME: u32 = 16384) {
     }
     return same == 1 && program[p] < 12;
   }
+  const OWN: u32 = 0x80000000; // of the numbers of the console's functions (machines/webassembly, import_to)
   proc resolve() {
     if at < import_n {
       if import_kind[at] == 0 {
         let p: u32 = import_at[at] + 1 + zext(program[import_at[at]], 32); // after the module's name, "env"
-        service[import_index[at]] = 0;
-        for k: u32 in 0..17 { if named(p, k, 1) == 1 { service[import_index[at]] = k[4:0] + 1; } }
+        // Which of the console's functions it is, from 1; 0: none of them.
+        import_to[at] = OWN;
+        for k: u32 in 0..17 { if named(p, k, 1) == 1 { import_to[at] = OWN + k + 1; } }
+      } else if import_kind[at] == 2 {
+        // The memory that the program gets has one page, whatever smaller size it asks for.
+        memories = 1;
+        memory_pages[1] = 1;
+        memory_max[1] = 1;
+        memory_most[1] = 1;
+        import_to[at] = 1;
       }
       at = at + 1;
     } else {
-      // The memory that the program gets has one page, whatever smaller size it asks for.
-      pages = 1;
-      page_max = 1;
       linked = 1;
       doing = RUN;
     }
@@ -211,7 +225,7 @@ component wasm4(FRAME: u32 = 16384) {
     if x < 160 && y < 160 {
       let i: u32 = y * 160 + x;
       let s: u5 = cat(i[3:0], 1'd0);
-      memory[40 + (i >> 4)] = (memory[40 + (i >> 4)] & ~(3 << s)) | (zext(c, 32) << s);
+      put_word(40 + (i >> 4), (word(40 + (i >> 4)) & ~(3 << s)) | (zext(c, 32) << s));
     }
   }
 
@@ -241,7 +255,7 @@ component wasm4(FRAME: u32 = 16384) {
     let left: u32 = span_end - span_x;
     let n: u32 = left < room ? left : room;
     let mask: u32 = (0xFFFFFFFF >> (32 - (n << 1))) << cat(i[3:0], 1'd0);
-    memory[40 + (i >> 4)] = (memory[40 + (i >> 4)] & ~mask) | (cat(span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c) & mask);
+    put_word(40 + (i >> 4), (word(40 + (i >> 4)) & ~mask) | (cat(span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c, span_c) & mask));
     if left <= room {
       span_x = span_from;
       span_y = span_y + 1;
@@ -456,7 +470,7 @@ component wasm4(FRAME: u32 = 16384) {
   // The program has called an imported function.
   fn argument(k: u32) -> u32 { return stack[vm.host_at + k][31:0]; }
   proc serve() {
-    let s: u5 = service[vm.host_fn];
+    let s: u5 = vm.host_fn[4:0];
     let a0: u32 = argument(0);
     let a1: u32 = argument(1);
     let a2: u32 = argument(2);
@@ -565,13 +579,10 @@ component wasm4(FRAME: u32 = 16384) {
 
   proc insert() {
     for k: u32 in 0..4 { entries[k] = 0; }
-    memory[1] = 0xE0F8CF;
-    memory[2] = 0x86C06C;
-    memory[3] = 0x306850;
-    memory[4] = 0x071821;
-    memory[5] = 0x1203;
-    memory[6] = 0x7FFF0000;
-    memory[7] = 0x7FFF;
+    memory[0] = 64'h00E0F8CF00000000;
+    memory[1] = 64'h003068500086C06C;
+    memory[2] = 64'h0000120300071821;
+    memory[3] = 64'h00007FFF7FFF0000;
     first = 1;
     doing = RUN;
   }
@@ -579,10 +590,9 @@ component wasm4(FRAME: u32 = 16384) {
     frame_due = 0;
     let moved: u1 = mouse_seen == 1 || mouse_x != 0 || mouse_y != 0 || mouse_buttons != 0;
     mouse_seen = moved;
-    let flags: u8 = memory[7][31:24];
-    memory[5] = cat(pad2, pad1, memory[5][15:0]);
-    memory[6] = cat(moved == 1 ? mouse_x : 0x7FFF, pad4, pad3);
-    memory[7] = cat(flags, 5'd0, mouse_buttons, moved == 1 ? mouse_y : 0x7FFF);
+    let flags: u8 = memory[3][63:56];
+    memory[2][63:48] = cat(pad2, pad1);
+    memory[3] = cat(flags, 5'd0, mouse_buttons, moved == 1 ? mouse_y : 0x7FFF, moved == 1 ? mouse_x : 0x7FFF, pad4, pad3);
     at = 0;
     todo = first == 1 ? 4'b0011 : 4'b0010;
     doing = first == 0 && flags[0] == 0 ? CLEAR : CALL;
@@ -624,9 +634,9 @@ component wasm4(FRAME: u32 = 16384) {
       FIND => { find(); }
       REST => { if frame_due == 1 { begin_frame(); } }
       CLEAR => {
-        for k: u32 in 0..16 { memory[40 + at + k] = 0; }
-        at = at + 16;
-        if at == 1600 { doing = CALL; }
+        for k: u32 in 0..8 { memory[20 + at + k] = 0; }
+        at = at + 8;
+        if at == 800 { doing = CALL; }
       }
       CALL => { call_next(); }
       RUN => {
@@ -653,8 +663,8 @@ component wasm4(FRAME: u32 = 16384) {
       SHOW => {
         for k: u32 in 0..32 {
           let i: u32 = at + k;
-          let c: u2 = (memory[40 + (i >> 4)] >> cat(i[3:0], 1'd0))[1:0];
-          picture[i] = memory[1 + zext(c, 32)][23:0];
+          let c: u2 = (word(40 + (i >> 4)) >> cat(i[3:0], 1'd0))[1:0];
+          picture[i] = word(1 + zext(c, 32))[23:0];
         }
         at = at + 32;
         if at == 25600 {
