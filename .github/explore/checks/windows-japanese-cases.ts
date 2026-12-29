@@ -58,7 +58,7 @@ const kinds: Sheet = {
     for (const first of KIND_FIRSTS) {
       const letters = p.space(512);
       const n = p.call('MultiByteToWideChar', PAGE, 0, Uint8Array.from(SECONDS.flatMap((b) => [first, b])), SECONDS.length * 2, letters, 256);
-      for (const kind of [1, 3]) p.value('GetStringTypeW', kind, letters, n, p.tell(512));
+      for (const kind of [1, 3, 4]) p.value('GetStringTypeW', kind, letters, n, p.tell(512));
       p.end(`GetStringTypeW, letters after the first byte ${first.toString(16)}`);
     }
     for (const [how, name] of [[0x100, 'small letters'], [0x200, 'capitals'], [0x100000, 'hiragana'], [0x200000, 'katakana']] as const) {
