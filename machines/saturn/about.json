@@ -1,0 +1,71 @@
+{
+  "machine": "saturn",
+  "name": "Sega Saturn",
+  "summary": "Sega's disc console of 1994, with eight processors: two SH-2s for the game, a sprite chip that draws shapes of four corners, a chip that lays scrolling and turning planes over each other, a processor for geometry, a 68000 with a chip of 32 voices, and a disc drive that thinks for itself. The person supplies the discs.",
+  "games": [
+    "Nights into Dreams",
+    "Panzer Dragoon Saga",
+    "Virtua Fighter 2",
+    "Sega Rally Championship",
+    "Guardian Heroes",
+    "Radiant Silvergun",
+    "Saturn Bomberman"
+  ],
+  "parts": {
+    "saturn": {
+      "name": "Sega Saturn",
+      "about": "The console with two pads and a disc drive, as it was sold in North America, Japan or Europe, with or without the cartridge of 4 MiB of memory.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "saturn_board": {
+      "name": "Board",
+      "about": "The chips with their memories, and the buses between them.",
+      "members": {
+        "master": "First SH-2",
+        "slave": "Second SH-2",
+        "scu": "System controller (SCU)",
+        "smpc": "Manager (SMPC)",
+        "cd": "Disc drive",
+        "vdp1": "Sprite chip (VDP1)",
+        "vdp2": "Background chip (VDP2)",
+        "voices": "Sound chip (SCSP)",
+        "sound": "Sound processor (68000)",
+        "ram": "Main memory",
+        "rom": "Start-up ROM",
+        "backup": "Saved games",
+        "extra": "The cartridge's memory",
+        "frames": "The sprite chip's two pictures",
+        "waves": "The sound's memory"
+      }
+    },
+    "saturn_smpc": {
+      "name": "Manager (SMPC)",
+      "about": "The small processor that reads the pads, keeps the clock and the person's settings, and switches the other processors on and off.",
+      "members": {
+        "kept": "Clock and settings",
+        "ireg": "What it is given",
+        "oreg": "What it answers"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's smpc.cpp",
+      "url": "https://github.com/mamedev/mame/blob/db1f1600b9f2db23099e29b72fa7540ab2d85038/src/mame/sega/smpc.cpp",
+      "revision": "db1f1600b9f2db23099e29b72fa7540ab2d85038",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Angelo Salese, R. Belmont",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "libyaul, its header files for the SMPC, the memory map and the functions of the start-up ROM",
+      "url": "https://github.com/yaul-org/libyaul/tree/e509124d99ac36bda2ea4149b817cecd19068277",
+      "revision": "e509124d99ac36bda2ea4149b817cecd19068277",
+      "licence": "MIT",
+      "notice": "Copyright (c) 2012-2023 Israel Jacquez <mrkotfw@gmail.com>",
+      "licenceText": "licences/libyaul-MIT.txt"
+    }
+  ]
+}

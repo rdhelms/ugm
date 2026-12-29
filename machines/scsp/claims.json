@@ -1,0 +1,52 @@
+{
+  "machine": "scsp",
+  "original": false,
+  "claims": [
+    {
+      "id": "sound-matches-ymir",
+      "subject": "scsp",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the chip makes the samples that Ymir's makes on both sides at revision d82da40, compared by SHA-256, for each of the 14 parts of the chip that checks/scsp-ymir.ts tries, 6 cases each from a pseudo-random sequence, over 1,200 samples (2,400 where a voice is let go). Not judged, because Ymir has ways of its own there that no source of UGM's supports: a voice that begins to rise while its note's height counts and is below the lowest; the rounding of a voice that other voices bend; a stretch played backwards from the very start of the memory; and echo programs of more than 100 steps. The timers and the interrupts are in machines/saturn's claims. Ymir is another emulator, and none of this was compared with a console.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Ymir (libs/ymir-core), driven by test/saturn-ymir-oracle.cpp",
+        "url": "https://github.com/StrikerX3/Ymir/tree/d82da4045ed643ad84e0752099606293569a1b00",
+        "revision": "d82da4045ed643ad84e0752099606293569a1b00",
+        "licence": "GPL-3.0; the corpus and the SHA-256 of Ymir's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "Ymir (libs/ymir-core) at revision d82da40",
+          "url": "https://github.com/StrikerX3/Ymir/tree/d82da4045ed643ad84e0752099606293569a1b00"
+        }
+      },
+      "check": "scsp-ymir",
+      "expect": {
+        "unit": "part",
+        "total": 14,
+        "passing": 14
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "scsp",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), scsp runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that it uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs all of these).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "scsp-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,615 @@
+// The Sega Saturn's VDP1 (Sega 315-5689), the chip that draws sprites and the shapes of three-dimensional games. It follows a
+// list of commands in its memory and draws straight lines side by side: a sprite or a filled shape of any four corners is as many
+// lines as its longer side has dots, from a dot of its left side to a dot of its right side.
+//
+// Memory, by the address less 05C00000: 000000-07FFFF its memory (VRAM), 512 KiB, with the commands, the characters, the tables of
+// colours and of light; 080000-0BFFFF the picture that is being drawn; 100000-100017 the registers. A word has the byte at
+// address 4n on bits 31..24.
+//
+// There are two pictures (`frames`, each of 131072 words of 16 bits, 512 to a row): one is drawn while machines/saturn-vdp2 shows the
+// other (`shown`). They change places when the picture on the television begins, as the register FBCR asks.
+//
+// Time. `clocks` says how many clocks of 28.63636 MHz the tick has. A dot takes one clock, six when it is mixed with what is there; a
+// command takes 16, a line 4. The dots of the texture take no time of their own.
+//
+// How lines go. Every value that changes along a line or a side (a place, a place in the texture, the light of red, green and
+// blue) goes from its first number to its last by whole steps, with the rest of the division carried on (`aim`, `go`). A line of a
+// filled shape has one more dot beside each step sideways, so that lines side by side leave no holes.
+//
+// Sources: Saturnin (Apache-2.0) and the VDP1 header files of libyaul (MIT) for the commands and the registers. How lines,
+// textures and light go from dot to dot was found by drawing with Ymir and measuring its pictures.
+// Evidence: the claims in claims.json.
+//
+// Not described: the time that accesses of the processors take from the drawing, and the televisions of the HDTV mode.
+
+component saturn_vdp1 {
+  in go: u1;                // an access in this tick
+  in write: u1;
+  in at: u21;
+  in lanes: u4;
+  in value: u32;
+  out read: u32;
+
+  in clocks: u5;
+  in blank_begin: u1;       // the vertical blanking begins
+  in blank_end: u1;         // it ends: the picture begins
+
+  out shown: u1;            // which of the frames is on the television
+  out sprite_bytes: u1;
+  out sprite_turns: u1;
+  out finished: u1;         // the list's end was reached in the tick before
+
+  mem vram: u16[262144];
+  mem frames: u16[262144];
+
+  // Registers
+  reg mode: u4;             // TVMR: 0 dots of 8 bits, 1 turned, 2 HDTV, 3 the picture is erased in the vertical blanking
+  reg change: u5;           // FBCR: 0 change now, 1 by hand, 2 which half, 3 two halves, 4 the odd dots of sprites at high speed
+  reg plot: u2;             // PTMR
+  reg wipe: u16;            // EWDR, EWLR, EWRR: what is erased, with what
+  reg wipe_from: u16;
+  reg wipe_to: u16;
+  reg front: u1;            // the frame that is shown
+  reg by_hand: u1;          // FBCR was written since the last picture
+  reg wipe_due: u1;
+  reg ended: u1;            // EDSR: the end was reached, for this picture and for the one before
+  reg ended_before: u1;
+  reg last: u16;            // LOPR, COPR
+  reg now_at: u16;
+  reg told: u1;
+
+  // The list
+  const REST: u2 = 0;
+  const COMMAND: u2 = 1;
+  const LINE: u2 = 2;
+  const DOTS: u2 = 3;
+  reg state: u2;
+  reg credit: u32;          // clocks not used yet, with a sign
+  reg place: u19;           // of the command
+  reg back_at: u19;
+  reg called: u1;
+  reg clip_x: u10 = 511;
+  reg clip_y: u9 = 255;
+  reg user_x0: u10;
+  reg user_y0: u9;
+  reg user_x1: u10;
+  reg user_y1: u9;
+  reg origin_x: u32;
+  reg origin_y: u32;
+
+  // The command being drawn
+  reg kind: u4;
+  reg across: u1;           // flips of the character
+  reg down: u1;
+  reg how: u16;             // CMDPMOD
+  reg colour_of: u16;       // CMDCOLR
+  reg source: u19;
+  reg size_x: u9;
+  reg size_y: u8;
+  reg textured: u1;
+  reg lit: u1;
+  reg filled: u1;
+  mem corner_x: u32[4];
+  mem corner_y: u32[4];
+  mem light: u16[4];
+  reg rows: u32;            // lines still to draw after this one
+  reg side: u2;             // of a figure of lines
+
+  // Values that go by steps. 0 the place in the line of the texture, 1 to 3 red, green and blue of the line; 4 the line of the texture,
+  // 5 to 7 the light of the left side, 8 to 10 of the right side.
+  mem now: u16[11];
+  mem rest: u32[11];
+  mem gain: u32[11];
+  mem loss: u32[11];
+  mem whole: u16[11];       // the steps that each turn takes anyway
+  mem back: u1[11];         // the numbers go down
+
+  // The sides, 0 left and 1 right: the place, and how it goes
+  mem edge_x: u32[2];
+  mem edge_y: u32[2];
+  mem edge_wide: u1[2];
+  mem edge_dx: u32[2];
+  mem edge_dy: u32[2];
+  mem edge_rest: u32[2];
+  mem edge_gain: u32[2];
+  mem edge_loss: u32[2];
+  mem edge_wait: u32[2];    // whether the side moves for this line: the shorter side has fewer dots than there are lines
+  mem edge_need: u32[2];
+  mem edge_all: u32[2];
+
+  // The line
+  reg x: u32;
+  reg y: u32;
+  reg wide: u1;
+  reg dir_x: u32;
+  reg dir_y: u32;
+  reg line_rest: u32;
+  reg line_gain: u32;
+  reg line_loss: u32;
+  reg left: u32;            // dots after this one
+  reg row_at: u19;          // the character's line
+  reg halved: u1;           // the line is drawn from every second dot of the character
+  reg ends: u2;             // end codes seen
+  reg seen: u1;             // the texture's dot is not seen through
+  reg dot: u16;             // its colour
+
+  comb {
+    shown = front;
+    sprite_bytes = mode[0];
+    sprite_turns = mode[1];
+    finished = told;
+    let word_at = cat(at[18:2], 1'd0);
+    let frame_at = cat(!front, at[17:2]);
+    read = !go ? 32'd0 : at[20] ? cat(register(cat(at[4:2], 1'd0)), register(cat(at[4:2], 1'd1)))
+      : at[19] ? cat(frames[cat(frame_at, 1'd0)], frames[cat(frame_at, 1'd1)]) : cat(vram[word_at], vram[word_at | 1]);
+  }
+
+  fn register(k: u4) -> u16 {
+    match k {
+      8 => { return cat(14'd0, ended, ended_before); }
+      9 => { return last; }
+      10 => { return now_at; }
+      11 => { return cat(4'd1, 3'd0, plot[1], change[4:1], mode); }
+      _ => { return 0; }
+    }
+  }
+  fn joined(old: u16, new: u16, l: u2) -> u16 { return cat(l[1] ? new[15:8] : old[15:8], l[0] ? new[7:0] : old[7:0]); }
+
+  proc put(k: u4, d: u16) {
+    match k {
+      0 => { mode = d[3:0]; }
+      1 => {
+        change = d[4:0];
+        by_hand = 1;
+      }
+      2 => {
+        plot = d[1:0];
+        if d[1:0] == 1 { start(); }
+      }
+      3 => { wipe = d; }
+      4 => { wipe_from = d; }
+      5 => { wipe_to = d; }
+      6 => { state = REST; }
+      _ => {}
+    }
+  }
+  proc start() {
+    state = COMMAND;
+    place = 0;
+    called = 0;
+    credit = 0;
+    ended = 0;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Values that go by steps
+
+  // Value k goes from a to b in n turns.
+  proc aim(k: u4, a: u16, b: u16, n: u32) {
+    let falls = b < a;
+    let d = zext(falls ? a - b : b - a, 32);
+    now[k] = a;
+    back[k] = falls;
+    if d <= n {
+      whole[k] = 0;
+      gain[k] = d << 1;
+      loss[k] = n << 1;
+      rest[k] = n == 0 ? 32'hFFFFFFFF : falls ? -n : -n - 1;
+    } else {
+      // More numbers than turns: they are shared out as evenly as it goes, and the first turn may already skip some.
+      let w = d + 1;
+      let m = n + 1;
+      whole[k] = (w / m)[15:0];
+      gain[k] = (w % m) << 1;
+      loss[k] = m << 1;
+      let skipped = (w - zext(falls, 32)) / (m << 1);
+      now[k] = falls ? a - skipped[15:0] : a + skipped[15:0];
+      rest[k] = (w - zext(falls, 32)) % (m << 1) - (m << 1);
+    }
+  }
+  proc step(k: u4) {
+    var n: u16 = whole[k];
+    let r = rest[k] + gain[k];
+    if r[31] { rest[k] = r; }
+    else {
+      rest[k] = r - loss[k];
+      n = n + 1;
+    }
+    now[k] = back[k] ? now[k] - n : now[k] + n;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The commands
+
+  fn wordof(k: u4) -> u16 { return vram[cat(place[18:5], k)]; }
+  fn number(k: u4) -> u32 { return sext(wordof(k)[12:0], 32); }
+
+  proc command() {
+    let c = wordof(0);
+    now_at = place[18:3];
+    if c[15] {
+      state = REST;
+      ended = 1;
+      told = 1;
+      return;
+    }
+    credit = credit - 16;
+    let next = cat(place[18:5] + 1, 5'd0);
+    let after = cat(wordof(1), 3'd0);
+    if !c[14] { begin_command(c); }
+    match c[13:12] {
+      0 => { place = next; }
+      1 => { place = after; }
+      2 => {
+        if !called {
+          called = 1;
+          back_at = next;
+        }
+        place = after;
+      }
+      3 => {
+        place = called ? back_at : next;
+        called = 0;
+      }
+    }
+  }
+
+  proc begin_command(c: u16) {
+    last = place[18:3];
+    kind = c[3:0];
+    across = c[4];
+    down = c[5];
+    how = wordof(2);
+    colour_of = wordof(3);
+    source = cat(wordof(4), 3'd0);
+    let size = wordof(5);
+    size_x = cat(size[13:8], 3'd0);
+    size_y = size[7:0];
+    textured = c[3:2] == 0;
+    filled = c[3:0] <= 4;
+    lit = wordof(2)[2];
+    if c[3] {
+      match c[1:0] {
+        1 => {
+          clip_x = wordof(10)[9:0];
+          clip_y = wordof(11)[8:0];
+        }
+        2 => {
+          origin_x = sext(wordof(6)[10:0], 32);
+          origin_y = sext(wordof(7)[10:0], 32);
+        }
+        _ => {
+          user_x0 = wordof(6)[9:0];
+          user_y0 = wordof(7)[8:0];
+          user_x1 = wordof(10)[9:0];
+          user_y1 = wordof(11)[8:0];
+        }
+      }
+      return;
+    }
+    let grey = cat(wordof(14), 2'd0);
+    for i: u3 in 0 .. 4 {
+      light[i[1:0]] = vram[grey | zext(i, 18)];
+      corner_x[i[1:0]] = number(cat(1'd0, i) * 2 + 6);
+      corner_y[i[1:0]] = number(cat(1'd0, i) * 2 + 7);
+    }
+    if c[3:0] <= 1 {
+      // A sprite whose sides stand upright: from two corners, or from one place, a width and a height.
+      var x0: u32 = number(6);
+      var y0: u32 = number(7);
+      var x1: u32 = x0 + zext(size[13:8], 32) * 8 - 1;
+      var y1: u32 = y0 + zext(size[7:0], 32) - 1;
+      if c[0] {
+        x1 = number(10);
+        y1 = number(11);
+        if c[11:8] != 0 {
+          let w = number(8);
+          let h = number(9);
+          x1 = x0 + (c[9:8] == 1 ? w : c[9:8] == 2 ? sar(w + 1, 5'd1) : 32'd0);
+          x0 = x0 - (c[9:8] == 2 ? sar(w, 5'd1) : c[9:8] == 3 ? w : 32'd0);
+          y1 = y0 + (c[11:10] == 1 ? h : c[11:10] == 2 ? sar(h + 1, 5'd1) : 32'd0);
+          y0 = y0 - (c[11:10] == 2 ? sar(h, 5'd1) : c[11:10] == 3 ? h : 32'd0);
+        }
+      }
+      corner_x[0] = x0;
+      corner_x[1] = x1;
+      corner_x[2] = x1;
+      corner_x[3] = x0;
+      corner_y[0] = y0;
+      corner_y[1] = y0;
+      corner_y[2] = y1;
+      corner_y[3] = y1;
+    }
+    for i: u3 in 0 .. 4 {
+      corner_x[i[1:0]] = corner_x[i[1:0]] + origin_x;
+      corner_y[i[1:0]] = corner_y[i[1:0]] + origin_y;
+    }
+    state = LINE;
+    side = 0;
+    if !filled {
+      rows = c[1:0] == 2 ? 32'd0 : 32'd3;
+      return;
+    }
+    let n0 = longer(corner_x[3] - corner_x[0], corner_y[3] - corner_y[0]);
+    let n1 = longer(corner_x[2] - corner_x[1], corner_y[2] - corner_y[1]);
+    rows = n0 > n1 ? n0 : n1;
+    edge(0, 0, 3, n0, rows);
+    edge(1, 1, 2, n1, rows);
+    if textured { aim(4, down ? zext(size_y, 16) - 1 : 16'd0, down ? 16'd0 : zext(size_y, 16) - 1, rows); }
+    if lit {
+      for i: u3 in 0 .. 3 {
+        aim(4'd5 + zext(i, 4), part(light[0], i[1:0]), part(light[3], i[1:0]), n0);
+        aim(4'd8 + zext(i, 4), part(light[1], i[1:0]), part(light[2], i[1:0]), n1);
+      }
+    }
+  }
+  fn part(c: u16, i: u2) -> u16 { return zext(i == 0 ? c[4:0] : i == 1 ? c[9:5] : c[14:10], 16); }
+  fn size_of(d: u32) -> u32 { return d[31] ? -d : d; }
+  fn longer(dx: u32, dy: u32) -> u32 { return size_of(dx) > size_of(dy) ? size_of(dx) : size_of(dy); }
+  fn sign_of(d: u32) -> u32 { return d[31] ? 32'hFFFFFFFF : d == 0 ? 32'd0 : 32'd1; }
+
+  // Side i, from corner a to corner b, has n dots after its first, for `all` lines after the first.
+  proc edge(i: u1, a: u2, b: u2, n: u32, all: u32) {
+    let dx = corner_x[b] - corner_x[a];
+    let dy = corner_y[b] - corner_y[a];
+    let w = size_of(dx) >= size_of(dy);
+    let falls = zext(w ? dx[31] : dy[31], 32);
+    edge_x[i] = corner_x[a];
+    edge_y[i] = corner_y[a];
+    edge_wide[i] = w;
+    edge_dx[i] = sign_of(dx);
+    edge_dy[i] = sign_of(dy);
+    edge_rest[i] = falls - n - 1;
+    edge_gain[i] = (w ? size_of(dy) : size_of(dx)) << 1;
+    edge_loss[i] = n << 1;
+    edge_wait[i] = falls - all - 1;
+    edge_need[i] = n << 1;
+    edge_all[i] = all << 1;
+  }
+  proc follow(i: u1) {
+    let r = edge_wait[i] + edge_need[i];
+    if r[31] {
+      edge_wait[i] = r;
+      return;
+    }
+    edge_wait[i] = r - edge_all[i];
+    let e = edge_rest[i] + edge_gain[i];
+    if edge_wide[i] || !e[31] { edge_x[i] = edge_x[i] + edge_dx[i]; }
+    if !edge_wide[i] || !e[31] { edge_y[i] = edge_y[i] + edge_dy[i]; }
+    edge_rest[i] = e[31] ? e : e - edge_loss[i];
+    if lit { for k: u3 in 0 .. 3 { step((i ? 4'd8 : 4'd5) + zext(k, 4)); } }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // A line
+
+  proc next_line() {
+    credit = credit - 4;
+    if filled {
+      aim_line(edge_x[0], edge_y[0], edge_x[1], edge_y[1]);
+      if lit { for k: u3 in 0 .. 3 { aim(4'd1 + zext(k, 4), now[4'd5 + zext(k, 4)], now[4'd8 + zext(k, 4)], left); } }
+    } else {
+      let b = side + 1;
+      aim_line(corner_x[side], corner_y[side], corner_x[b], corner_y[b]);
+      if lit { for k: u3 in 0 .. 3 { aim(4'd1 + zext(k, 4), part(light[side], k[1:0]), part(light[b], k[1:0]), left); } }
+    }
+    state = DOTS;
+    dot = colour_of;
+    seen = 1;
+    ends = 0;
+    if textured {
+      let v = zext(now[4][7:0], 19) * zext(size_x, 19);
+      row_at = source + (how[5:3] == 5 ? v << 1 : how[5:4] == 0 ? v >> 1 : v);
+      halved = how[12] && zext(size_x, 32) > left + 1;
+      let end = zext(halved ? size_x >> 1 : size_x, 16) - 1;
+      aim(0, across ? end : 16'd0, across ? 16'd0 : end, left);
+      if !how[7] && !halved { look_for_ends(across ? end : 16'd0, now[0], 1); }
+      take_dot();
+    }
+  }
+  proc aim_line(x0: u32, y0: u32, x1: u32, y1: u32) {
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let w = size_of(dx) >= size_of(dy);
+    let n = w ? size_of(dx) : size_of(dy);
+    x = x0;
+    y = y0;
+    wide = w;
+    dir_x = sign_of(dx);
+    dir_y = sign_of(dy);
+    left = n;
+    line_rest = -n - (!filled && (w ? dx[31] : dy[31]) ? 32'd0 : 32'd1);
+    line_gain = (w ? size_of(dy) : size_of(dx)) << 1;
+    line_loss = n << 1;
+  }
+
+  // The character's dot k of this line, and whether it is an end code (bit 16).
+  fn character(k: u16) -> u17 {
+    let t = halved ? cat(k[14:0], change[4]) : k;
+    if how[5:3] == 5 {
+      let w = vram[(row_at + zext(cat(t, 1'd0), 19))[18:1]];
+      return cat(w == 0x7FFF, w);
+    }
+    let a = row_at + zext(how[5:4] == 0 ? t >> 1 : t, 19);
+    let w = vram[a[18:1]];
+    let b = a[0] ? w[7:0] : w[15:8];
+    if how[5:4] == 0 {
+      let n = t[0] ? b[3:0] : b[7:4];
+      return cat(n == 15, 12'd0, n);
+    }
+    return cat(b == 0xFF, 8'd0, b);
+  }
+  // Counts the end codes from dot a to dot b of the character, a itself only when `with` is 1.
+  proc look_for_ends(a: u16, b: u16, with: u1) {
+    var k: u16 = a;
+    if with && character(k)[16] { ends = 1; }
+    for i: u10 in 0 .. 512 {
+      if k == b || ends[1] { return; }
+      k = across ? k - 1 : k + 1;
+      if character(k)[16] { ends = ends + 1; }
+    }
+  }
+  proc take_dot() {
+    let c = character(now[0]);
+    let n = c[15:0];
+    seen = (how[6] || (how[5:3] == 5 ? n[15] : n != 0)) && (how[7] || !c[16]);
+    match how[5:3] {
+      0 => { dot = cat(colour_of[15:4], n[3:0]); }
+      1 => { dot = vram[cat(colour_of, 2'd0) + zext(n[3:0], 18)]; }
+      2 => { dot = cat(colour_of[15:6], n[5:0]); }
+      3 => { dot = cat(colour_of[15:7], n[6:0]); }
+      4 => { dot = cat(colour_of[15:8], n[7:0]); }
+      _ => { dot = n; }
+    }
+  }
+
+  fn lighted(c: u5, l: u16) -> u5 {
+    let s = zext(c, 7) + zext(l[4:0], 7);
+    return s < 16 ? 5'd0 : s > 46 ? 5'd31 : (s - 16)[4:0];
+  }
+  fn half_of(c: u16) -> u16 { return cat(1'd0, 1'd0, c[14:11], 1'd0, c[9:6], 1'd0, c[4:1]); }
+
+  proc draw_dot(px: u32, py: u32) {
+    if px > zext(clip_x, 32) || py > zext(clip_y, 32) { return; }
+    if how[10] && (px >= zext(user_x0, 32) && px <= zext(user_x1, 32) && py >= zext(user_y0, 32) && py <= zext(user_y1, 32)) == how[9] { return; }
+    if how[8] && (px[0] ^ py[0]) { return; }
+    if change[3] && py[0] != change[2] { return; }
+    let row = change[3] ? py[8:1] : py[7:0];
+    if mode[0] {
+      // Dots of 8 bits: 1,024 to a row, or 512 to a row and twice as many rows when the picture is turned. The highest bit is
+      // set in the word, so only in dots at even places.
+      let k = cat(!front, mode[1] ? cat(py[8:0], px[8:1]) : cat(row, px[9:1]));
+      let old = frames[k];
+      frames[k] = how[15] ? old | 0x8000 : px[0] ? cat(old[15:8], dot[7:0]) : cat(dot[7:0], old[7:0]);
+      return;
+    }
+    let k = cat(!front, row, px[8:0]);
+    if how[15] {
+      frames[k] = frames[k] | 0x8000;
+      credit = credit - 5;
+      return;
+    }
+    var c: u16 = dot;
+    if lit { c = cat(dot[15], lighted(dot[14:10], now[3]), lighted(dot[9:5], now[2]), lighted(dot[4:0], now[1])); }
+    match how[1:0] {
+      1 => {
+        credit = credit - 5;
+        if !frames[k][15] { return; }
+        c = half_of(frames[k]) | 0x8000;
+      }
+      2 => { c = half_of(c) | (c & 0x8000); }
+      3 => {
+        credit = credit - 5;
+        let old = frames[k];
+        if old[15] {
+          let both = c & old & 0x7FFF;
+          c = (both + half_of(c ^ old)) | 0x8000;
+        }
+      }
+      _ => {}
+    }
+    frames[k] = c;
+  }
+
+  // One dot of the line, and the one beside it.
+  proc next_dot() {
+    credit = credit - 1;
+    if ends[1] { left = 0; }
+    else if seen { draw_dot(x, y); }
+    if left == 0 {
+      line_done();
+      return;
+    }
+    left = left - 1;
+    let r = line_rest + line_gain;
+    let old_x = x;
+    let old_y = y;
+    if wide || !r[31] { x = x + dir_x; }
+    if !wide || !r[31] { y = y + dir_y; }
+    line_rest = r[31] ? r : r - line_loss;
+    if textured {
+      let was = now[0];
+      step(0);
+      if now[0] != was {
+        if !how[7] && !halved { look_for_ends(was, now[0], 0); }
+        take_dot();
+      }
+    }
+    if lit { for k: u3 in 0 .. 3 { step(4'd1 + zext(k, 4)); } }
+    if filled && !r[31] && seen && !ends[1] {
+      if dir_x == dir_y { draw_dot(x, old_y); }
+      else { draw_dot(old_x, y); }
+    }
+  }
+
+  proc line_done() {
+    if rows == 0 {
+      state = COMMAND;
+      return;
+    }
+    state = LINE;
+    rows = rows - 1;
+    side = side + 1;
+    if filled {
+      follow(0);
+      follow(1);
+      if textured { step(4); }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The two pictures
+
+  proc erase() {
+    let x0 = cat(wipe_from[14:9], 3'd0);
+    let x1 = cat(wipe_to[15:9], 3'd0);
+    let y1 = change[3] ? wipe_to[8:0] >> 1 : wipe_to[8:0];
+    var r: u9 = change[3] ? wipe_from[8:0] >> 1 : wipe_from[8:0];
+    for i: u10 in 0 .. 256 {
+      if r > y1 || r[8] { return; }
+      for c: u10 in 0 .. 512 { if c >= zext(x0, 10) && c < x1 { frames[cat(front, r[7:0], c[8:0])] = wipe; } }
+      r = r + 1;
+    }
+  }
+  proc begin_picture() {
+    // Changed by itself at every picture, or once, when asked.
+    if !change[1] || (by_hand && change[0]) {
+      front = !front;
+      ended_before = ended;
+      ended = 0;
+      if plot[1] { start(); }
+      else if state != REST { state = REST; }
+    }
+    wipe_due = !change[1] || (by_hand && !change[0]);
+    by_hand = 0;
+  }
+
+  tick {
+    told = 0;
+    if go && write {
+      if at[20] {
+        if lanes[3:2] != 0 { put(cat(at[4:2], 1'd0), value[31:16]); }
+        if lanes[1:0] != 0 { put(cat(at[4:2], 1'd1), value[15:0]); }
+      } else if at[19] {
+        let f = cat(!front, at[17:2]);
+        if lanes[3:2] != 0 { frames[cat(f, 1'd0)] = joined(frames[cat(f, 1'd0)], value[31:16], lanes[3:2]); }
+        if lanes[1:0] != 0 { frames[cat(f, 1'd1)] = joined(frames[cat(f, 1'd1)], value[15:0], lanes[1:0]); }
+      } else {
+        let a = cat(at[18:2], 1'd0);
+        if lanes[3:2] != 0 { vram[a] = joined(vram[a], value[31:16], lanes[3:2]); }
+        if lanes[1:0] != 0 { vram[a | 1] = joined(vram[a | 1], value[15:0], lanes[1:0]); }
+      }
+    }
+    if blank_begin && (wipe_due || (mode[3] && change[1:0] == 3 && by_hand)) { erase(); }
+    if blank_end { begin_picture(); }
+    if state != REST {
+      credit = credit + zext(clocks, 32);
+      for i: u6 in 0 .. 32 {
+        if credit[31] || credit == 0 || state == REST { return; }
+        if state == DOTS { next_dot(); }
+        else if state == LINE { next_line(); }
+        else { command(); }
+      }
+    }
+  }
+}

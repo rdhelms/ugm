@@ -12,7 +12,8 @@
 // to 7FFFFFFh are the RAM, a synchronous DRAM that is read and written here, in the instruction that asks. Every other
 // address is a device's: the chip puts out a request (`request`, `rw`, `addr`, `size`, `lanes`, `dout`), the device
 // answers `din` and `io_time` in the first tick in which `ready` is 1, and the instruction ends in the next. A word on `din` and `dout`
-// has the byte at address 4n on bits 31..24. With DIRECT 0 the RAM is a device too. `lanes` has a bit for each byte that is asked for, bit 3 for bits 31..24.
+// has the byte at address 4n on bits 31..24. With DIRECT 0 the RAM is a device too. With LOW 1 there is a second RAM of
+// 1 MiB from 200000h on, as in the Sega Saturn: it is the second half of `ram`, and takes the time that the first does. `lanes` has a bit for each byte that is asked for, bit 3 for bits 31..24.
 //
 // Clocks. An instruction takes 1; what follows is added.
 //   an access of memory by an instruction whose address is not a multiple of 4     1
@@ -35,7 +36,7 @@
 // burst mode, the serial port's parity and framing errors and its use of a clock from outside, the clock input of
 // the free-running timer, and what the bus controller's registers change of the times above.
 
-component sh2(CLOCKS: u8 = 3, DIRECT: u1 = 1, RAM_WORDS: u32 = 65536) {
+component sh2(CLOCKS: u8 = 3, DIRECT: u1 = 1, RAM_WORDS: u32 = 65536, LOW: u1 = 0) {
   const STEPS: u8 = CLOCKS * 2; // the most steps of instructions in a tick
 
   const BYTE: u2 = 0;
@@ -287,8 +288,8 @@ component sh2(CLOCKS: u8 = 3, DIRECT: u1 = 1, RAM_WORDS: u32 = 65536) {
     bus_at = later(now, bus_at) + clocks;
     write_at = bus_at;
   }
-  fn in_ram(a: u29) -> u1 { return DIRECT && a[28:25] == 3; }
-  fn place(a: u29) -> u23 { return a[24:2] & (RAM_WORDS - 1)[22:0]; }
+  fn in_ram(a: u29) -> u1 { return DIRECT && (a[28:25] == 3 || LOW && a[28:20] == 2); }
+  fn place(a: u29) -> u23 { return LOW ? cat(4'd0, !a[25], a[19:2]) : a[24:2] & (RAM_WORDS - 1)[22:0]; }
 
   fn sr() -> u32 { return cat(22'd0, m, q, mask, 2'd0, s, t); }
   proc set_sr(v: u32) {

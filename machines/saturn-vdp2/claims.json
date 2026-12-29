@@ -1,0 +1,52 @@
+{
+  "machine": "saturn-vdp2",
+  "original": false,
+  "claims": [
+    {
+      "id": "pictures-match-ymir",
+      "subject": "saturn_vdp2",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the chip makes the picture that Ymir's makes, dot for dot, at revision d82da40, compared by SHA-256, for each of the 35 kinds of picture of checks/saturn-vdp2-ymir.ts, 3 cases each with registers from a pseudo-random sequence over a memory of noise. Not judged, because Ymir has ways of its own there that no source of UGM's supports: the order of the four cells of a character of 2,048 colours; columns that stand by themselves in characters of four cells; lines that zoom by themselves in groups; more than the first cell of a character repeated outside of a turned field; the colours of a line where colours have 24 bits; a coefficient of 32 bits that moves the turned field across; shadows on sprites of priority 0; and planes to which the cycle patterns give too little of the memory's time. Ymir is another emulator, and none of this was compared with a console.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Ymir (libs/ymir-core), driven by test/saturn-ymir-oracle.cpp",
+        "url": "https://github.com/StrikerX3/Ymir/tree/d82da4045ed643ad84e0752099606293569a1b00",
+        "revision": "d82da4045ed643ad84e0752099606293569a1b00",
+        "licence": "GPL-3.0; the corpus and the SHA-256 of Ymir's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "Ymir (libs/ymir-core) at revision d82da40",
+          "url": "https://github.com/StrikerX3/Ymir/tree/d82da4045ed643ad84e0752099606293569a1b00"
+        }
+      },
+      "check": "saturn-vdp2-ymir",
+      "expect": {
+        "unit": "kind",
+        "total": 35,
+        "passing": 35
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "saturn_vdp2",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), saturn_vdp2 and saturn_vdp2(PAL = 1) run as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that they use, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs all of these).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "saturn-vdp2-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
