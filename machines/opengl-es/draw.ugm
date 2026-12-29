@@ -1,0 +1,828 @@
+// OpenGL ES's draws. The corners of points, lines and triangles are gathered in batches of up to LANES different ones, which the program for corners places; the shapes are cut into
+// squares of two by two dots, which gather likewise until the program for dots gives their colours; lay.ugm then tests them and puts them into the pictures.
+//
+// Nothing is cut at the edges of the view: what a triangle covers is found from its corners before they are divided by how far they are (Olano and Greer, Triangle Scan Conversion
+// using 2D Homogeneous Coordinates, 1997), unless all of them are before the eye and near the view, when they are first rounded to 1/256 of a dot.
+
+extend opengl_es {
+  // ----- what is asked for
+
+  reg d_mode: u32; reg d_type: u32; reg d_first: u32; reg d_count: u32; reg d_times: u32;
+  reg d_at: u32;                 // where the numbers of the corners are, or 0 when they are counted
+  reg d_program: u32;            // in `store`
+  reg d_frame: u32;
+  reg d_restart: u32;            // the number that begins a strip anew, or 0
+  reg phase: u2;
+  const GATHERS: u2 = 0; const PLACED: u2 = 1; const SHAPES: u2 = 2; const COLOURED: u2 = 3;
+  proc begin_draw(indexed: u1) {
+    d_mode = given[0]; d_type = indexed == 1 ? given[2] : 0; d_first = indexed == 1 ? given[3] : given[1]; d_count = indexed == 1 ? given[1] : given[2]; d_times = given[4 - zext(!indexed, 32)];
+    if d_mode > 6 || (indexed == 1 && d_type != 0x1401 && d_type != 0x1403 && (d_type != 0x1405 || (newer() == 0 && has(O_ELEMENT_UINT) == 0))) { fault(INVALID_ENUM); return; }
+    if (d_first | d_count | d_times)[31] == 1 { fault(INVALID_VALUE); return; }
+    if indexed == 1 && d_first % type_size(d_type) != 0 { fault(INVALID_OPERATION); return; }
+    let o: u32 = st(S_PROGRAM);
+    if o == 0 { fault(INVALID_OPERATION); return; }
+    d_program = ob_at[o];
+    if store[d_program + P_FINE] == 0 { fault(INVALID_OPERATION); return; }
+    let f: u32 = drawn_frame();
+    need_whole(f);
+    if whole_frame != 0x8CD5 { return; }
+    d_frame = f;
+    find_surface(stencil_place(f));
+    if on(TESTS_STENCIL) == 1 && sf_form != 0 && described(sf_form)[4] == 1 {
+      let back: u32 = S_STENCIL + STENCILS;
+      if least_signed(st(S_STENCIL + 1)) != least_signed(st(back + 1)) || ((st(S_STENCIL + 2) ^ st(back + 2)) & 255) != 0 || ((st(S_STENCIL + 3) ^ st(back + 3)) & 255) != 0 { fault(INVALID_OPERATION); return; }
+    }
+    d_at = 0;
+    d_restart = 0;
+    var last: u32 = d_first + d_count - 1;
+    if indexed == 1 {
+      let e: u32 = store[ob_at[st(S_VERTICES)]];
+      if e == 0 { fault(INVALID_OPERATION); return; }
+      let b: u32 = ob_at[e];
+      if d_count != 0 && d_times != 0 && d_first + d_count * type_size(d_type) > store[b + B_SIZE] { fault(INVALID_OPERATION); return; }
+      d_at = store[b + B_AT];
+      if newer() == 1 { d_restart = d_type == 0x1401 ? 255 : (d_type == 0x1403 ? 65535 : 0xFFFFFFFF); }
+      last = 0;
+      for i: u32 in 0..STORE { if i < d_count && d_times != 0 { let v: u32 = corner_number(i); if v > last && !(d_restart != 0 && v == d_restart) { last = v; } } }
+    }
+    if d_count == 0 || d_times == 0 { return; }
+    // The arrays that the program reads must have the numbers of all corners. In WebGL 1 one of them has to go on from corner to corner.
+    var arrays: u1 = 0;
+    var goes_on: u1 = 0;
+    for i: u32 in 0..ATTRIBUTES {
+      let a: u32 = attribute(i);
+      if store[a] == 1 {
+        if store[a + 1] == 0 { fault(INVALID_OPERATION); return; }
+        if (store[d_program + P_ATTRIBUTES] >> i[4:0])[0] == 1 {
+          arrays = 1;
+          if store[a + 7] == 0 { goes_on = 1; }
+          let n: u32 = store[a + 7] == 0 ? last : (d_times - 1) / store[a + 7];
+          let size: u32 = store[ob_at[store[a + 1]] + B_SIZE];
+          let own: u32 = store[a + 3] == 0x8368 || store[a + 3] == 0x8D9F ? 4 : store[a + 2] * type_size(store[a + 3]);
+          let end: u64 = zext(n, 64) * zext(store[a + 5], 64) + zext(store[a + 6] + own, 64);
+          if end > zext(size, 64) { fault(INVALID_OPERATION); return; }
+        }
+      }
+    }
+    if arrays == 1 && goes_on == 0 && newer() == 0 { fault(INVALID_OPERATION); return; }
+    for k: u32 in 0..2 {
+      for i: u32 in 0..3 {
+        let v: u32 = i == 2 ? f32_sub(st(S_NEAR + 1), st(S_NEAR)) : st(S_NEAR + i);
+        if gl_fixed[store[d_program + P_FIXED + k] + range_at + i] != v { put_uniform(d_program, k, range_at + i, v); }
+      }
+    }
+    if newer() == 1 { check_attributes(); }
+    if faulty == 1 { return; }
+    read_blocks(d_program);
+    if faulty == 1 { return; }
+    check_types();
+    if faulty == 1 { return; }
+    find_units();
+    if faulty == 1 { return; }
+    let x: u32 = ob_at[st(S_FEEDBACK)];
+    if store[x + X_ON] == 1 {
+      if store[x + X_MODE] != d_mode || indexed == 1 && newer() == 1 && store[x + X_MODE] != d_mode { fault(INVALID_OPERATION); return; }
+      if faulty == 1 { return; }
+      // More corners than 16777216 never have room: their number times the words of each could be more than 32 bits hold.
+      let more: u64 = zext(d_count, 64) * zext(d_times, 64);
+      if more[63:24] != 0 || (store[x + X_DONE] + more[31:0]) * feedback_words() > feedback_room(x) { fault(INVALID_OPERATION); return; }
+    }
+    begin_shapes();
+    begin_laying();
+    waiting = W_DRAW;
+    phase = GATHERS;
+    dots_n = 0;
+  }
+  // The numbers of an attribute must be of the kind that the program expects, and no buffer may be read that the transform feedback object could write into.
+  proc check_attributes() {
+    let own: u32 = ob_at[st(S_FEEDBACK)] + X_BUFFERS;
+    // While the feedback writes, its buffers must not be bound to anything else.
+    if store[ob_at[st(S_FEEDBACK)] + X_ON] == 1 { for i: u32 in 0..6 { refuse_written(own, st(S_BUFFERS + i)); } if faulty == 1 { return; } }
+    var writes: u1 = 0;
+    for i: u32 in 0..4 { if store[own + i * 3] != 0 { writes = 1; } }
+    for i: u32 in 0..32768 {
+      if i < store[d_program + P_ITEMS + 1] {
+        let j: u32 = store[d_program + P_ITEMS] + i * JOB;
+        if store[j + J_WAY] == 2 && store[j + J_PLACE] != 0xFFFFFFFF {
+          let a: u32 = attribute(store[j + J_PLACE]);
+          let t: u32 = store[a] == 0 ? st(S_VALUES + store[j + J_PLACE] * 5 + 4) : (store[a + 8] == 0 ? 0x1406 : store[a + 3]);
+          let kind: u32 = t == 0x1406 ? 0 : ((t & 1) == 1 ? 2 : 1);          // a float, a whole number, one without a sign
+          if kind != base_type(store[j + J_TYPE]) { fault(INVALID_OPERATION); return; }
+        }
+      }
+    }
+    if writes == 0 { return; }
+    for i: u32 in 0..ATTRIBUTES { if store[attribute(i)] == 1 && (store[d_program + P_ATTRIBUTES] >> i[4:0])[0] == 1 { refuse_written(own, store[attribute(i) + 1]); } }
+    if d_type != 0 { refuse_written(own, store[ob_at[st(S_VERTICES)]]); }
+    for i: u32 in 0..1024 { if i < store[d_program + P_BLOCKS + 1] { refuse_written(own, st(S_BLOCKS + store[store[d_program + P_BLOCKS] + i * 5 + 4] * 3)); } }
+  }
+  proc refuse_written(own: u32, b: u32) { for i: u32 in 0..4 { if b != 0 && store[own + i * 3] == b { fault(INVALID_OPERATION); return; } } }
+  // The program must give a colour for each picture that is drawn into, unless nothing of it can change, and of the kind that the picture has.
+  proc check_types() {
+    if on(DRAWS_NOTHING) == 1 { return; }
+    if st(S_COLOURS) != 0 { for i: u32 in 0..8 { if store[d_frame + FB_DRAW + i] == 1 && store[d_frame + i * 4] != 0 && store[d_program + P_OUTPUTS + i] == 0 { fault(INVALID_OPERATION); return; } } }
+    if store[d_program + P_VERSION] != 300 { for i: u32 in 0..8 { if store[d_frame + FB_DRAW + i] == 1 && store[d_frame + i * 4] != 0 { find_surface(d_frame + i * 4); if kind_of(described(sf_form)) == glsl.WHOLES { fault(INVALID_OPERATION); return; } } } return; }
+    for i: u32 in 0..8 {
+      if store[d_frame + FB_DRAW + i] == 1 && store[d_frame + i * 4] != 0 && store[d_program + P_OUTPUTS + i] != 0 {
+        find_surface(d_frame + i * 4);
+        let d: u32 = described(sf_form);
+        let want: u32 = kind_of(d) == glsl.WHOLES ? (d[11] == 1 ? 1 : 2) : 0;
+        if (store[d_program + P_KINDS + i] & 255) != want { fault(INVALID_OPERATION); return; }
+      }
+    }
+  }
+  fn corner_number(i: u32) -> u32 {
+    if d_at == 0 { return d_first + i; }
+    match d_type { 0x1401 => { return zext(byte_of(d_at, d_first + i), 32); } 0x1403 => { let b: u32 = d_first + i * 2; return b[1] == 1 ? store[d_at + (b >> 2)] >> 16 : store[d_at + (b >> 2)] & 0xFFFF; } _ => { return store[d_at + (d_first >> 2) + i]; } }
+    return 0;
+  }
+
+  // ----- the textures
+
+  mem unit_key: u32[UNITS * 2];  // what the texture and the sampler were when the numbers of the unit were found
+  reg black_at: u32;             // a black dot in either form, for what has no texture
+  proc find_units() {
+    if black_at == 0 { take_room(5); black_at = room; store[room] = 0xFF000000; store[room + 4] = 1; }
+    var seen: u64 = 0;           // for each unit, 2 bits for the kind of texture that is looked into, and whether it is
+    var seen_too: u32 = 0;
+    for i: u32 in 0..32768 {
+      if i >= store[d_program + P_ITEMS + 1] { return; }
+      let j: u32 = store[d_program + P_ITEMS] + i * JOB;
+      let t: u32 = store[j + J_TYPE];
+      if store[j + J_WAY] == 1 && t >= 26 {
+        for e: u32 in 0..UNITS {
+          if e < store[j + J_COUNT] {
+            let k: u32 = store[j + J_CORNERS] != 0 ? 0 : 1;
+            let u: u32 = gl_fixed[store[d_program + P_FIXED + k] + store[j + J_CORNERS + k] - 1 + e] & 31;
+            let shape: u32 = SAMPLER_SHAPES[t - 26];
+            if (seen_too >> u[4:0])[0] == 1 && (seen >> cat(u[4:0], 1'd0))[1:0] != shape[1:0] { fault(INVALID_OPERATION); return; }
+            seen = seen | (zext(shape, 64) << cat(u[4:0], 1'd0));
+            seen_too = seen_too | (32'd1 << u[4:0]);
+            find_unit(u, shape, t >= 34);
+            check_unit(u, st(S_TEXTURES + u * 5 + shape), t >= 34, t >= 38, t >= 30 && t <= 32);
+            if faulty == 1 { return; }
+          }
+        }
+      }
+    }
+  }
+  // A picture cannot be looked into while it is drawn into. For a texture that lacks something, black is looked into instead.
+  mem unit_complete: u1[UNITS];
+  mem unit_minus: u1[UNITS];     // its whole numbers have a sign
+  mem unit_deep: u1[UNITS];      // it has depths
+  proc check_unit(u: u32, o: u32, whole_one: u1, natural_one: u1, shadow: u1) {
+    if unit_complete[u] == 0 { return; }
+    // The kind of numbers that the program expects must be the texture's.
+    if newer() == 1 {
+      let whole_there: u1 = unit_kind[u] == glsl.WHOLES;
+      if whole_there != whole_one || (whole_one == 1 && unit_minus[u] == natural_one) || (unit_compares[u] != 0 && unit_deep[u] == 1) != shadow { fault(INVALID_OPERATION); return; }
+    }
+    for i: u32 in 0..11 {
+      if store[d_frame + i * 4] == 1 && store[d_frame + i * 4 + 1] == o && store[d_frame + i * 4 + 2] >= zext(unit_first[u], 32) && store[d_frame + i * 4 + 2] <= zext(unit_last[u], 32) { fault(INVALID_OPERATION); return; }
+    }
+  }
+  proc find_unit(u: u32, shape: u32, whole_one: u1) {
+    let o: u32 = st(S_TEXTURES + u * 5 + shape);
+    let s: u32 = st(S_TEXTURES + u * 5 + 4);
+    let at: u32 = ob_at[o];
+    let own: u32 = s == 0 ? at : ob_at[s];
+    let key: u32 = o == 0 ? 0xFFFFFFF0 | shape << 1 | zext(whole_one, 32) : store[at + T_CHANGED];
+    if unit_key[u * 2] == key && unit_key[u * 2 + 1] == (o == 0 ? 0 : store[own + T_CHANGED]) { return; }
+    unit_key[u * 2] = key; unit_key[u * 2 + 1] = o == 0 ? 0 : store[own + T_CHANGED];
+    unit_whole[u] = 1;
+    unit_complete[u] = 0;
+    unit_shape[u] = shape == 1 ? 2 : (shape == 2 ? 1 : (shape == 3 ? 3 : 0));
+    unit_compares[u] = 0;
+    unit_first[u] = 0; unit_last[u] = 0;
+    let far: u32 = o == 0 ? 0x2600 : store[own + T_FAR];
+    let looks_down: u1 = far >= 0x2700;
+    let first: u32 = o == 0 ? 0 : first_level(at);
+    var fine: u1 = o != 0 && first < LEVELS;
+    var last: u32 = first;
+    if fine == 1 {
+      let l: u32 = level_of(at, 0, first);
+      let w: u32 = store[l + 1]; let h: u32 = store[l + 2]; let deep: u32 = store[l + 3]; let f: u32 = store[l + 4];
+      let d: u32 = described(f);
+      let k: u3 = kind_of(d);
+      let smooth: u1 = store[own + T_NEAR] == 0x2601 || !(far == 0x2600 || far == 0x2700);
+      if f == 0 || w == 0 || h == 0 || deep == 0 { fine = 0; }
+      if smooth == 1 && (d[3] == 1 ? newer() == 1 && store[own + T_COMPARES] == 0 : d[10] == 0) { fine = 0; }
+      if newer() == 0 && ((w & (w - 1)) != 0 || (h & (h - 1)) != 0) && (looks_down == 1 || store[own + T_WRAPS] != 0x812F || store[own + T_WRAPS + 1] != 0x812F) { fine = 0; }
+      if fine == 1 {
+        let longest: u32 = shape == 2 ? (deep > w ? (deep > h ? deep : h) : (w > h ? w : h)) : (w > h ? w : h);
+        if looks_down == 1 {
+          last = least(first + levels_of(longest) - 1, last_level(at));
+          if last < first { fine = 0; last = first; }
+          if last >= LEVELS { last = LEVELS - 1; }
+        }
+        for side: u32 in 0..6 {
+          if side == 0 || shape == 1 {
+            for n: u32 in 0..LEVELS {
+              if n >= first && n <= last {
+                let m: u32 = level_of(at, side, n);
+                if store[m + 4] != f || store[m + 1] != half_size(w, n - first) || store[m + 2] != half_size(h, n - first) || store[m + 3] != (shape == 2 ? half_size(deep, n - first) : deep) || (shape == 1 && w != h) { fine = 0; }
+                unit_level_at[u * 96 + side * 16 + n] = store[m];
+              }
+            }
+          }
+        }
+        unit_kind[u] = k;
+        // textureSize() also asks for levels that are not looked into.
+        for n: u32 in 0..LEVELS { let m: u32 = level_of(at, 0, n); unit_level_wide[u * 16 + n] = store[m + 1]; unit_level_high[u * 16 + n] = store[m + 2]; unit_level_deep[u * 16 + n] = store[m + 3]; }
+      }
+    }
+    if fine == 0 {
+      unit_kind[u] = whole_one == 1 ? glsl.WHOLES : glsl.BYTES;
+      unit_near[u] = 0; unit_far[u] = 0; unit_between[u] = 0; unit_wraps[u] = 0; unit_least[u] = 0; unit_most[u] = 0;
+      for side: u32 in 0..6 { unit_level_at[u * 96 + side * 16] = whole_one == 1 ? black_at + 1 : black_at; }
+      for n: u32 in 0..LEVELS { unit_level_wide[u * 16 + n] = 0; unit_level_high[u * 16 + n] = 0; unit_level_deep[u * 16 + n] = 0; }
+      unit_level_wide[u * 16] = 1; unit_level_high[u * 16] = 1; unit_level_deep[u * 16] = 1;
+      return;
+    }
+    unit_first[u] = first[3:0]; unit_last[u] = last[3:0];
+    unit_complete[u] = 1;
+    unit_minus[u] = described(store[level_of(at, 0, first) + 4])[11];
+    unit_deep[u] = described(store[level_of(at, 0, first) + 4])[3];
+    unit_near[u] = store[own + T_NEAR] == 0x2601;
+    unit_far[u] = far == 0x2601 || far == 0x2701 || far == 0x2703;
+    unit_between[u] = looks_down == 0 ? 0 : (far < 0x2702 ? 1 : 2);
+    unit_wraps[u] = cat(wrap_of(store[own + T_WRAPS + 2]), wrap_of(store[own + T_WRAPS + 1]), wrap_of(store[own + T_WRAPS]));
+    unit_least[u] = store[own + T_LEAST]; unit_most[u] = store[own + T_LEAST + 1];
+    if store[own + T_COMPARES] != 0 { unit_compares[u] = store[own + T_COMPARES + 1][3:0] + 1; }
+  }
+  fn wrap_of(w: u32) -> u2 { return w == 0x2901 ? 1 : (w == 0x8370 ? 2 : 0); }
+
+  // ----- corners and shapes are gathered
+
+  const CORNERS: u32 = 256;
+  const MOST_SHAPES: u32 = 1024;
+  mem corner_i: u32[CORNERS];    // the number of the corner, and which time of the draw it belongs to
+  mem corner_time: u32[CORNERS];
+  reg corners: u32;
+  mem shape_corners: u32[MOST_SHAPES];     // three corners of 8 bits
+  reg shapes: u32;
+  reg shape_i: u32;              // the one that is cut up
+  mem met: u32[1024];            // where a corner was put: 31..8 the batch, 7..0 the corner
+  reg batch: u24;
+  // How far the draw has come: its time, its next corner, and of the strip under way how many corners came, its first one and the last two.
+  reg w_time: u32; reg w_next: u32; reg w_n: u32; reg w_first: u32; reg w_before: u32; reg w_last: u32;
+  proc begin_shapes() { w_time = 0; w_next = 0; w_n = 0; }
+  // The place of a corner in the batch; CORNERS when there is no room.
+  reg met_at: u32;
+  proc meet(i: u32, time: u32) {
+    let h: u32 = (i + time * 61) & 1023;
+    let m: u32 = met[h];
+    let k: u32 = m & 255;
+    if m[31:8] == batch && corner_i[k] == i && corner_time[k] == time { met_at = k; return; }
+    if corners == CORNERS { met_at = CORNERS; return; }
+    corner_i[corners] = i; corner_time[corners] = time;
+    met[h] = cat(batch, corners[7:0]);
+    met_at = corners;
+    corners = corners + 1;
+  }
+  proc put_shape(a: u32, b: u32, c: u32) {
+    meet(a, w_time); let p: u32 = met_at;
+    meet(b, w_time); let q: u32 = met_at;
+    meet(c, w_time);
+    shape_corners[shapes] = p | (q << 8) | (met_at << 16);
+    shapes = shapes + 1;
+  }
+  proc gather() {
+    batch = batch + 1;
+    corners = 0; shapes = 0; shape_i = 0;
+    for step: u32 in 0..65536 {
+      if w_time >= d_times || corners > CORNERS - 3 || shapes >= MOST_SHAPES - 1 { return; }
+      if w_next >= d_count {
+        if d_mode == 2 && w_n > 2 { put_shape(w_last, w_first, w_first); }
+        w_time = w_time + 1; w_next = 0; w_n = 0;
+      } else {
+        let v: u32 = corner_number(w_next);
+        w_next = w_next + 1;
+        if d_restart != 0 && v == d_restart {
+          if d_mode == 2 && w_n > 2 { put_shape(w_last, w_first, w_first); }
+          w_n = 0;
+        } else {
+          w_n = w_n + 1;
+          match d_mode {
+            0 => { put_shape(v, v, v); }
+            1 => { if w_n == 2 { put_shape(w_last, v, v); w_n = 0; } }
+            2 | 3 => { if w_n >= 2 { put_shape(w_last, v, v); } if w_n == 1 { w_first = v; } }
+            4 => { if w_n == 3 { put_shape(w_before, w_last, v); w_n = 0; } }
+            5 => { if w_n >= 3 { if w_n[0] == 1 { put_shape(w_before, w_last, v); } else { put_shape(w_last, w_before, v); } } }
+            _ => { if w_n == 1 { w_first = v; } if w_n >= 3 { put_shape(w_first, w_last, v); } }
+          }
+          w_before = w_last;
+          w_last = v;
+        }
+      }
+    }
+  }
+  // The numbers of the corners go to the registers of the program's attributes.
+  proc give_corners() {
+    for i: u32 in 0..32768 {
+      if i >= store[d_program + P_ITEMS + 1] { return; }
+      let j: u32 = store[d_program + P_ITEMS] + i * JOB;
+      if store[j + J_WAY] == 2 && store[j + J_PLACE] != 0xFFFFFFFF {
+        let t: u32 = store[j + J_TYPE];
+        let columns: u32 = t < 17 ? 1 : (t - 17) / 3 + 2;
+        let rows: u32 = t < 17 ? parts_of(t) : (t - 17) % 3 + 2;
+        for c: u32 in 0..4 { if c < columns { give_attribute(store[j + J_PLACE] + c, (store[j + J_CORNERS] - 1 + c * rows) * LANES, rows); } }
+      }
+    }
+  }
+  proc give_attribute(i: u32, to: u32, n: u32) {
+    let a: u32 = attribute(i);
+    if store[a] == 0 { for c: u32 in 0..4 { if c < n { let v: u32 = st(S_VALUES + i * 5 + c); for k: u32 in 0..CORNERS { if k < corners { gl_r[to + c * LANES + k] = v; } } } } return; }
+    let b: u32 = ob_at[store[a + 1]];
+    let at: u32 = store[b + B_AT]; let t: u32 = store[a + 3]; let size: u32 = store[a + 2]; let step: u32 = store[a + 5]; let from: u32 = store[a + 6]; let slow: u32 = store[a + 7];
+    let whole_one: u1 = store[a + 8][0]; let evened: u1 = store[a + 4] != 0;
+    let easy: u1 = t == 0x1406 || t == 0x1404 || t == 0x1405;
+    for k: u32 in 0..CORNERS {
+      if k >= corners { return; }
+      let p: u32 = from + (slow == 0 ? corner_i[k] : corner_time[k] / slow) * step;
+      for c: u32 in 0..4 {
+        if c < n {
+          var v: u32 = c == 3 ? (whole_one == 1 ? 1 : F_ONE) : 0;
+          if c < size {
+            if easy == 1 { v = store[at + (p >> 2) + c]; if whole_one == 0 && t != 0x1406 { v = t == 0x1405 ? (evened == 1 ? f32_mul(natural(v), 0x2F800000) : natural(v)) : (evened == 1 ? f32_max(f32_mul(as_float(v), 0x30000000), 0xBF800000) : as_float(v)); } }
+            else { v = attribute_number(at, p, t, c, evened, whole_one); }
+          }
+          gl_r[to + c * LANES + k] = v;
+        }
+      }
+    }
+  }
+  fn attribute_number(at: u32, p: u32, t: u32, c: u32, evened: u1, whole_one: u1) -> u32 {
+    match t {
+      0x1401 => { let v: u32 = zext(byte_of(at, p + c), 32); return whole_one == 1 ? v : (evened == 1 ? from_byte(v) : natural(v)); }
+      0x1400 => { let v: u32 = sext(byte_of(at, p + c), 32); return whole_one == 1 ? v : (evened == 1 ? f32_max(f32_div(as_float(v), 0x42FE0000), 0xBF800000) : as_float(v)); }
+      0x1403 => { let v: u32 = half_at(at, p + 2 * c); return whole_one == 1 ? v : (evened == 1 ? f32_div(natural(v), 0x477FFF00) : natural(v)); }
+      0x1402 => { let v: u32 = sext(half_at(at, p + 2 * c)[15:0], 32); return whole_one == 1 ? v : (evened == 1 ? f32_max(f32_div(as_float(v), 0x46FFFE00), 0xBF800000) : as_float(v)); }
+      0x140B => { return from_half(half_at(at, p + 2 * c)); }
+      _ => {
+        let w: u32 = word_at(at, p);
+        let v: u32 = c == 3 ? w >> 30 : (w >> (10 * c)[4:0]) & 1023;
+        if t == 0x8368 { return evened == 1 ? f32_div(natural(v), c == 3 ? 0x40400000 : 0x447FC000) : natural(v); }
+        let s: u32 = c == 3 ? sext(v[1:0], 32) : sext(v[9:0], 32);
+        return evened == 1 ? f32_max(c == 3 ? as_float(s) : f32_div(as_float(s), 0x43FF8000), 0xBF800000) : as_float(s);
+      }
+    }
+    return 0;
+  }
+
+  // ----- the steps of a draw: one for each run of machines/glsl
+
+  // The registers get the constants and uniforms that they do not have yet; `gl_task` tells whether there were any.
+  proc fetch(k: u32) {
+    gl_bank = k * BANK;
+    gl_fixed_at = store[d_program + P_FIXED + k];
+    if fetched[k] != store[d_program + P_NUMBER] { gl_fetch_from = 0; gl_fetch_n = store[d_program + P_FIXED_N + k]; fetched[k] = store[d_program + P_NUMBER]; gl_task = glsl.FETCH; }
+    else if fresh_from[k] < fresh_to[k] { gl_fetch_from = fresh_from[k]; gl_fetch_n = fresh_to[k]; gl_task = glsl.FETCH; }
+    fresh_from[k] = 0xFFFFFFFF; fresh_to[k] = 0;
+  }
+  reg ready: u1;                 // the numbers of the corners are in the registers
+  proc draw_step() {
+    for round: u32 in 0..PACE {
+      if gl_task != 0 { return; }
+      match phase {
+        GATHERS => {
+          if ready == 0 {
+            gather();
+            if shapes == 0 {
+              if w_time >= d_times { if dots_n == 0 { waiting = 0; end_laying(); return; } phase = SHAPES; }
+            } else { give_corners(); ready = 1; fetch(0); }
+          } else {
+            ready = 0;
+            for k: u32 in 0..CORNERS { if k < corners { gl_r[(FIXED + 7) * LANES + k] = corner_i[k]; gl_r[(FIXED + 8) * LANES + k] = corner_time[k]; } }
+            run(0, (corners + 3) & 0xFFFFFFFC);
+            phase = PLACED;
+          }
+        }
+        PLACED => {
+          if gl_error != 0 { waiting = 0; end_laying(); return; }
+          place_corners();
+          keep_feedback();
+          phase = on(DRAWS_NOTHING) == 1 ? GATHERS : SHAPES;
+        }
+        SHAPES => {
+          if shape_i < shapes && dots_n < LANES { cut_shape(); }
+          else if dots_n == LANES || (w_time >= d_times && dots_n != 0) {
+            if unseen == 0 {
+              fetch(1);
+              if gl_task == 0 { run(1, dots_n); phase = COLOURED; }
+            } else { phase = COLOURED; }
+          }
+          else { phase = GATHERS; }
+        }
+        _ => {
+          if gl_error != 0 && unseen == 0 { waiting = 0; end_laying(); return; }
+          lay();
+          dots_n = 0;
+          phase = SHAPES;
+        }
+      }
+    }
+  }
+  proc run(k: u32, n: u32) {
+    gl_bank = k * BANK;
+    gl_code_at = store[d_program + P_CODE + k];
+    gl_lanes = n;
+    gl_error = 0;
+    gl_task = glsl.RUN;
+  }
+
+  // ----- where the corners are
+
+  mem cx: u64[CORNERS]; mem cy: u64[CORNERS]; mem cz: u64[CORNERS]; mem cw: u64[CORNERS];       // in dots, times how far they are (cw)
+  mem sides: u8[CORNERS];        // which sides of the view they are beyond: 0 left, 1 right, 2 below, 3 above, 4 near, 5 far, 6 behind the eye, 7 no number
+  reg v_x: u64; reg v_y: u64; reg v_w: u64; reg v_h: u64; reg v_near: u64; reg v_deep: u64;
+  proc place_corners() {
+    let half_w: u64 = f64_mul(signed64(st(S_VIEW + 2)), 0x3FE0000000000000); let half_h: u64 = f64_mul(signed64(st(S_VIEW + 3)), 0x3FE0000000000000);
+    let mid_x: u64 = f64_add(signed64(st(S_VIEW)), half_w); let mid_y: u64 = f64_add(signed64(st(S_VIEW + 1)), half_h);
+    let near: u64 = f64_from_f32(st(S_NEAR)); let far: u64 = f64_from_f32(st(S_NEAR + 1));
+    let half_d: u64 = f64_mul(f64_minus(far, near), 0x3FE0000000000000); let mid_d: u64 = f64_mul(f64_add(far, near), 0x3FE0000000000000);
+    for k: u32 in 0..CORNERS {
+      if k >= corners { return; }
+      let x: u64 = f64_from_f32(gl_r[CORNER_PLACE * LANES + k]); let y: u64 = f64_from_f32(gl_r[(CORNER_PLACE + 1) * LANES + k]);
+      let z: u64 = f64_from_f32(gl_r[(CORNER_PLACE + 2) * LANES + k]); let w: u64 = f64_from_f32(gl_r[(CORNER_PLACE + 3) * LANES + k]);
+      cx[k] = f64_add(f64_mul(x, half_w), f64_mul(w, mid_x));
+      cy[k] = f64_add(f64_mul(y, half_h), f64_mul(w, mid_y));
+      cz[k] = f64_add(f64_mul(z, half_d), f64_mul(w, mid_d));
+      cw[k] = w;
+      let no: u1 = f64_nan(x) | f64_nan(y) | f64_nan(z) | f64_nan(w) | (x[62:52] == 2047) | (y[62:52] == 2047) | (w[62:52] == 2047);
+      sides[k] = cat(no, f64_lt(0, w) == 0, f64_lt(w, z), f64_lt(z, f64_neg(w)), f64_lt(w, y), f64_lt(y, f64_neg(w)), f64_lt(w, x), f64_lt(x, f64_neg(w)));
+    }
+  }
+
+  // ----- shapes become squares of dots
+
+  reg dots_n: u32;                 // how many wait for the program for dots
+  mem dot_at: u32[LANES];        // where each goes: its number in the pictures, or all ones for one that is there only for its neighbours' sake
+  mem dot_x: u32[LANES]; mem dot_y: u32[LANES];
+  mem dot_depth: u64[LANES];
+  mem dot_front: u1[LANES];
+  reg cutting: u1;               // the numbers of the shape under way are known
+  reg cut_y: u32; reg cut_x: u32; reg cut_end: u32;      // the next two rows, the column there, the end of the rows
+  reg left_x: u32; reg right_x: u32; reg low_y: u32; reg high_y: u32;            // where it can be
+  mem ea: u64[3]; mem eb: u64[3]; mem ec: u64[3]; mem own_edge: u1[3];           // a dot at (x, y) is inside when ea * x + eb * y + ec is above 0 for all three, or 0 on an own edge
+  mem pa: u64[70]; mem pb: u64[70]; mem pc: u64[70];     // the numbers that change over it, likewise: those of the links, then the depth (64), and 1 / w (65)
+  mem even: u1[VARYING];         // the number is the same for all of the shape
+  reg bent: u1;                  // the corners are not all equally far
+  reg is_front: u1;
+  reg cuts_depth: u1;            // dots before the near side and behind the far side are left out
+  reg depth_more: u64;           // polygonOffset
+  reg solid_kind: u2;            // 0 a triangle, 1 a point, 2 a line
+  reg differing: u1;             // the dots that wait are of one shape, so that no two are at the same place
+  proc cut_shape() {
+    if dots_n == 0 { differing = 1; } else if cutting == 0 { differing = 0; }
+    if cutting == 0 { open_shape(); if cutting == 0 { shape_i = shape_i + 1; return; } }
+    let from: u32 = dots_n;
+    if solid_kind == 2 { cut_line(); } else { cut_rows(); }
+    give_numbers(from);
+    if cutting == 0 { shape_i = shape_i + 1; }
+  }
+  proc open_shape() {
+    let s: u32 = shape_corners[shape_i];
+    let a: u32 = s & 255; let b: u32 = (s >> 8) & 255; let c: u32 = (s >> 16) & 255;
+    if (sides[a] | sides[b] | sides[c])[7] == 1 || (sides[a] & sides[b] & sides[c]) != 0 && d_mode != 0 { return; }
+    depth_more = 0;
+    is_front = 1;
+    left_x = box[0]; right_x = box[2]; low_y = box[1]; high_y = box[3];
+    if d_mode == 0 { solid_kind = 1; open_point(a); return; }
+    if d_mode < 4 { solid_kind = 2; open_line(a, b); return; }
+    solid_kind = 0;
+    narrow(st(S_VIEW), st(S_VIEW + 1), sum_to(st(S_VIEW), st(S_VIEW + 2)), sum_to(st(S_VIEW + 1), st(S_VIEW + 3)));
+    open_triangle(a, b, c);
+  }
+  proc narrow(l: u32, b: u32, r: u32, t: u32) {
+    if sgt(l, left_x) == 1 { left_x = l; } if sgt(b, low_y) == 1 { low_y = b; } if slt(r, right_x) == 1 { right_x = r; } if slt(t, high_y) == 1 { high_y = t; }
+    if slt(right_x, left_x) == 1 { right_x = left_x; } if slt(high_y, low_y) == 1 { high_y = low_y; }
+  }
+  mem qx: u64[3]; mem qy: u64[3]; mem qw: u64[3];        // the corners as they are used: in dots, or, when some are behind the eye, times how far they are
+  mem over: u64[3];              // what a corner's numbers are multiplied by before they are spread over the shape
+  mem at_corner: u32[3];
+  const NEAR_ENOUGH: u64 = 0x40D0000000000000;           // 16384 dots
+  proc open_triangle(a: u32, b: u32, c: u32) {
+    at_corner[0] = a; at_corner[1] = b; at_corner[2] = c;
+    var near: u1 = !(sides[a] | sides[b] | sides[c])[6];
+    if near == 1 {
+      for i: u32 in 0..3 {
+        let k: u32 = at_corner[i];
+        let one: u64 = f64_div(F64_ONE, cw[k]);
+        // Rounded to the nearest 1/256.
+        qx[i] = f64_mul(nearest64(f64_mul(f64_mul(cx[k], one), 0x4070000000000000)), 0x3F70000000000000);
+        qy[i] = f64_mul(nearest64(f64_mul(f64_mul(cy[k], one), 0x4070000000000000)), 0x3F70000000000000);
+        qw[i] = F64_ONE;
+        over[i] = one;
+        if f64_lt(NEAR_ENOUGH, cat(1'd0, qx[i][62:0])) == 1 || f64_lt(NEAR_ENOUGH, cat(1'd0, qy[i][62:0])) == 1 { near = 0; }
+      }
+    }
+    if near == 0 { for i: u32 in 0..3 { let k: u32 = at_corner[i]; qx[i] = cx[k]; qy[i] = cy[k]; qw[i] = cw[k]; over[i] = F64_ONE; } }
+    for i: u32 in 0..3 {
+      let j: u32 = i == 2 ? 0 : i + 1; let k: u32 = i == 0 ? 2 : i - 1;
+      ea[i] = f64_minus(f64_mul(qy[j], qw[k]), f64_mul(qy[k], qw[j]));
+      eb[i] = f64_minus(f64_mul(qx[k], qw[j]), f64_mul(qx[j], qw[k]));
+      ec[i] = f64_minus(f64_mul(qx[j], qy[k]), f64_mul(qx[k], qy[j]));
+    }
+    let area: u64 = f64_add(f64_add(f64_mul(qx[0], ea[0]), f64_mul(qy[0], eb[0])), f64_mul(qw[0], ec[0]));
+    if area[62:0] == 0 || f64_nan(area) == 1 { return; }
+    is_front = (area[63] == 0) == (st(S_FRONT) == 0x901);
+    if on(CULLS) == 1 && (st(S_CULL) == 0x408 || (st(S_CULL) == 0x404) == (is_front == 1)) { return; }
+    // Its numbers, as planes.
+    let one: u64 = f64_div(F64_ONE, area);
+    for i: u32 in 0..3 { fa[i] = f64_mul(ea[i], one); fb[i] = f64_mul(eb[i], one); fc[i] = f64_mul(ec[i], one); }
+    bent = near == 0 || cw[a] != cw[b] || cw[a] != cw[c];
+    for k: u32 in 0..VARYING {
+      if k < links_n {
+        let q: u32 = link_from[k] * LANES;
+        let u: u32 = gl_r[q + a]; let v: u32 = gl_r[q + b]; let w: u32 = gl_r[q + c];
+        even[k] = link_flat[k] == 1 || (u == v && u == w);
+        if even[k] == 1 { pc[k] = zext(w, 64); }
+        else if bent == 1 { plane(k, f64_mul(f64_from_f32(u), over[0]), f64_mul(f64_from_f32(v), over[1]), f64_mul(f64_from_f32(w), over[2])); }
+        else { plane(k, f64_from_f32(u), f64_from_f32(v), f64_from_f32(w)); }
+      }
+    }
+    plane(65, over[0], over[1], over[2]);
+    plane(64, f64_mul(cz[a], over[0]), f64_mul(cz[b], over[1]), f64_mul(cz[c], over[2]));
+    if cz[a] == cz[b] && cz[a] == cz[c] && bent == 0 { pa[64] = 0; pb[64] = 0; pc[64] = f64_mul(cz[a], over[0]); }
+    cuts_depth = (sides[a] | sides[b] | sides[c])[5:4] != 0;
+    if on(OFFSETS) == 1 {
+      let m: u64 = f64_max(cat(1'd0, pa[64][62:0]), cat(1'd0, pb[64][62:0]));
+      depth_more = f64_add(f64_mul(m, f64_from_f32(st(S_SLOPE))), f64_mul(f64_from_f32(st(S_SLOPE + 1)), depth_step));
+    }
+    // Which way is inside, and which edges are its own: the left ones, and the upper one when that is level.
+    for i: u32 in 0..3 {
+      if area[63] == 1 { ea[i] = f64_neg(ea[i]); eb[i] = f64_neg(eb[i]); ec[i] = f64_neg(ec[i]); }
+      own_edge[i] = f64_lt(0, ea[i]) == 1 || (ea[i][62:0] == 0 && f64_lt(eb[i], 0) == 1);
+    }
+    if near == 1 {
+      let l: u64 = f64_min(qx[0], f64_min(qx[1], qx[2])); let r: u64 = f64_max(qx[0], f64_max(qx[1], qx[2]));
+      let d: u64 = f64_min(qy[0], f64_min(qy[1], qy[2])); let u: u64 = f64_max(qy[0], f64_max(qy[1], qy[2]));
+      narrow(below64(l), below64(d), below64(r) + 1, below64(u) + 1);
+    }
+    begin_rows();
+  }
+  mem fa: u64[3]; mem fb: u64[3]; mem fc: u64[3];
+  proc plane(k: u32, u: u64, v: u64, w: u64) {
+    pa[k] = f64_add(f64_add(f64_mul(u, fa[0]), f64_mul(v, fa[1])), f64_mul(w, fa[2]));
+    pb[k] = f64_add(f64_add(f64_mul(u, fb[0]), f64_mul(v, fb[1])), f64_mul(w, fb[2]));
+    pc[k] = f64_add(f64_add(f64_mul(u, fc[0]), f64_mul(v, fc[1])), f64_mul(w, fc[2]));
+  }
+  proc begin_rows() {
+    if left_x == right_x || low_y == high_y { return; }
+    cut_y = low_y & 0xFFFFFFFE;
+    cut_end = high_y;
+    cut_x = 0;
+    cutting = 1;
+  }
+  proc open_point(a: u32) {
+    // A point whose middle is beside the picture can still reach into it.
+    if sides[a][7:4] != 0 { return; }
+    let one: u64 = f64_div(F64_ONE, cw[a]);
+    let v: u32 = (store[d_program + P_USES] & USES_SIZE) == 0 ? F_ONE : gl_r[(CORNER_PLACE + 4) * LANES + a];
+    point_size = f64_from_f32(f32_lt(F_ONE, v) == 0 ? F_ONE : f32_min(v, 0x44800000));
+    let half: u64 = f64_mul(point_size, 0x3FE0000000000000);
+    point_x = f64_minus(f64_mul(cx[a], one), half); point_y = f64_add(f64_mul(cy[a], one), half);
+    // The dots whose middles are inside the square.
+    let l: u32 = below64(f64_add(point_x, 0x3FE0000000000000)); let t: u32 = below64(f64_add(point_y, 0x3FE0000000000000));
+    let r: u32 = below64(f64_add(f64_add(point_x, point_size), 0x3FE0000000000000)); let b: u32 = below64(f64_add(f64_minus(point_y, point_size), 0x3FE0000000000000));
+    narrow(l, b, r, t);
+    for k: u32 in 0..VARYING { if k < links_n { even[k] = 1; pc[k] = zext(gl_r[link_from[k] * LANES + a], 64); } }
+    pa[64] = 0; pb[64] = 0; pc[64] = f64_mul(cz[a], one); pa[65] = 0; pb[65] = 0; pc[65] = one;
+    bent = 0;
+    cuts_depth = 0;
+    begin_rows();
+  }
+  reg point_size: u64; reg point_x: u64; reg point_y: u64;
+  // The columns of a row that are inside: from span_l to before span_r.
+  reg span_l: u32; reg span_r: u32;
+  proc find_span(y: u32) {
+    span_l = left_x; span_r = right_x;
+    if y < low_y || y >= high_y { span_r = 0; span_l = 0; return; }
+    if solid_kind == 1 { return; }
+    let row: u64 = f64_add(as_f64(y), 0x3FE0000000000000);
+    for i: u32 in 0..3 {
+      let k: u64 = f64_add(f64_mul(eb[i], row), ec[i]);
+      let s: u64 = ea[i];
+      if s[62:0] == 0 { if f64_lt(0, k) == 0 && !(k[62:0] == 0 && own_edge[i] == 1) { span_r = 0; span_l = 0; return; } }
+      else {
+        // Where the edge crosses the row, and then exactly, dot by dot.
+        let at: u64 = f64_minus(f64_div(f64_neg(k), s), 0x3FE0000000000000);
+        var x: u32 = f64_lt(at, as_f64(span_l)) == 1 ? span_l : (f64_lt(as_f64(span_r), at) == 1 ? span_r : below64(at));
+        if s[63] == 0 {
+          for n: u32 in 0..4 { if x > span_l && inside_edge(i, x - 1, s, k) == 1 { x = x - 1; } }
+          for n: u32 in 0..4 { if x < span_r && inside_edge(i, x, s, k) == 0 { x = x + 1; } }
+          span_l = x;
+        } else {
+          for n: u32 in 0..4 { if x < span_r && inside_edge(i, x, s, k) == 1 { x = x + 1; } }
+          for n: u32 in 0..4 { if x > span_l && inside_edge(i, x - 1, s, k) == 0 { x = x - 1; } }
+          span_r = x;
+        }
+        if span_l >= span_r { span_l = 0; span_r = 0; return; }
+      }
+    }
+  }
+  fn inside_edge(i: u32, x: u32, s: u64, k: u64) -> u1 {
+    let v: u64 = f64_add(f64_mul(s, f64_add(as_f64(x), 0x3FE0000000000000)), k);
+    return f64_lt(0, v) | (v[62:0] == 0 && own_edge[i] == 1);
+  }
+  proc cut_rows() {
+    for n: u32 in 0..MOST_WIDE {
+      if cut_y >= cut_end { cutting = 0; return; }
+      find_span(cut_y);
+      let l0: u32 = span_l; let r0: u32 = span_r;
+      find_span(cut_y + 1);
+      let l1: u32 = span_l; let r1: u32 = span_r;
+      let from: u32 = (r0 == 0 ? l1 : (r1 == 0 || l0 < l1 ? l0 : l1)) & 0xFFFFFFFE;
+      let to: u32 = r0 > r1 ? r0 : r1;
+      if cut_x < from { cut_x = from; }
+      for m: u32 in 0..LANES / 4 {
+        if cut_x < to && dots_n < LANES {
+          for i: u32 in 0..4 {
+            let x: u32 = cut_x + zext(i[0], 32);
+            let k: u32 = dots_n + i;
+            dot_x[k] = x; dot_y[k] = cut_y + zext(i[1], 32);
+            dot_at[k] = (i[1] == 0 ? x >= l0 && x < r0 : x >= l1 && x < r1) ? x : 0xFFFFFFFF;
+          }
+          dots_n = dots_n + 4;
+          cut_x = cut_x + 2;
+        }
+      }
+      if cut_x < to { return; }
+      cut_y = cut_y + 2;
+      cut_x = 0;
+      if dots_n == LANES { if cut_y >= cut_end { cutting = 0; } return; }
+    }
+  }
+
+  // ----- lines: a dot for each column, or for each row when they are steeper
+
+  reg line_a: u32; reg line_b: u32; reg line_t0: u64; reg line_t1: u64;
+  reg line_x: u64; reg line_y: u64; reg line_dx: u64; reg line_dy: u64; reg line_w0: u64; reg line_w1: u64;
+  reg line_flat: u1;             // a dot for each column
+  mem dot_part: u64[LANES];      // how far the dot is from the first end to the second
+  proc open_line(a: u32, b: u32) {
+    line_a = a; line_b = b; line_t0 = 0; line_t1 = F64_ONE;
+    let w0: u64 = cw[a]; let w1: u64 = cw[b];
+    // The part before the eye and inside the view: from line_t0 to line_t1.
+    let x0: u64 = signed64(st(S_VIEW)); let y0: u64 = signed64(st(S_VIEW + 1)); let x1: u64 = signed64(st(S_VIEW) + st(S_VIEW + 2)); let y1: u64 = signed64(st(S_VIEW + 1) + st(S_VIEW + 3));
+    keep_part(f64_minus(cx[a], f64_mul(x0, w0)), f64_minus(cx[b], f64_mul(x0, w1))); keep_part(f64_minus(f64_mul(x1, w0), cx[a]), f64_minus(f64_mul(x1, w1), cx[b]));
+    keep_part(f64_minus(cy[a], f64_mul(y0, w0)), f64_minus(cy[b], f64_mul(y0, w1))); keep_part(f64_minus(f64_mul(y1, w0), cy[a]), f64_minus(f64_mul(y1, w1), cy[b]));
+    let near: u64 = f64_from_f32(st(S_NEAR)); let far: u64 = f64_from_f32(st(S_NEAR + 1));
+    if f64_lt(near, far) == 1 { keep_part(f64_minus(cz[a], f64_mul(near, w0)), f64_minus(cz[b], f64_mul(near, w1))); keep_part(f64_minus(f64_mul(far, w0), cz[a]), f64_minus(f64_mul(far, w1), cz[b])); }
+    if f64_lt(line_t0, line_t1) == 0 { return; }
+    line_w0 = between64(w0, w1, line_t0); line_w1 = between64(w0, w1, line_t1);
+    if f64_lt(0, line_w0) == 0 || f64_lt(0, line_w1) == 0 { return; }
+    line_x = f64_div(between64(cx[a], cx[b], line_t0), line_w0); line_y = f64_div(between64(cy[a], cy[b], line_t0), line_w0);
+    line_dx = f64_minus(f64_div(between64(cx[a], cx[b], line_t1), line_w1), line_x); line_dy = f64_minus(f64_div(between64(cy[a], cy[b], line_t1), line_w1), line_y);
+    line_flat = f64_lt(cat(1'd0, line_dx[62:0]), cat(1'd0, line_dy[62:0])) == 0;
+    // The dots whose middles are from the first end to before the second.
+    let s: u64 = line_flat == 1 ? line_x : line_y; let d: u64 = line_flat == 1 ? line_dx : line_dy;
+    if d[62:0] == 0 { return; }
+    let e: u64 = f64_add(s, d);
+    if d[63] == 0 { cut_x = above64(f64_minus(s, 0x3FE0000000000000)); cut_end = above64(f64_minus(e, 0x3FE0000000000000)); }
+    else { cut_x = below64(f64_minus(e, 0x3FE0000000000000)) + 1; cut_end = below64(f64_minus(s, 0x3FE0000000000000)) + 1; }
+    let low: u32 = line_flat == 1 ? left_x : low_y; let high: u32 = line_flat == 1 ? right_x : high_y;
+    if slt(cut_x, low) == 1 { cut_x = low; } if slt(high, cut_end) == 1 { cut_end = high; }
+    if slt(cut_x, cut_end) == 0 { return; }
+    for k: u32 in 0..VARYING { if k < links_n { even[k] = link_flat[k] == 1 || gl_r[link_from[k] * LANES + a] == gl_r[link_from[k] * LANES + b]; pc[k] = zext(gl_r[link_from[k] * LANES + b], 64); } }
+    cuts_depth = 0;
+    cutting = 1;
+  }
+  fn between64(a: u64, b: u64, t: u64) -> u64 { return f64_add(f64_mul(a, f64_minus(F64_ONE, t)), f64_mul(b, t)); }
+  proc keep_part(a: u64, b: u64) {         // that where a number that goes from a to b is not below 0
+    if a[63] == 1 && a[62:0] != 0 {
+      if b[63] == 1 { line_t0 = F64_ONE; line_t1 = 0; return; }
+      line_t0 = f64_max(line_t0, f64_div(a, f64_minus(a, b)));
+    } else if b[63] == 1 && b[62:0] != 0 { line_t1 = f64_min(line_t1, f64_div(a, f64_minus(a, b))); }
+  }
+  proc cut_line() {
+    for n: u32 in 0..LANES / 4 {
+      if cut_x >= cut_end { cutting = 0; return; }
+      if dots_n == LANES { return; }
+      let middle: u64 = f64_add(as_f64(cut_x), 0x3FE0000000000000);
+      let s: u64 = f64_div(f64_minus(middle, line_flat == 1 ? line_x : line_y), line_flat == 1 ? line_dx : line_dy);
+      let o: u32 = below64(line_flat == 1 ? f64_add(line_y, f64_mul(line_dy, s)) : f64_add(line_x, f64_mul(line_dx, s)));
+      let x: u32 = line_flat == 1 ? cut_x : o; let y: u32 = line_flat == 1 ? o : cut_x;
+      let u: u64 = f64_div(f64_mul(s, line_w0), f64_add(f64_mul(f64_minus(F64_ONE, s), line_w1), f64_mul(s, line_w0)));
+      let t: u64 = between64(line_t0, line_t1, u);
+      if x >= left_x && x < right_x && y >= low_y && y < high_y {
+        for i: u32 in 0..4 { dot_x[dots_n + i] = x; dot_y[dots_n + i] = y; dot_at[dots_n + i] = i == 0 ? x : 0xFFFFFFFF; dot_part[dots_n + i] = t; }
+        dots_n = dots_n + 4;
+      }
+      cut_x = cut_x + 1;
+    }
+  }
+
+  // ----- what the program for dots is given
+
+  mem link_from: u32[VARYING]; mem link_to: u32[VARYING]; mem link_flat: u1[VARYING];
+  reg links_n: u32;
+  mem far_of: u64[LANES];        // how far each dot is
+  proc give_numbers(from: u32) {
+    if from == dots_n { return; }
+    let line: u1 = solid_kind == 2;
+    var more: u32 = dots_n - from;
+    for j: u32 in 0..LANES {
+      if j < more {
+        let i: u32 = from + j;
+        let x: u64 = f64_add(as_f64(dot_x[i]), 0x3FE0000000000000); let y: u64 = f64_add(as_f64(dot_y[i]), 0x3FE0000000000000);
+        var z: u64 = 0;
+        var w: u64 = 0;
+        if line == 1 { let far: u64 = between64(cw[line_a], cw[line_b], dot_part[i]); w = f64_div(F64_ONE, far); z = f64_mul(between64(cz[line_a], cz[line_b], dot_part[i]), w); far_of[i] = far; }
+        else {
+          z = f64_add(f64_add(f64_mul(pa[64], x), f64_mul(pb[64], y)), pc[64]);
+          w = f64_add(f64_add(f64_mul(pa[65], x), f64_mul(pb[65], y)), pc[65]);
+          if bent == 1 { far_of[i] = f64_div(F64_ONE, w); }
+        }
+        if cuts_depth == 1 && (f64_lt(z, d_near) == 1 || f64_lt(d_far, z) == 1) || w[63] == 1 { dot_at[i] = 0xFFFFFFFF; }
+        z = f64_add(z, depth_more);
+        z = f64_lt(0, z) == 0 ? 0 : f64_min(z, F64_ONE);
+        dot_depth[i] = z;
+        dot_front[i] = is_front;
+        gl_r[BANK + DOT_PLACE * LANES + i] = f32_from_f64(x); gl_r[BANK + (DOT_PLACE + 1) * LANES + i] = f32_from_f64(y);
+        gl_r[BANK + (DOT_PLACE + 2) * LANES + i] = f32_from_f64(z); gl_r[BANK + (DOT_PLACE + 3) * LANES + i] = f32_from_f64(w);
+        gl_r[BANK + (DOT_PLACE + 4) * LANES + i] = zext(is_front, 32);
+        if solid_kind == 1 {
+          gl_r[BANK + (DOT_PLACE + 5) * LANES + i] = f32_from_f64(f64_div(f64_minus(x, point_x), point_size)); gl_r[BANK + (DOT_PLACE + 6) * LANES + i] = f32_from_f64(f64_div(f64_minus(point_y, y), point_size));
+        }
+      }
+    }
+    if early == 1 { refuse_dots(from); more = dots_n - from; }
+    if unseen == 1 { return; }
+    for k: u32 in 0..VARYING {
+      if k >= links_n { return; }
+      let to: u32 = BANK + link_to[k] * LANES;
+      if even[k] == 1 { let v: u32 = pc[k][31:0]; for j: u32 in 0..LANES { if j < more { let i: u32 = from + j; gl_r[to + i] = v; } } }
+      else if line == 1 {
+        let a: u64 = f64_from_f32(gl_r[link_from[k] * LANES + line_a]); let b: u64 = f64_from_f32(gl_r[link_from[k] * LANES + line_b]);
+        for j: u32 in 0..LANES { if j < more { let i: u32 = from + j; gl_r[to + i] = f32_from_f64(between64(a, b, dot_part[i])); } }
+      } else {
+        let a: u64 = pa[k]; let b: u64 = pb[k]; let c: u64 = pc[k];
+        if bent == 1 { for j: u32 in 0..LANES { if j < more { let i: u32 = from + j; gl_r[to + i] = f32_from_f64(f64_mul(f64_add(f64_add(f64_mul(a, f64_add(as_f64(dot_x[i]), 0x3FE0000000000000)), f64_mul(b, f64_add(as_f64(dot_y[i]), 0x3FE0000000000000))), c), far_of[i])); } } }
+        else { for j: u32 in 0..LANES { if j < more { let i: u32 = from + j; gl_r[to + i] = f32_from_f64(f64_add(f64_add(f64_mul(a, f64_add(as_f64(dot_x[i]), 0x3FE0000000000000)), f64_mul(b, f64_add(as_f64(dot_y[i]), 0x3FE0000000000000))), c)); } } }
+      }
+    }
+  }
+  const F64_ONE: u64 = 0x3FF0000000000000;
+  fn above64(v: u64) -> u32 { return 0 - below64(f64_neg(v)); }
+
+  // ----- transform feedback
+
+  fn feedback_words() -> u32 {
+    var n: u32 = 0;
+    let p: u32 = ob_at[store[ob_at[st(S_FEEDBACK)] + X_PROGRAM]];
+    for i: u32 in 0..64 { if i < store[p + P_FEEDBACK + 1] { n = n + store[store[p + P_FEEDBACK] + i * 6 + 1]; } }
+    return n;
+  }
+  fn feedback_room(x: u32) -> u32 {        // words, of the buffers together
+    let p: u32 = ob_at[store[x + X_PROGRAM]];
+    var least_n: u32 = 0xFFFFFFFF;
+    for b: u32 in 0..4 {
+      var n: u32 = 0;
+      for i: u32 in 0..64 { if i < store[p + P_FEEDBACK + 1] && store[store[p + P_FEEDBACK] + i * 6 + 2] == b { n = n + store[store[p + P_FEEDBACK] + i * 6 + 1]; } }
+      if n != 0 {
+        let q: u32 = x + X_BUFFERS + b * 3;
+        if store[q] == 0 { return 0; }
+        let all: u32 = store[ob_at[store[q]] + B_SIZE];
+        let there: u32 = all > store[q + 1] ? all - store[q + 1] : 0;
+        let size: u32 = store[q + 2] == 0 ? there : least(store[q + 2], there);
+        let k: u32 = (size >> 2) / n * feedback_words();
+        if k < least_n { least_n = k; }
+      }
+    }
+    return least_n;
+  }
+  proc keep_feedback() {
+    let x: u32 = ob_at[st(S_FEEDBACK)];
+    if store[x + X_ON] != 1 { return; }
+    let p: u32 = d_program;
+    let many: u32 = d_mode == 0 ? 1 : (d_mode < 4 ? 2 : 3);
+    let one_buffer: u1 = store[p + P_FEEDBACK_MODE] == 0x8C8C;
+    let words: u32 = feedback_words();
+    for s: u32 in 0..MOST_SHAPES {
+      if s < shapes {
+        for c: u32 in 0..3 {
+          if c < many {
+            let k: u32 = (shape_corners[s] >> (c * 8)[4:0]) & 255;
+            for i: u32 in 0..64 {
+              if i < store[p + P_FEEDBACK + 1] {
+                let e: u32 = store[p + P_FEEDBACK] + i * 6;
+                let q: u32 = x + X_BUFFERS + store[e + 2] * 3;
+                let to: u32 = store[ob_at[store[q]] + B_AT] + (store[q + 1] >> 2) + store[x + X_DONE] * (one_buffer == 1 ? words : store[e + 1]) + store[e + 3];
+                for n: u32 in 0..64 { if n < store[e + 1] { store[to + n] = gl_r[(store[e] + n) * LANES + k]; } }
+              }
+            }
+            store[x + X_DONE] = store[x + X_DONE] + 1;
+          }
+        }
+      }
+    }
+    let o: u32 = st(S_QUERIES + 1);
+    if o != 0 { store[ob_at[o]] = store[ob_at[o]] + shapes; }
+  }
+}
+
+fn nearest64(a: u64) -> u64 same_as f64.nearest { return f64_whole(a, 3); }
+// The kind of texture that each type of sampler looks into, as texture_kind has it.
+const SAMPLER_SHAPES: u32[16] = [0, 2, 1, 3, 0, 3, 1, 0, 0, 2, 1, 3, 0, 2, 1, 3];

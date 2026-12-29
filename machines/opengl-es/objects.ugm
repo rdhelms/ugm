@@ -1,0 +1,189 @@
+// OpenGL ES's buffers, and the arrays of numbers in them that a draw reads the corners from.
+
+extend opengl_es {
+  const F_ONE: u32 = 0x3F800000;
+  const F_HALF: u32 = 0x3F000000;
+
+  // ----- buffers
+
+  const B_KIND: u32 = 0;         // WebGL: 1 its bytes are numbers of corners (ELEMENT_ARRAY_BUFFER), 2 they are anything else, 0 it was not bound yet
+  const B_SIZE: u32 = 1;         // bytes
+  const B_USAGE: u32 = 2;
+  const B_AT: u32 = 3;
+  const B_SIZE_ALL: u32 = 4;
+  // Where a target's buffer is named; 0 for what is no target.
+  fn buffer_slot(target: u32) -> u32 {
+    match target {
+      0x8892 => { return at_context + S_BUFFERS; }
+      0x8893 => { return ob_at[st(S_VERTICES)]; }
+      _ => { }
+    }
+    if newer() == 0 { return 0; }
+    match target {
+      0x8F36 => { return at_context + S_BUFFERS + 1; } 0x8F37 => { return at_context + S_BUFFERS + 2; } 0x88EB => { return at_context + S_BUFFERS + 3; }
+      0x88EC => { return at_context + S_BUFFERS + 4; } 0x8A11 => { return at_context + S_BUFFERS + 5; } 0x8C8E => { return at_context + S_BUFFERS + 6; }
+      _ => { return 0; }
+    }
+    return 0;
+  }
+  // Whether a buffer cannot be bound to the target because it was bound to one of the other kind before.
+  fn wrong_kind(target: u32, b: u32) -> u1 {
+    if b == 0 || target == 0x8F36 || target == 0x8F37 { return 0; }
+    let k: u32 = store[ob_at[b] + B_KIND];
+    return k != 0 && (k == 1) != (target == 0x8893);
+  }
+  proc bind_buffer(target: u32, b: u32) {
+    let slot: u32 = buffer_slot(target);
+    if slot == 0 { fault(INVALID_ENUM); return; }
+    if wrong_kind(target, b) == 1 { fault(INVALID_OPERATION); return; }
+    change(slot, b);
+    if b != 0 {
+      ob_bound[b] = 1;
+      let at: u32 = ob_at[b] + B_KIND;
+      if store[at] == 0 { store[at] = target == 0x8893 ? 1 : 2; }
+    }
+  }
+  // The buffer of a target, in buffer_at, or 0 after an error.
+  reg buffer_at: u32;
+  proc need_buffer(target: u32) {
+    buffer_at = 0;
+    let slot: u32 = buffer_slot(target);
+    if slot == 0 { fault(INVALID_ENUM); return; }
+    if store[slot] == 0 || is_fed(store[slot]) == 1 || is_doubled(store[slot]) == 1 { fault(INVALID_OPERATION); return; }
+    buffer_at = ob_at[store[slot]];
+  }
+  // Whether an active transform feedback writes into buffer b.
+  reg fed: u1;                   // a transform feedback was begun and has not ended
+  fn is_fed(b: u32) -> u1 {
+    if fed == 0 { return 0; }
+    for o: u32 in 1..OBJECTS {
+      if ob_kind[o] == K_FEEDBACK { if store[ob_at[o] + X_ON] != 0 { for i: u32 in 0..4 { if store[ob_at[o] + X_BUFFERS + i * 3] == b { return 1; } } } }
+    }
+    return 0;
+  }
+  // Whether the transform feedback object in use has buffer b, which is bound to something else, too: no call may use it then.
+  fn is_doubled(b: u32) -> u1 {
+    if newer() == 0 || b == 0 { return 0; }
+    let x: u32 = ob_at[st(S_FEEDBACK)] + X_BUFFERS;
+    if store[x] != b && store[x + 3] != b && store[x + 6] != b && store[x + 9] != b { return 0; }
+    for i: u32 in 0..6 { if st(S_BUFFERS + i) == b { return 1; } }
+    return store[ob_at[st(S_VERTICES)]] == b;
+  }
+  fn is_usage(u: u32) -> u1 {
+    match u { 0x88E0 | 0x88E4 | 0x88E8 => { return 1; } 0x88E1 | 0x88E2 | 0x88E5 | 0x88E6 | 0x88E9 | 0x88EA => { return newer(); } _ => { return 0; } }
+    return 0;
+  }
+  proc buffer_size(target: u32, n: u32, usage: u32) {
+    answer[0] = 0;
+    if is_usage(usage) == 0 || buffer_slot(target) == 0 { fault(INVALID_ENUM); return; }
+    if n[31] == 1 { fault(INVALID_VALUE); return; }
+    need_buffer(target);
+    if buffer_at == 0 { return; }
+    let b: u32 = buffer_at;
+    let words: u32 = (n + 3) >> 2;
+    if store[b + B_AT] == 0 || room_size(store[b + B_AT]) != words {
+      leave_room(store[b + B_AT]);
+      store[b + B_AT] = 0;
+      store[b + B_SIZE] = 0;
+      take_room(words);
+      if room == 0 { fault(OUT_OF_MEMORY); return; }
+      store[b + B_AT] = room;
+    } else { fill_words(store[b + B_AT], words, 0); }
+    store[b + B_SIZE] = n;
+    store[b + B_USAGE] = usage;
+    answer[0] = store[b + B_AT];
+  }
+  proc buffer_part(target: u32, from: u32, n: u32) {
+    answer[0] = 0;
+    need_buffer(target);
+    if buffer_at == 0 { return; }
+    let size: u32 = store[buffer_at + B_SIZE];
+    if from > size || n > size - from { fault(INVALID_VALUE); return; }
+    answer[0] = store[buffer_at + B_AT] + (from >> 2);
+    answer[1] = from & 3;
+  }
+  proc buffer_ask(target: u32, name: u32) {
+    answer[0] = 0;
+    if buffer_slot(target) == 0 || (name != 0x8764 && name != 0x8765) { fault(INVALID_ENUM); return; }
+    need_buffer(target);
+    if buffer_at != 0 {
+      answer[0] = store[buffer_at + (name == 0x8764 ? B_SIZE : B_USAGE)];
+      if name == 0x8765 && answer[0] == 0 { answer[0] = 0x88E4; }
+    }
+  }
+  fn byte_of(at: u32, i: u32) -> u8 { return (store[at + (i >> 2)] >> cat(i[1:0], 3'd0))[7:0]; }
+  proc put_byte(at: u32, i: u32, v: u8) {
+    let k: u5 = cat(i[1:0], 3'd0);
+    store[at + (i >> 2)] = store[at + (i >> 2)] & ~(32'd255 << k) | (zext(v, 32) << k);
+  }
+  proc copy_buffer(source: u32, target: u32, from: u32, to: u32, n: u32) {
+    if (from | to | n)[31] == 1 { fault(INVALID_VALUE); return; }
+    need_buffer(source);
+    let a: u32 = buffer_at;
+    need_buffer(target);
+    let b: u32 = buffer_at;
+    if a == 0 || b == 0 { return; }
+    if from + n > store[a + B_SIZE] || to + n > store[b + B_SIZE] || (a == b && from < to + n && to < from + n) { fault(INVALID_VALUE); return; }
+    if store[a + B_KIND] != store[b + B_KIND] && (store[a + B_KIND] == 1 || store[b + B_KIND] == 1) { fault(INVALID_OPERATION); return; }
+    for i: u32 in 0..STORE { if i >= n { return; } put_byte(store[b + B_AT], to + i, byte_of(store[a + B_AT], from + i)); }
+  }
+
+  // ----- vertex arrays: the buffer with the numbers of the corners, then what each attribute reads
+
+  const V_FIRST: u32 = 1;
+  const V_EACH: u32 = 10;        // on, buffer, size, type, normalized, stride, offset, divisor, whether whole numbers, stride as it was given
+  const V_SIZE: u32 = 161;
+  fn attribute(i: u32) -> u32 { return ob_at[st(S_VERTICES)] + V_FIRST + i * V_EACH; }
+  fn type_size(t: u32) -> u32 {
+    match t {
+      0x1400 | 0x1401 => { return 1; }
+      0x1402 | 0x1403 | 0x140B | 0x8D61 | 0x8363 | 0x8033 | 0x8034 => { return 2; }
+      0x1404 | 0x1405 | 0x1406 | 0x8368 | 0x8D9F | 0x84FA | 0x8C3B | 0x8C3E => { return 4; }
+      0x8DAD => { return 8; }
+      _ => { return 0; }
+    }
+    return 0;
+  }
+  proc attribute_place() {
+    let i: u32 = given[0]; let size: u32 = given[1]; let t: u32 = given[2]; let stride: u32 = given[4]; let offset: u32 = given[5];
+    let whole: u1 = given[6][0];
+    if i >= ATTRIBUTES || size < 1 || size > 4 || stride > 255 || offset[31] == 1 { fault(INVALID_VALUE); return; }
+    let packed_type: u1 = t == 0x8368 || t == 0x8D9F;
+    let known: u1 = t == 0x1400 || t == 0x1401 || t == 0x1402 || t == 0x1403 || (t == 0x1406 && whole == 0) || (newer() == 1 && (t == 0x1404 || t == 0x1405 || ((t == 0x140B || packed_type == 1) && whole == 0)));
+    if known == 0 { fault(INVALID_ENUM); return; }
+    if packed_type == 1 && size != 4 { fault(INVALID_OPERATION); return; }
+    let each: u32 = type_size(t);
+    if offset % each != 0 || stride % each != 0 { fault(INVALID_OPERATION); return; }
+    if st(S_BUFFERS) == 0 && offset != 0 { fault(INVALID_OPERATION); return; }
+    let v: u32 = attribute(i);
+    change(v + 1, st(S_BUFFERS));
+    store[v + 2] = size; store[v + 3] = t; store[v + 4] = given[3]; store[v + 6] = offset; store[v + 8] = given[6]; store[v + 9] = stride;
+    store[v + 5] = stride != 0 ? stride : (packed_type == 1 ? 4 : size * each);
+  }
+  proc attribute_ask(i: u32, name: u32) {
+    if i >= ATTRIBUTES { fault(INVALID_VALUE); answer[0] = 0; return; }
+    let v: u32 = attribute(i);
+    match name {
+      0x889F => { answer[0] = store[v + 1]; }
+      0x8622 => { answer[0] = store[v]; }
+      0x8623 => { answer[0] = store[v + 2] == 0 ? 4 : store[v + 2]; }
+      0x8624 => { answer[0] = store[v + 9]; }
+      0x8625 => { answer[0] = store[v + 3] == 0 ? 0x1406 : store[v + 3]; }
+      0x886A => { answer[0] = store[v + 4]; }
+      0x8645 => { answer[0] = store[v + 6]; }
+      0x8626 => { for k: u32 in 0..5 { answer[k] = st(S_VALUES + i * 5 + k); } }
+      0x88FE => { if newer() == 0 && has(O_INSTANCES) == 0 { fault(INVALID_ENUM); } answer[0] = store[v + 7]; }
+      0x88FD => { if newer() == 0 { fault(INVALID_ENUM); } answer[0] = store[v + 8]; }
+      _ => { fault(INVALID_ENUM); answer[0] = 0; }
+    }
+  }
+
+  // ----- transform feedback objects, and queries
+
+  const X_ON: u32 = 0;           // 0 not, 1 it writes, 2 it rests
+  const X_MODE: u32 = 1;
+  const X_PROGRAM: u32 = 2;
+  const X_DONE: u32 = 3;         // how many corners were written
+  const X_BUFFERS: u32 = 4;      // for each of four: buffer, offset, size or 0 for all
+  const X_SIZE: u32 = 16;
+}

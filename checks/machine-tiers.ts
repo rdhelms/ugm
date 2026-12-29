@@ -209,6 +209,7 @@ export const MACHINES = [
   'ns16450',
   'odyssey2',
   'okim6295',
+  'opengl-es',
   'outrun-board',
   'pacman-board',
   'paula',

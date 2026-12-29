@@ -1,0 +1,625 @@
+// OpenGL ES's renderbuffers and framebuffers: what is drawn into, and how dots go from one picture to another and out of them.
+
+extend opengl_es {
+  // ----- renderbuffers
+
+  const R_FORMAT: u32 = 0;       // the sized format; as it was asked for in R_ASKED
+  const R_WIDE: u32 = 1;
+  const R_HIGH: u32 = 2;
+  const R_SAMPLES: u32 = 3;
+  const R_AT: u32 = 4;           // where its dots are
+  const R_ASKED: u32 = 5;
+  const R_SIZE: u32 = 6;
+  proc renderbuffer_room(o: u32, f: u32, w: u32, h: u32, samples: u32) {
+    let r: u32 = ob_at[o];
+    let n: u32 = w * h * dot_words(described(f));
+    leave_room(store[r + R_AT]);
+    store[r + R_AT] = 0;
+    store[r + R_FORMAT] = f; store[r + R_WIDE] = w; store[r + R_HIGH] = h; store[r + R_SAMPLES] = samples;
+    if n == 0 { return; }
+    take_room(n);
+    if room == 0 { fault(OUT_OF_MEMORY); store[r + R_WIDE] = 0; store[r + R_HIGH] = 0; return; }
+    store[r + R_AT] = room;
+    if described(f)[3] == 1 { fill_words(room, w * h, kept_depth(F64_ONE, kind_of(described(f)))); }
+  }
+  proc renderbuffer_size(samples: u32, f: u32, w: u32, h: u32) {
+    let o: u32 = st(S_RENDERBUFFER);
+    let to: u32 = f == 0x84F9 ? 0x88F0 : f;
+    let d: u32 = described(to);
+    let older: u1 = f == 0x8056 || f == 0x8057 || f == 0x8D62 || f == 0x81A5 || f == 0x8D48 || f == 0x84F9 || (f == 0x8C43 && has(O_SRGB) == 1) || (d[2:0] == glsl.FLOATS && d[9] == 1);
+    if d == 0 || d[9] == 0 || (newer() == 0 && older == 0) { fault(INVALID_ENUM); return; }
+    if (w | h | samples)[31] == 1 || w > MOST_WIDE || h > MOST_WIDE { fault(INVALID_VALUE); return; }
+    if o == 0 || samples > 4 || (samples != 0 && f == 0x84F9) || (samples != 0 && d[2:0] == glsl.WHOLES) { fault(INVALID_OPERATION); return; }
+    renderbuffer_room(o, to, w, h, samples);
+    store[ob_at[o] + R_ASKED] = f;
+    let at: u32 = store[ob_at[o] + R_AT];
+    if at != 0 && d[3] == 0 && d[4] == 0 && channels(d)[3] == 0 { level_at = ob_at[o] + R_AT; clear_level(level_at, w * h, d); }
+  }
+  proc renderbuffer_ask(name: u32) {
+    answer[0] = 0;
+    let o: u32 = st(S_RENDERBUFFER);
+    if o == 0 { fault(INVALID_OPERATION); return; }
+    let r: u32 = ob_at[o];
+    let d: u32 = described(store[r + R_FORMAT]);
+    match name {
+      0x8D42 => { answer[0] = store[r + R_WIDE]; } 0x8D43 => { answer[0] = store[r + R_HIGH]; } 0x8D44 => { answer[0] = store[r + R_ASKED] == 0 ? store[r + R_FORMAT] : store[r + R_ASKED]; }
+      0x8D50 | 0x8D51 | 0x8D52 | 0x8D53 | 0x8D54 | 0x8D55 => { answer[0] = store[r + R_WIDE] == 0 ? 0 : bits_of(store[r + R_FORMAT], name - 0x8D50); }
+      0x8CAB => { if newer() == 0 { fault(INVALID_ENUM); } answer[0] = store[r + R_SAMPLES]; }
+      _ => { fault(INVALID_ENUM); }
+    }
+  }
+  // How many bits a format has for red, green, blue, opacity, depth (4) and stencil (5).
+  fn bits_of(f: u32, c: u32) -> u32 {
+    let d: u32 = described(f);
+    if c == 5 { return d[4] == 1 ? 8 : 0; }
+    if c == 4 { return d[3] == 0 ? 0 : (d[2:0] == glsl.DEPTHS ? 32 : (d[2:0] == glsl.DEPTHS_16 ? 16 : 24)); }
+    if bit(channels(d), c) == 0 { return 0; }
+    match fit_of(d) {
+      FIT_565 => { return c == 1 ? 6 : 5; } FIT_4444 => { return 4; } FIT_5551 => { return c == 3 ? 1 : 5; } FIT_1010102 | FIT_1010102_WHOLE => { return c == 3 ? 2 : 10; }
+      FIT_HALF | FIT_16 => { return 16; } FIT_111110 => { return c == 2 ? 10 : 11; } FIT_9995 => { return 9; } FIT_SIGNED | FIT_8 => { return 8; }
+      _ => { return d[2:0] == glsl.FLOATS || d[2:0] == glsl.WHOLES ? 32 : 8; }
+    }
+    return 8;
+  }
+
+  // ----- framebuffers: for each of eight colours, the depth, the stencil and both of these, what is attached: 1 a texture or 2 a renderbuffer, its object, the level, and the side or layer
+
+  const FB_DEPTH: u32 = 32;
+  const FB_STENCIL: u32 = 36;
+  const FB_BOTH: u32 = 40;       // only WebGL 1 has it apart from the other two
+  const FB_READ: u32 = 44;       // the colour that is read; 8 none
+  const FB_DRAW: u32 = 45;       // for each of eight, whether what a program computes for it is drawn
+  const FB_SCREEN: u32 = 53;     // it is the picture of the context
+  const FB_SIZE: u32 = 54;
+  const COLOURS: u32 = 8;
+  fn drawn_frame() -> u32 { return ob_at[st(S_DRAWS_TO) == 0 ? st(S_SCREEN) : st(S_DRAWS_TO)]; }
+  fn read_frame() -> u32 { return ob_at[st(S_READS) == 0 ? st(S_SCREEN) : st(S_READS)]; }
+  proc bind_framebuffer(target: u32, f: u32) {
+    if target != 0x8D40 && (newer() == 0 || (target != 0x8CA8 && target != 0x8CA9)) { fault(INVALID_ENUM); return; }
+    if f != 0 { ob_bound[f] = 1; }
+    if target != 0x8CA8 { change(at_context + S_DRAWS_TO, f); }
+    if target != 0x8CA9 { change(at_context + S_READS, f); }
+  }
+  proc detach(f: u32, o: u32) {
+    if f == 0 { return; }
+    for i: u32 in 0..11 { let a: u32 = ob_at[f] + i * 4; if store[a + 1] == o { change(a + 1, 0); store[a] = 0; } }
+  }
+  // The framebuffer that a target names, or 0 after an error; `own` wants one that the program made.
+  reg frame_at: u32;
+  proc need_frame(target: u32, own: u1) {
+    frame_at = 0;
+    if target != 0x8D40 && (newer() == 0 || (target != 0x8CA8 && target != 0x8CA9)) { fault(INVALID_ENUM); return; }
+    let f: u32 = target == 0x8CA8 ? st(S_READS) : st(S_DRAWS_TO);
+    if own == 1 && f == 0 { fault(INVALID_OPERATION); return; }
+    frame_at = target == 0x8CA8 ? read_frame() : drawn_frame();
+  }
+  fn point_of(name: u32) -> u32 {          // where in a framebuffer an attachment is; 99 for none
+    if name >= 0x8CE0 && name <= 0x8CE7 && (name == 0x8CE0 || newer() == 1 || has(O_TARGETS) == 1) { return (name - 0x8CE0) * 4; }
+    match name { 0x8D00 => { return FB_DEPTH; } 0x8D20 => { return FB_STENCIL; } 0x821A => { return FB_BOTH; } _ => { return 99; } }
+    return 99;
+  }
+  proc attach() {
+    let name: u32 = given[1]; let kind: u32 = given[2]; let o: u32 = given[3]; let l: u32 = given[4];
+    need_frame(given[0], 1);
+    if frame_at == 0 { return; }
+    let p: u32 = point_of(name);
+    if p == 99 { fault(INVALID_ENUM); return; }
+    var part: u32 = 0;
+    if kind == 1 && o != 0 {
+      let t: u32 = ob_at[o];
+      let target: u32 = given[5];
+      if given[7] == 1 {         // a layer
+        if store[t + T_TARGET] != 0x806F && store[t + T_TARGET] != 0x8C1A { fault(INVALID_OPERATION); return; }
+        if l >= (store[t + T_TARGET] == 0x806F ? levels_of(MOST_DEEP) : LEVELS) || given[6] >= MOST_DEEP { fault(INVALID_VALUE); return; }
+        part = given[6];
+      } else {
+        let is_side: u1 = target >= 0x8515 && target <= 0x851A;
+        if is_side == 0 && target != 0x0DE1 { fault(INVALID_ENUM); return; }
+        if l >= LEVELS || (l != 0 && newer() == 0 && has(O_LEVEL_ZERO) == 0) { fault(INVALID_VALUE); return; }
+        if store[t + T_TARGET] != (is_side == 1 ? 0x8513 : 0x0DE1) { fault(INVALID_OPERATION); return; }
+        part = is_side == 1 ? target - 0x8515 : 0;
+      }
+    } else if kind == 1 && given[7] == 0 && given[5] != 0x0DE1 && (given[5] < 0x8515 || given[5] > 0x851A) { fault(INVALID_ENUM); return; }
+    if kind == 2 && o != 0 && ob_bound[o] == 0 { fault(INVALID_OPERATION); return; }
+    if p == FB_BOTH && newer() == 1 { put_point(frame_at + FB_DEPTH, kind, o, l, part); put_point(frame_at + FB_STENCIL, kind, o, l, part); }
+    else { put_point(frame_at + p, kind, o, l, part); }
+  }
+  proc put_point(a: u32, kind: u32, o: u32, l: u32, part: u32) { change(a + 1, o); store[a] = o == 0 ? 0 : kind; store[a + 2] = l; store[a + 3] = part; }
+  proc attached() {
+    let name: u32 = given[1]; let ask: u32 = given[2];
+    answer[0] = 0;
+    answer[1] = 0;
+    need_frame(given[0], 1 - newer());
+    if frame_at == 0 { return; }
+    var p: u32 = point_of(name);
+    if store[frame_at + FB_SCREEN] == 1 {
+      match name { 0x0405 => { p = 0; } 0x1801 => { p = FB_DEPTH; } 0x1802 => { p = FB_STENCIL; } _ => { fault(INVALID_ENUM); return; } }
+    }
+    if p == 99 { fault(INVALID_ENUM); return; }
+    if p == FB_BOTH && newer() == 1 {
+      if store[frame_at + FB_DEPTH + 1] != store[frame_at + FB_STENCIL + 1] || ask == 0x8211 { fault(INVALID_OPERATION); return; }
+      p = FB_DEPTH;
+    }
+    if p == FB_BOTH && ask == 0x8211 && (has(O_DRAW_HALVES) | has(O_DRAW_FLOATS)) == 1 { fault(INVALID_OPERATION); return; }
+    let a: u32 = frame_at + p;
+    let kind: u32 = store[a];
+    if ask == 0x8CD0 { answer[0] = kind == 0 ? 0 : (store[frame_at + FB_SCREEN] == 1 ? 0x8218 : (kind == 1 ? 0x1702 : 0x8D41)); return; }
+    if ask == 0x8CD1 && store[frame_at + FB_SCREEN] == 0 && (kind != 0 || newer() == 1) { answer[0] = store[a + 1]; answer[1] = 1; return; }
+    if kind == 0 { fault(newer() == 1 ? INVALID_OPERATION : INVALID_ENUM); return; }
+    find_surface(a);
+    let d: u32 = described(sf_form);
+    match ask {
+      0x8CD2 => { if kind == 1 { answer[0] = store[a + 2]; return; } }
+      0x8CD3 => { if kind == 1 { answer[0] = store[ob_at[store[a + 1]] + T_TARGET] == 0x8513 ? 0x8515 + store[a + 3] : 0; return; } }
+      0x8CD4 => { if kind == 1 && newer() == 1 { answer[0] = store[ob_at[store[a + 1]] + T_TARGET] == 0x8513 ? 0 : store[a + 3]; return; } }
+      0x8210 => { if newer() == 1 || has(O_SRGB) == 1 { answer[0] = kind_of(d) == glsl.SRGB ? 0x8C40 : 0x2601; return; } }
+      0x8211 => {
+        if newer() == 1 || has(O_DRAW_HALVES) == 1 || has(O_DRAW_FLOATS) == 1 {
+          answer[0] = kind_of(d) == glsl.WHOLES ? (d[11] == 1 ? 0x1404 : 0x1405) : (p == FB_STENCIL ? 0x1405 : (kind_of(d) == glsl.DEPTHS || (kind_of(d) == glsl.FLOATS && fit_of(d) != FIT_1010102) ? 0x1406 : 0x8C17));
+          return;
+        }
+      }
+      _ => { if newer() == 1 && ask >= 0x8212 && ask <= 0x8217 { answer[0] = bits_of(sf_form, ask - 0x8212); return; } }
+    }
+    fault(INVALID_ENUM);
+  }
+
+  // What is attached at a place of a framebuffer: where its dots are, their size, and its sized format; sf_form is 0 when there is nothing.
+  reg sf_at: u32; reg sf_wide: u32; reg sf_high: u32; reg sf_form: u32;
+  reg sf_all: u32;               // how many dots lie before the numbers of the stencil
+  proc find_surface(a: u32) {
+    let kind: u32 = store[a];
+    sf_form = 0; sf_wide = 0; sf_high = 0; sf_at = 0;
+    if kind == 0 { return; }
+    let o: u32 = ob_at[store[a + 1]];
+    if kind == 2 {
+      sf_at = store[o + R_AT]; sf_wide = store[o + R_WIDE]; sf_high = store[o + R_HIGH]; sf_form = store[o + R_FORMAT];
+      sf_all = sf_wide * sf_high;
+      return;
+    }
+    let cube: u1 = store[o + T_TARGET] == 0x8513;
+    let l: u32 = level_of(o, cube == 1 ? store[a + 3] : 0, store[a + 2]);
+    let layer: u32 = cube == 1 ? 0 : store[a + 3];
+    sf_wide = store[l + 1]; sf_high = store[l + 2]; sf_form = store[l + 4];
+    if sf_form == 0 || layer >= store[l + 3] { sf_form = 0; return; }
+    sf_at = store[l] + layer * sf_wide * sf_high * (dot_words(described(sf_form)) == 4 ? 4 : 1);
+    sf_all = sf_wide * sf_high * store[l + 3];
+  }
+  fn depth_place(f: u32) -> u32 { return store[f + FB_DEPTH] != 0 ? f + FB_DEPTH : f + FB_BOTH; }
+  fn stencil_place(f: u32) -> u32 { return store[f + FB_STENCIL] != 0 ? f + FB_STENCIL : f + FB_BOTH; }
+  // Whether the six sides of a cube have the same size and format at a level; for other textures 1.
+  fn has_all_sides(o: u32, l: u32) -> u1 {
+    if store[o + T_TARGET] != 0x8513 { return 1; }
+    let a: u32 = level_of(o, 0, l);
+    for side: u32 in 1..6 { let b: u32 = level_of(o, side, l); if store[b + 1] != store[a + 1] || store[b + 2] != store[a + 2] || store[b + 4] != store[a + 4] { return 0; } }
+    return 1;
+  }
+  // Whether level l of a texture can be drawn into as OpenGL ES 3.0 (section 4.4.4) wants it: it is the first level, or all levels from the first to the last one fit each other.
+  fn is_among(o: u32, l: u32) -> u1 {
+    if newer() == 0 || store[o + T_FIXED] != 0 { return 1; }
+    if l == store[o + T_FIRST] { return l <= store[o + T_FIRST + 1]; }
+    let first: u32 = store[o + T_FIRST];
+    if first >= LEVELS || l < first { return 0; }
+    let a: u32 = level_of(o, 0, first);
+    let k: u32 = store[o + T_TARGET];
+    let longest: u32 = greatest(greatest(store[a + 1], store[a + 2]), k == 0x806F ? store[a + 3] : 1);
+    let last: u32 = least(first + levels_of(longest) - 1, store[o + T_FIRST + 1]);
+    if store[a + 4] == 0 || l > last { return 0; }
+    for side: u32 in 0..6 {
+      if side == 0 || k == 0x8513 {
+        for n: u32 in 0..LEVELS {
+          let m: u32 = level_of(o, side, n);
+          if n >= first && n <= last && (store[m + 4] != store[a + 4] || store[m + 1] != half_size(store[a + 1], n - first) || store[m + 2] != half_size(store[a + 2], n - first) || store[m + 3] != (k == 0x806F ? half_size(store[a + 3], n - first) : store[a + 3])) { return 0; }
+        }
+      }
+    }
+    return 1;
+  }
+  // Whether a framebuffer can be drawn into: 0x8CD5 it can. And how large it is.
+  reg whole_frame: u32;
+  reg frame_wide: u32;
+  reg frame_high: u32;
+  proc check_frame(f: u32) {
+    whole_frame = 0x8CD5;
+    frame_wide = 0; frame_high = 0;
+    if store[f + FB_SCREEN] == 1 { find_surface(f); frame_wide = sf_wide; frame_high = sf_high; return; }
+    var n: u32 = 0;
+    var samples: u32 = 0;
+    for i: u32 in 0..11 {
+      let a: u32 = f + i * 4;
+      if store[a] != 0 {
+        find_surface(a);
+        let d: u32 = described(sf_form);
+        let fine: u1 = i < 8 ? d[9] == 1 && d[4:3] == 0 : (i == 8 ? d[3] == 1 && (newer() == 1 || d[4] == 0) : (i == 9 ? d[4] == 1 && (newer() == 1 || d[3] == 0) : d[4:3] == 3));
+        if sf_form == 0 || sf_wide == 0 || sf_high == 0 || fine == 0 || (store[a] == 1 && (has_all_sides(ob_at[store[a + 1]], store[a + 2]) == 0 || is_among(ob_at[store[a + 1]], store[a + 2]) == 0)) { whole_frame = 0x8CD6; return; }
+        let s: u32 = store[a] == 2 ? store[ob_at[store[a + 1]] + R_SAMPLES] : 0;
+        if n != 0 && s != samples { whole_frame = 0x8D56; return; }
+        if n != 0 && (sf_wide != frame_wide || sf_high != frame_high) { whole_frame = 0x8CD9; return; }
+        samples = s;
+        frame_wide = n == 0 || sf_wide < frame_wide ? sf_wide : frame_wide;
+        frame_high = n == 0 || sf_high < frame_high ? sf_high : frame_high;
+        n = n + 1;
+      }
+    }
+    if n == 0 { whole_frame = 0x8CD7; return; }
+    let some: u32 = zext(store[f + FB_DEPTH] != 0, 32) + zext(store[f + FB_STENCIL] != 0, 32) + zext(store[f + FB_BOTH] != 0, 32);
+    if newer() == 0 && some > 1 { whole_frame = 0x8CDD; return; }
+    if newer() == 1 && store[f + FB_DEPTH] != 0 && store[f + FB_STENCIL] != 0 && (store[f + FB_DEPTH + 1] != store[f + FB_STENCIL + 1] || store[f + FB_DEPTH + 2] != store[f + FB_STENCIL + 2] || store[f + FB_DEPTH + 3] != store[f + FB_STENCIL + 3]) { whole_frame = 0x8CDD; return; }
+    // The same dots cannot be drawn into twice at once.
+    for i: u32 in 0..8 {
+      for j: u32 in 0..8 {
+        if j < i && store[f + i * 4] != 0 && store[f + i * 4] == store[f + j * 4] && store[f + i * 4 + 1] == store[f + j * 4 + 1] && store[f + i * 4 + 2] == store[f + j * 4 + 2] && store[f + i * 4 + 3] == store[f + j * 4 + 3] { whole_frame = 0x8CDD; return; }
+      }
+    }
+  }
+  proc need_whole(f: u32) { check_frame(f); if whole_frame != 0x8CD5 { fault(INVALID_FRAMEBUFFER); } }
+  proc draw_targets() {
+    let n: u32 = given[0];
+    let f: u32 = drawn_frame();
+    if n > 8 { fault(INVALID_VALUE); return; }
+    if store[f + FB_SCREEN] == 1 {
+      if n != 1 || (given[1] != 0 && given[1] != 0x0405) { fault(n == 1 && given[1] < 0x8CE0 ? INVALID_ENUM : INVALID_OPERATION); return; }
+      store[f + FB_DRAW] = given[1] == 0 ? 0 : 1;
+      return;
+    }
+    for i: u32 in 0..8 { if i < n && given[1 + i] != 0 && given[1 + i] != 0x8CE0 + i { fault(given[1 + i] == 0x0405 || (given[1 + i] >= 0x8CE0 && given[1 + i] <= 0x8CFF) ? INVALID_OPERATION : INVALID_ENUM); return; } }
+    for i: u32 in 0..8 { store[f + FB_DRAW + i] = i < n && given[1 + i] != 0 ? 1 : 0; }
+  }
+  proc read_target(name: u32) {
+    let f: u32 = read_frame();
+    if name != 0 && name != 0x0405 && (name < 0x8CE0 || name > 0x8CFF) { fault(INVALID_ENUM); return; }
+    if store[f + FB_SCREEN] == 1 ? name != 0 && name != 0x0405 : (name == 0x0405 || name > 0x8CE7) { fault(INVALID_OPERATION); return; }
+    store[f + FB_READ] = name == 0 ? 8 : (name == 0x0405 ? 0 : name - 0x8CE0);
+  }
+
+  // ----- clearing
+
+  mem box: u32[4];               // the dots that can change: from column box[0] and row box[1] to before column box[2] and row box[3]
+  proc find_box() {              // those of the framebuffer that check_frame looked at
+    box[0] = 0; box[1] = 0; box[2] = frame_wide; box[3] = frame_high;
+    if on(SCISSORS) == 1 { crop(st(S_SCISSOR), st(S_SCISSOR + 1), st(S_SCISSOR + 2), st(S_SCISSOR + 3)); }
+  }
+  proc crop(x: u32, y: u32, w: u32, h: u32) {
+    let r: u32 = sum_to(x, w); let t: u32 = sum_to(y, h);
+    if sgt(x, box[0]) == 1 { box[0] = x; } if sgt(y, box[1]) == 1 { box[1] = y; }
+    if slt(r, box[2]) == 1 { box[2] = r; } if slt(t, box[3]) == 1 { box[3] = t; }
+    if slt(box[2], box[0]) == 1 { box[2] = box[0]; } if slt(box[3], box[1]) == 1 { box[3] = box[1]; }
+  }
+  fn sum_to(x: u32, w: u32) -> u32 { let s: u32 = x + w; return x[31] == 0 && s[31] == 1 ? 0x7FFFFFFF : s; }
+  // The four numbers of `n4` go to every dot of the box of a colour, as far as the masks let them.
+  proc clear_colour(a: u32, mask: u4) {
+    find_surface(a);
+    if sf_form == 0 { return; }
+    let d: u32 = described(sf_form);
+    let m: u4 = mask & channels(d);
+    if m == 0 { return; }
+    let easy: u1 = kind_of(d) == glsl.BYTES || kind_of(d) == glsl.SRGB;
+    if kind_of(d) == glsl.SRGB { for c: u32 in 0..3 { n4[c] = to_srgb(n4[c]); } }
+    let w: u32 = fitted(as_dot(to_byte(n4[0]), to_byte(n4[1]), to_byte(n4[2]), to_byte(n4[3])), fit_of(d));
+    let bits: u32 = bytes_mask(m);
+    for y: u32 in 0..MOST_WIDE {
+      if y >= box[1] && y < box[3] {
+        let row: u32 = y * sf_wide;
+        for x: u32 in 0..MOST_WIDE {
+          if x >= box[2] - box[0] { }
+          else if easy == 1 { let i: u32 = sf_at + row + box[0] + x; store[i] = store[i] & ~bits | (w & bits); }
+          else { for c: u32 in 0..4 { if bit(m, c) == 1 { store[sf_at + (row + box[0] + x) * 4 + c] = fitted_number(n4[c], fit_of(d), c, d[11]); } } }
+        }
+      }
+    }
+  }
+  fn bytes_mask(m: u4) -> u32 { return (m[3] == 1 ? 0xFF000000 : 0) | (m[0] == 1 ? 0x00FF0000 : 0) | (m[1] == 1 ? 0x0000FF00 : 0) | (m[2] == 1 ? 0x000000FF : 0); }
+  proc clear_depth(a: u32, v: u32) {
+    find_surface(a);
+    if sf_form == 0 || st(S_DEPTHS) == 0 || described(sf_form)[3] == 0 { return; }
+    fill_box(sf_at, kept_depth(f64_from_f32(within_one(v)), kind_of(described(sf_form))), 0xFFFFFFFF);
+  }
+  proc clear_stencil(a: u32, v: u32) {
+    find_surface(a);
+    if sf_form == 0 || described(sf_form)[4] == 0 { return; }
+    fill_box(stencil_at(), v, st(S_STENCIL + 3) & 255);
+  }
+  fn stencil_at() -> u32 { return described(sf_form)[3] == 1 ? sf_at + sf_all : sf_at; }
+  proc fill_box(at: u32, v: u32, mask: u32) {
+    for y: u32 in 0..MOST_WIDE {
+      if y >= box[1] && y < box[3] {
+        let from: u32 = at + y * sf_wide + box[0];
+        for x: u32 in 0..MOST_WIDE { if x < box[2] - box[0] { store[from + x] = store[from + x] & ~mask | (v & mask); } }
+      }
+    }
+  }
+  proc clear(bits: u32) {
+    if (bits & ~0x4500) != 0 { fault(INVALID_VALUE); return; }
+    let f: u32 = drawn_frame();
+    need_whole(f);
+    if whole_frame != 0x8CD5 || on(DRAWS_NOTHING) == 1 { return; }
+    find_box();
+    if bits[14] == 1 {
+      for i: u32 in 0..8 { if store[f + FB_DRAW + i] == 1 && store[f + i * 4] != 0 { find_surface(f + i * 4); if kind_of(described(sf_form)) == glsl.WHOLES { fault(INVALID_OPERATION); return; } } }
+      for i: u32 in 0..8 { if store[f + FB_DRAW + i] == 1 { for c: u32 in 0..4 { n4[c] = st(S_CLEAR + c); } clear_colour(f + i * 4, st(S_COLOURS)[3:0]); } }
+    }
+    if bits[8] == 1 { clear_depth(depth_place(f), st(S_CLEAR_DEPTH)); }
+    if bits[10] == 1 { clear_stencil(stencil_place(f), st(S_CLEAR_STENCIL)); }
+  }
+  // clearBuffer: 0x1800 a colour, 0x1801 the depth, 0x1802 the stencil, 0x84F9 both of these.
+  proc clear_one() {
+    let what: u32 = given[0]; let which: u32 = given[1]; let t: u32 = given[6];
+    if which >= (what == 0x1800 ? 8 : 1) { fault(INVALID_VALUE); return; }
+    let f: u32 = drawn_frame();
+    need_whole(f);
+    if whole_frame != 0x8CD5 || on(DRAWS_NOTHING) == 1 { return; }
+    find_box();
+    match what {
+      0x1800 => {
+        if store[f + which * 4] == 0 || store[f + FB_DRAW + which] == 0 { return; }
+        find_surface(f + which * 4);
+        let d: u32 = described(sf_form);
+        if t != (kind_of(d) == glsl.WHOLES ? (d[11] == 1 ? 0x1404 : 0x1405) : 0x1406) { fault(INVALID_OPERATION); return; }
+        for c: u32 in 0..4 { n4[c] = given[2 + c]; }
+        clear_colour(f + which * 4, st(S_COLOURS)[3:0]);
+      }
+      0x1801 => { clear_depth(depth_place(f), given[2]); }
+      0x1802 => { clear_stencil(stencil_place(f), given[2]); }
+      _ => { clear_depth(depth_place(f), given[2]); clear_stencil(stencil_place(f), given[3]); }
+    }
+  }
+
+  // ----- dots come out
+
+  proc need_read() {             // the colour that is read, as a surface
+    let f: u32 = read_frame();
+    need_whole(f);
+    if whole_frame != 0x8CD5 { sf_form = 0; return; }
+    if store[f + FB_READ] == 8 { fault(INVALID_OPERATION); sf_form = 0; return; }
+    find_surface(f + store[f + FB_READ] * 4);
+    if sf_form == 0 || (store[f + FB_SCREEN] == 0 && store[f + FB_READ] < 8 && store[f + store[f + FB_READ] * 4] == 0) { fault(INVALID_OPERATION); sf_form = 0; }
+  }
+  proc read_dots() {
+    let x0: u32 = given[0]; let y0: u32 = given[1]; let w: u32 = given[2]; let h: u32 = given[3]; let f: u32 = given[4]; let t: u32 = given[5]; let has_room: u32 = given[6];
+    answer[0] = 0; answer[3] = 0;
+    if is_read(f, t) == 0 { fault(INVALID_ENUM); return; }
+    if (w | h)[31] == 1 { fault(INVALID_VALUE); return; }
+    need_read();
+    if sf_form == 0 { return; }
+    let d: u32 = described(sf_form);
+    let k: u3 = kind_of(d);
+    let whole_numbers: u1 = k == glsl.WHOLES;
+    let own: u1 = f == (k == glsl.SRGB ? 0x1908 : zext(d[31:16], 32)) && takes_type(sf_form, t) == 1;
+    let usual: u1 = whole_numbers == 1 ? f == 0x8D99 && t == (d[11] == 1 ? 0x1404 : 0x1405) : (f == 0x1908 && t == (k == glsl.FLOATS && fit_of(d) != FIT_1010102 ? 0x1406 : 0x1401)) || (f == 0x1908 && t == 0x8368 && fit_of(d) == FIT_1010102);
+    if own == 0 && usual == 0 { fault(INVALID_OPERATION); return; }
+    let each: u32 = dot_bytes(f, t);
+    let align: u32 = st(S_PACK);
+    let row: u32 = ((st(S_PACK + 1) == 0 ? w : st(S_PACK + 1)) * each + align - 1) / align * align;
+    if (st(S_PACK + 1) == 0 ? w : st(S_PACK + 1)) < w + st(S_PACK + 3) && newer() == 1 { fault(INVALID_OPERATION); return; }
+    let skip: u32 = st(S_PACK + 2) * row + st(S_PACK + 3) * each;
+    let last: u32 = w == 0 || h == 0 ? 0 : skip + row * (h - 1) + w * each;
+    var at: u32 = 0;
+    var byte: u32 = 0;
+    if st(S_BUFFERS + 3) != 0 {
+      let b: u32 = ob_at[st(S_BUFFERS + 3)];
+      if given[7] == 0 || is_doubled(st(S_BUFFERS + 3)) == 1 { fault(INVALID_OPERATION); return; }
+      if has_room % type_size(t) != 0 || has_room + last > store[b + B_SIZE] { fault(INVALID_OPERATION); return; }
+      at = store[b + B_AT];
+      byte = has_room;
+      answer[3] = 1;
+    } else {
+      if given[7] == 1 || last > has_room { fault(INVALID_OPERATION); return; }
+      if last == 0 { return; }
+      take_room((last + 3) >> 2);
+      if room == 0 { fault(OUT_OF_MEMORY); return; }
+      at = room;
+      answer[0] = room; answer[1] = w * each; answer[2] = row; answer[4] = skip;
+    }
+    byte = byte + skip;
+    for y: u32 in 0..MOST_WIDE {
+      if y < h {
+        let from: u32 = y0 + y;
+        if from < sf_high {
+          for x: u32 in 0..MOST_WIDE {
+            if x < sf_wide && x - x0 < w {
+              let to: u32 = byte + y * row + (x - x0) * each;
+              let i: u32 = from * sf_wide + x;
+              if t == 0x1401 && k == glsl.BYTES && f == 0x1908 && to[1:0] == 0 { let v: u32 = store[sf_at + i]; store[at + (to >> 2)] = cat(v[31:24], v[7:0], v[15:8], v[23:16]); }
+              else { see_dot(sf_at, i, d); give_dot(at, to, f, t); }
+            }
+          }
+        }
+      }
+    }
+    // Which columns and rows are inside the picture: the others are left as they are in the program's array.
+    answer[5] = x0[31] == 1 ? 0 - x0 : 0;
+    answer[6] = y0[31] == 1 ? 0 - y0 : 0;
+    answer[7] = inside(x0, w, sf_wide);
+    answer[8] = inside(y0, h, sf_high);
+  }
+  fn inside(from: u32, n: u32, all: u32) -> u32 {          // the end of the part of from .. from + n that is below `all`, counted from `from`
+    if from[31] == 0 { return from >= all ? 0 : least(n, all - from); }
+    return least(n, all + (0 - from));
+  }
+  fn is_read(f: u32, t: u32) -> u1 {
+    match f { 0x1906 | 0x1907 | 0x1908 => { } 0x1903 | 0x8227 | 0x8D94 | 0x8228 | 0x8D98 | 0x8D99 => { if newer() == 0 { return 0; } } _ => { return 0; } }
+    match t { 0x1401 | 0x8033 | 0x8034 | 0x8363 | 0x1406 => { return 1; } 0x8D61 => { return has(O_HALVES); } 0x84FA | 0x8DAD => { return 0; } _ => { return newer() & is_type(t); } }
+    return 0;
+  }
+  // `n4` to the bytes of a dot of the program.
+  proc give_dot(at: u32, to: u32, f: u32, t: u32) {
+    match t {
+      0x8363 => { put_half(at, to, (to_steps(n4[0], 31) << 11) | (to_steps(n4[1], 63) << 5) | to_steps(n4[2], 31)); return; }
+      0x8033 => { put_half(at, to, (to_steps(n4[0], 15) << 12) | (to_steps(n4[1], 15) << 8) | (to_steps(n4[2], 15) << 4) | to_steps(n4[3], 15)); return; }
+      0x8034 => { put_half(at, to, (to_steps(n4[0], 31) << 11) | (to_steps(n4[1], 31) << 6) | (to_steps(n4[2], 31) << 1) | to_steps(n4[3], 1)); return; }
+      0x8368 => {
+        put_word(at, to, f == 0x8D99 ? (n4[3] << 30) | (n4[2] << 20) | (n4[1] << 10) | n4[0] : (to_steps(n4[3], 3) << 30) | (to_steps(n4[2], 1023) << 20) | (to_steps(n4[1], 1023) << 10) | to_steps(n4[0], 1023));
+        return;
+      }
+      0x8C3B => { put_word(at, to, to_small(n4[0], 6) | (to_small(n4[1], 6) << 11) | (to_small(n4[2], 5) << 22)); return; }
+      _ => { }
+    }
+    let as_whole: u1 = f >= 0x8D94 || f == 0x8228;
+    for c: u32 in 0..4 {
+      if c < numbers_in(f) {
+        let v: u32 = n4[f == 0x1906 ? 3 : c];
+        match t {
+          0x1401 | 0x1400 => { put_byte(at, to + c, (as_whole == 1 ? v : to_byte(v))[7:0]); }
+          0x1403 | 0x1402 => { put_half(at, to + 2 * c, v & 0xFFFF); }
+          0x140B | 0x8D61 => { put_half(at, to + 2 * c, to_half(v)); }
+          _ => { put_word(at, to + 4 * c, v); }
+        }
+      }
+    }
+  }
+  proc put_half(at: u32, to: u32, v: u32) { put_byte(at, to, v[7:0]); put_byte(at, to + 1, v[15:8]); }
+  proc put_word(at: u32, to: u32, v: u32) { if to[1:0] == 0 { store[at + (to >> 2)] = v; } else { put_half(at, to, v & 0xFFFF); put_half(at, to + 2, v >> 16); } }
+
+  // ----- from picture to picture
+
+  proc picture_copy() {
+    let target: u32 = given[0]; let l: u32 = given[1]; let f: u32 = given[2]; let x: u32 = given[3]; let y: u32 = given[4]; let z: u32 = given[5];
+    let from_x: u32 = given[6]; let from_y: u32 = given[7]; let w: u32 = given[8]; let h: u32 = given[9];
+    need_level(target, l, given[10][0]);
+    if level_at == 0 { return; }
+    let level: u32 = level_at;
+    if f != 0 && (described(f) == 0 && is_format(f) == 0) { fault(INVALID_ENUM); return; }
+    if (w | h | x | y | z)[31] == 1 || w > MOST_WIDE || h > MOST_WIDE || (f != 0 && target != 0x0DE1 && w != h) { fault(INVALID_VALUE); return; }
+    if f != 0 && newer() == 0 && l != 0 && ((w & (w - 1)) != 0 || (h & (h - 1)) != 0) { fault(INVALID_VALUE); return; }
+    if f != 0 && store[texture_at + T_FIXED] != 0 { fault(INVALID_OPERATION); return; }
+    if f == 0 {
+      if store[level + 4] == 0 { fault(INVALID_OPERATION); return; }
+      if x + w > store[level + 1] || y + h > store[level + 2] || z >= store[level + 3] { fault(INVALID_VALUE); return; }
+    }
+    need_read();
+    if sf_form == 0 { return; }
+    // A level of a texture cannot be copied into itself.
+    let source: u32 = read_frame() + store[read_frame() + FB_READ] * 4;
+    if store[source] == 1 && ob_at[store[source + 1]] == texture_at && store[source + 2] == l && (store[source + 3] == z + (target >= 0x8515 && target <= 0x851A ? target - 0x8515 : 0)) { fault(INVALID_OPERATION); return; }
+    let from_form: u32 = described(sf_form);
+    var to: u32 = f;
+    if f != 0 && described(f) == 0 {
+      if f == 0x1902 || f == 0x84F9 { fault(INVALID_OPERATION); return; }
+      to = kind_of(from_form) == glsl.FLOATS && fit_of(from_form) != FIT_1010102 ? (f == 0x8C40 || f == 0x8C42 ? 0 : sized(f, fit_of(from_form) == FIT_HALF ? 0x140B : 0x1406)) : (f == 0x8C40 ? 0x8C41 : (f == 0x8C42 ? 0x8C43 : sized(f, 0x1401)));
+      if to == 0 { fault(INVALID_OPERATION); return; }
+    }
+    let d: u32 = described(f == 0 ? store[level + 4] : to);
+    // A format that says how large its numbers are takes them only from one whose numbers are as large.
+    if newer() == 1 && f != 0 && described(f) != 0 && fit_of(d) != fit_of(from_form) { fault(INVALID_OPERATION); return; }
+    // What has no opacity cannot give it, and whole numbers do not mix with others.
+    if (channels(from_form) & wanted(d)) != wanted(d) || (kind_of(d) == glsl.WHOLES) != (kind_of(from_form) == glsl.WHOLES) || d[4:3] != 0 || (kind_of(d) == glsl.WHOLES && d[11] != from_form[11])
+      || (newer() == 1 && ((kind_of(d) == glsl.SRGB) != (kind_of(from_form) == glsl.SRGB) || ((kind_of(d) == glsl.FLOATS && fit_of(d) != FIT_1010102) != (kind_of(from_form) == glsl.FLOATS && fit_of(from_form) != FIT_1010102)))) { fault(INVALID_OPERATION); return; }
+    // A texture's level may take the place of the one that is copied: it is looked at as it was.
+    let from: u32 = sf_at; let wide: u32 = sf_wide; let high: u32 = sf_high;
+    let n: u32 = w * h * 4;
+    take_room(n);
+    if room == 0 && n != 0 { fault(OUT_OF_MEMORY); return; }
+    let own: u32 = room;
+    for j: u32 in 0..MOST_WIDE {
+      if j < h {
+        for i: u32 in 0..MOST_WIDE {
+          if i < w {
+            let p: u32 = own + (j * w + i) * 4;
+            if from_x + i < wide && from_y + j < high { see_dot(from, (from_y + j) * wide + from_x + i, from_form); for c: u32 in 0..4 { store[p + c] = n4[c]; } }
+            else if kind_of(d) == glsl.WHOLES || channels(d)[3] == 1 { store[p + 3] = 0; }
+          }
+        }
+      }
+    }
+    if f != 0 { level_at = level; size_level(w, h, 1, to); if store[level + 4] == 0 { leave_room(own); return; } }
+    let at: u32 = store[level] + (f == 0 ? z * store[level + 1] * store[level + 2] * dot_words(d) : 0);
+    for j: u32 in 0..MOST_WIDE {
+      if j < h {
+        for i: u32 in 0..MOST_WIDE {
+          if i < w && ((from_x + i < wide && from_y + j < high) || f != 0) {
+            for c: u32 in 0..4 { n4[c] = store[own + (j * w + i) * 4 + c]; }
+            if d[31:16] == 0x1909 || d[31:16] == 0x190A { n4[1] = n4[0]; n4[2] = n4[0]; }
+            if d[31:16] == 0x1906 { n4[0] = 0; n4[1] = 0; n4[2] = 0; }
+            if kind_of(d) == glsl.BYTES || kind_of(d) == glsl.SRGB { for c: u32 in 1..4 { if bit(channels(d), c) == 0 { n4[c] = c == 3 ? F_ONE : 0; } } }
+            keep_dot(at, (y + j) * store[level + 1] + x + i, d);
+          }
+        }
+      }
+    }
+    leave_room(own);
+  }
+  fn wanted(d: u32) -> u4 { return d[31:16] == 0x1909 ? 1 : (d[31:16] == 0x190A ? 9 : channels(d)); }
+
+  // Whether the difference of two numbers with a sign is more than such a number can be.
+  fn too_far(a: u32, b: u32) -> u1 { return slt(a, b) == 1 ? (b - a)[31] : (a - b)[31]; }
+  proc blit() {
+    let bits: u32 = given[8]; let filter: u32 = given[9];
+    if (bits & ~0x4500) != 0 || (filter != 0x2600 && filter != 0x2601) { fault((bits & ~0x4500) != 0 ? INVALID_VALUE : INVALID_ENUM); return; }
+    if filter == 0x2601 && (bits & 0x500) != 0 { fault(INVALID_OPERATION); return; }
+    if too_far(given[0], given[2]) == 1 || too_far(given[1], given[3]) == 1 || too_far(given[4], given[6]) == 1 || too_far(given[5], given[7]) == 1 { fault(INVALID_VALUE); return; }
+    let r: u32 = read_frame(); let w: u32 = drawn_frame();
+    need_whole(r);
+    if whole_frame != 0x8CD5 { return; }
+    need_whole(w);
+    if whole_frame != 0x8CD5 { return; }
+    find_box();
+    if bits[14] == 1 {
+      if store[r + FB_READ] == 8 { fault(INVALID_OPERATION); return; }
+      let a: u32 = r + store[r + FB_READ] * 4;
+      for i: u32 in 0..8 { if store[a] == 0 && store[w + FB_DRAW + i] == 1 && store[w + i * 4] != 0 { fault(INVALID_OPERATION); return; } }
+      for i: u32 in 0..8 { if store[w + FB_DRAW + i] == 1 && store[w + i * 4] != 0 && store[a] != 0 { blit_plane(a, w + i * 4, 0, filter == 0x2601); if faulty == 1 { return; } } }
+    }
+    if (bits[8] == 1 && store[depth_place(r)] == 0 && store[depth_place(w)] != 0) || (bits[10] == 1 && store[stencil_place(r)] == 0 && store[stencil_place(w)] != 0) { fault(INVALID_OPERATION); return; }
+    if bits[8] == 1 && store[depth_place(r)] != 0 && store[depth_place(w)] != 0 { blit_plane(depth_place(r), depth_place(w), 1, 0); }
+    if bits[10] == 1 && store[stencil_place(r)] != 0 && store[stencil_place(w)] != 0 { blit_plane(stencil_place(r), stencil_place(w), 2, 0); }
+  }
+  // What to find where the middle of dot i of a side that goes from d0 to d1 falls, on one that goes from s0 to s1: in binary64.
+  fn across_of(i: u32, d0: u32, d1: u32, s0: u32, s1: u32) -> u64 {
+    let part: u64 = f64_div(f64_add(signed64(i - d0), 0x3FE0000000000000), signed64(d1 - d0));
+    return f64_add(signed64(s0), f64_mul(part, signed64(s1 - s0)));
+  }
+  fn signed64(v: u32) -> u64 { return f64_add(cat(32'h43300000, v ^ 0x80000000), 0xC330000080000000); }
+  fn below64(v: u64) -> u32 { return f64_add(whole_below64(v), 0x4338000000000000)[31:0]; }
+  proc blit_plane(a: u32, b: u32, what: u32, smooth: u1) {
+    find_surface(b);
+    let to: u32 = what == 2 ? stencil_at() : sf_at; let to_wide: u32 = sf_wide; let to_form: u32 = described(sf_form);
+    let to_format: u32 = sf_form;
+    find_surface(a);
+    let from: u32 = what == 2 ? stencil_at() : sf_at; let wide: u32 = sf_wide; let high: u32 = sf_high; let d: u32 = described(sf_form);
+    if from == to { fault(INVALID_OPERATION); return; }
+    if what == 0 ? ((kind_of(d) == glsl.WHOLES) != (kind_of(to_form) == glsl.WHOLES) || (kind_of(d) == glsl.WHOLES && (d[11] != to_form[11] || smooth == 1))) : sf_form != to_format { fault(INVALID_OPERATION); return; }
+    let samples: u1 = store[a] == 2 && store[ob_at[store[a + 1]] + R_SAMPLES] != 0;
+    if store[b] == 2 && store[ob_at[store[b + 1]] + R_SAMPLES] != 0 { fault(INVALID_OPERATION); return; }
+    if samples == 1 && (sf_form != to_format || given[0] != given[4] || given[1] != given[5] || given[2] != given[6] || given[3] != given[7]) { fault(INVALID_OPERATION); return; }
+    if given[0] == given[2] || given[1] == given[3] || given[4] == given[6] || given[5] == given[7] { return; }
+    let left: u32 = slt(given[4], given[6]) == 1 ? given[4] : given[6]; let right: u32 = slt(given[4], given[6]) == 1 ? given[6] : given[4];
+    let low: u32 = slt(given[5], given[7]) == 1 ? given[5] : given[7]; let top: u32 = slt(given[5], given[7]) == 1 ? given[7] : given[5];
+    let easy: u1 = what == 0 && smooth == 0 && kind_of(d) == glsl.BYTES && kind_of(to_form) == glsl.BYTES && fit_of(to_form) == EXACT && channels(to_form) == 15 && channels(d) == 15;
+    for y: u32 in 0..MOST_WIDE {
+      if y >= box[1] && y < box[3] && sle(low, y) == 1 && slt(y, top) == 1 {
+        let v: u64 = across_of(y, given[5], given[7], given[1], given[3]);
+        let row: u32 = below64(v);
+        for x: u32 in 0..MOST_WIDE {
+          if x >= box[0] && x < box[2] && sle(left, x) == 1 && slt(x, right) == 1 && row < high {
+            let u: u64 = across_of(x, given[4], given[6], given[0], given[2]);
+            let column: u32 = below64(u);
+            let i: u32 = y * to_wide + x;
+            if column < wide {
+              if what != 0 || easy == 1 { store[to + i] = store[from + row * wide + column]; }
+              else {
+                if smooth == 1 {
+                  let p: u64 = f64_add(u, 0xBFE0000000000000); let q: u64 = f64_add(v, 0xBFE0000000000000);
+                  let c0: u32 = below64(p); let r0: u32 = below64(q);
+                  let s: u32 = f32_from_f64(f64_minus(p, whole_below64(p))); let t: u32 = f32_from_f64(f64_minus(q, whole_below64(q)));
+                  for c: u32 in 0..4 { eight[c] = 0; }
+                  for n: u32 in 0..4 {
+                    let m: u32 = f32_mul(n[0] == 1 ? s : f32_sub(F_ONE, s), n[1] == 1 ? t : f32_sub(F_ONE, t));
+                    see_dot(from, bounded(r0 + zext(n[1], 32), high) * wide + bounded(c0 + zext(n[0], 32), wide), d);
+                    if kind_of(d) == glsl.SRGB { for c: u32 in 0..3 { n4[c] = FROM_SRGB[to_byte(n4[c])]; } }
+                    for c: u32 in 0..4 { eight[c] = f32_add(eight[c], f32_mul(n4[c], m)); }
+                  }
+                  for c: u32 in 0..4 { n4[c] = eight[c]; }
+                } else { see_dot(from, row * wide + column, d); if kind_of(d) == glsl.SRGB { for c: u32 in 0..3 { n4[c] = FROM_SRGB[to_byte(n4[c])]; } } }
+                if kind_of(to_form) == glsl.SRGB { for c: u32 in 0..3 { n4[c] = to_srgb(n4[c]); } }
+                for c: u32 in 0..4 { if bit(channels(to_form), c) == 0 { n4[c] = c == 3 ? F_ONE : 0; } }
+                keep_dot(to, i, to_form);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  fn bounded(i: u32, n: u32) -> u32 { return i[31] == 1 ? 0 : (i >= n ? n - 1 : i); }
+}
+fn whole_below64(a: u64) -> u64 same_as f64.floor { return f64_whole(a, 1); }

@@ -1,0 +1,1009 @@
+// OpenGL ES's shaders, programs and uniforms. machines/glsl makes steps of a shader's text; what it found out about the shader's variables is kept here as items, so that shaders can be
+// joined later. A program has its own copy of the steps, constants and uniforms of both its shaders.
+
+extend opengl_es {
+  // ----- machines/glsl
+
+  const FIXED: u32 = 4096;
+  const REGISTERS: u32 = 8192;
+  const DOT_PLACE: u32 = FIXED;  // the registers of gl_FragCoord and of gl_Position
+  const CORNER_PLACE: u32 = FIXED + 45;
+  const LANES: u32 = 256;
+  const BANK: u32 = REGISTERS * LANES;
+  const SCRATCH: u32 = 32768;    // steps of the shader that is compiled: they lie behind those of all programs
+  reg gl_task: u2; reg gl_error: u4; reg gl_line: u16; reg gl_wrong: u16; reg gl_vertex: u1; reg gl_offers: u5; reg gl_version: u32; reg gl_newest: u16; reg gl_asked_for: u4;
+  mem gl_code: u64[CODE]; reg gl_code_at: u32; reg gl_codes: u32;
+  mem gl_fixed: u32[FIXED_WORDS]; reg gl_fixed_at: u32; reg gl_fixed_n: u16; reg gl_fetch_n: u32; reg gl_fetch_from: u32;
+  mem gl_r: u32[2 * BANK]; reg gl_bank: u32; reg gl_lanes: u32; mem gl_given_up: u1[LANES];
+  mem unit_whole: u1[UNITS]; mem unit_shape: u2[UNITS]; mem unit_kind: u3[UNITS]; mem unit_near: u1[UNITS]; mem unit_far: u1[UNITS]; mem unit_between: u2[UNITS]; mem unit_wraps: u6[UNITS];
+  mem unit_compares: u4[UNITS]; mem unit_first: u4[UNITS]; mem unit_last: u4[UNITS]; mem unit_least: u32[UNITS]; mem unit_most: u32[UNITS];
+  mem unit_level_at: u32[UNITS * 96]; mem unit_level_wide: u32[UNITS * 16]; mem unit_level_high: u32[UNITS * 16]; mem unit_level_deep: u32[UNITS * 16];
+  reg gl_symbols: u16; reg gl_own_symbols: u16;
+  mem gl_symbol_name: u16[4096]; mem gl_symbol_what: u8[4096]; mem gl_symbol_type: u8[4096]; mem gl_symbol_at: u16[4096]; mem gl_symbol_way: u8[4096]; mem gl_symbol_used: u1[4096]; mem gl_symbol_more: u32[4096];
+  mem gl_name_at: u32[4096]; mem gl_name_n: u16[4096];
+  mem gl_more_of: u8[256]; mem gl_more_n: u16[256]; mem gl_more_first: u16[256]; mem gl_more_size: u16[256];
+  mem gl_member_name: u16[1024]; mem gl_member_type: u8[1024]; mem gl_member_at: u16[1024]; mem gl_member_more: u32[1024];
+  reg gl_held: u8; mem gl_held_name: u16[64]; mem gl_held_type: u8[64]; mem gl_held_at: u16[64]; mem gl_held_n: u16[64]; mem gl_held_named: u1[64]; mem gl_held_symbol: u16[64];
+  inst gl: glsl(TEXT = TEXT, TOKENS = 65536, CODE = CODE, FIXED_WORDS = FIXED_WORDS, REGISTERS = REGISTERS, LANES = LANES, UNITS = UNITS, TEXELS = STORE, FIXED = FIXED, BANKS = 2, PACE = PACE, ES = 1, offers = gl_offers, newest = gl_newest, asked_for = gl_asked_for,
+    text = gl_text, text_n = gl_text_n, task = gl_task, error = gl_error, line = gl_line, wrong = gl_wrong, is_vertex = gl_vertex, version = gl_version, code = gl_code, code_at = gl_code_at,
+    codes = gl_codes, fixed = gl_fixed, fixed_at = gl_fixed_at, fixed_n = gl_fixed_n, fetch_n = gl_fetch_n, fetch_from = gl_fetch_from, r = gl_r, bank = gl_bank, lanes = gl_lanes,
+    given_up = gl_given_up, texels = store, unit_whole = unit_whole, unit_shape = unit_shape, unit_kind = unit_kind, unit_near = unit_near, unit_far = unit_far, unit_between = unit_between,
+    unit_wraps = unit_wraps, unit_compares = unit_compares, unit_first = unit_first, unit_last = unit_last, unit_least = unit_least, unit_most = unit_most, level_at = unit_level_at,
+    level_wide = unit_level_wide, level_high = unit_level_high, level_deep = unit_level_deep, symbols = gl_symbols, own_symbols = gl_own_symbols, symbol_name = gl_symbol_name,
+    symbol_what = gl_symbol_what, symbol_type = gl_symbol_type, symbol_at = gl_symbol_at, symbol_way = gl_symbol_way, symbol_used = gl_symbol_used, symbol_more = gl_symbol_more,
+    name_at = gl_name_at, name_n = gl_name_n, more_of = gl_more_of, more_n = gl_more_n, more_first = gl_more_first, more_size = gl_more_size, member_name = gl_member_name,
+    member_type = gl_member_type, member_at = gl_member_at, member_more = gl_member_more, held = gl_held, held_name = gl_held_name, held_type = gl_held_type, held_at = gl_held_at,
+    held_n = gl_held_n, held_named = gl_held_named, held_symbol = gl_held_symbol);
+
+  // ----- shaders
+
+  const H_VERTEX: u32 = 0;       // VERTEX_SHADER or FRAGMENT_SHADER
+  const H_TEXT: u32 = 1;         // where its text is, and how long
+  const H_FINE: u32 = 3;         // it was compiled
+  const H_ITEMS: u32 = 4;        // where its items are, and how many
+  const H_NAMES: u32 = 6;        // where their names are, and how many bytes
+  const H_CODE: u32 = 8;         // where its steps are, and how many
+  const H_FIXED: u32 = 10;       // where its constants and uniforms are, and how many
+  const H_USES: u32 = 12;        // bits, below
+  const H_VERSION: u32 = 13;
+  const H_BLOCKS: u32 = 14;      // where its blocks of uniforms are, and how many
+  const H_SIZE: u32 = 16;
+  const USES_DISCARD: u32 = 1; const USES_DEPTH: u32 = 2; const USES_COLOUR: u32 = 4; const USES_DATA: u32 = 8; const USES_SIZE: u32 = 16; const USES_PLACED: u32 = 32;
+  const STEADY_PLACE: u32 = 64; const STEADY_SIZE: u32 = 128; const ALL_COLOURS: u32 = 256;          // gl_Position or gl_FragCoord, and gl_PointSize or gl_PointCoord, are invariant
+
+  // An item: a variable that can be seen from outside, or, where that is a structure or an array of them, one of its parts.
+  const I_WAY: u32 = 0;          // 1 a uniform, 2 taken, 3 given, 4 what a whole uniform is like: I_TYPE is then a number made of the names and types of all that is in it, or 0 for no structure
+  const I_TYPE: u32 = 1;         // as machines/glsl numbers them; of an array, that of its elements
+  const I_COUNT: u32 = 2;
+  const I_AT: u32 = 3;           // its first register
+  const I_MORE: u32 = 4;         // as machines/glsl has symbol_more; 6 it is an array
+  const I_NAME: u32 = 5;         // the byte in the names, and how long it is
+  const I_USED: u32 = 7;
+  const I_BLOCK: u32 = 8;        // 1 more than the number of its block, or 0
+  const I_OFFSET: u32 = 9;       // bytes from the block's beginning
+  const ITEM: u32 = 10;
+  // A block of uniforms.
+  const C_NAME: u32 = 0;         // as I_NAME; the name of an array's element has its number
+  const C_BYTES: u32 = 2;
+  const C_USED: u32 = 3;
+  const HELD: u32 = 4;
+
+  proc shader_text(o: u32) {
+    let h: u32 = ob_at[o];
+    leave_room(store[h + H_TEXT]);
+    take_room((gl_text_n + 3) >> 2);
+    store[h + H_TEXT] = room;
+    if room == 0 { store[h + H_TEXT + 1] = 0; if gl_text_n != 0 { fault(OUT_OF_MEMORY); } return; }
+    store[h + H_TEXT + 1] = gl_text_n;
+    for i: u32 in 0..TEXT { if i >= gl_text_n { return; } put_byte(room, i, gl_text[i]); }
+  }
+  reg compiling: u32;            // the shader
+  proc compile(o: u32) {
+    let h: u32 = ob_at[o];
+    forget_translation(h);
+    gl_text_n = store[h + H_TEXT + 1];
+    for i: u32 in 0..TEXT { if i < gl_text_n { gl_text[i] = byte_of(store[h + H_TEXT], i); } }
+    gl_vertex = store[h + H_VERTEX] == 0x8B31;
+    gl_newest = newer() == 1 ? 300 : 100;
+    gl_offers = newer() == 1 ? 16 : cat(1'd0, has(O_TARGETS), has(O_FRAGMENT_DEPTH), has(O_LEVEL), has(O_DERIVATIVES));
+    gl_code_at = CODE - SCRATCH;
+    gl_fixed_at = FIXED_WORDS - FIXED;
+    gl_task = glsl.COMPILE;
+    compiling = o;
+    waiting = W_COMPILE;
+  }
+  proc forget_translation(h: u32) {
+    leave_room(store[h + H_ITEMS]); leave_room(store[h + H_NAMES]); leave_room(store[h + H_CODE]); leave_room(store[h + H_FIXED]); leave_room(store[h + H_BLOCKS]);
+    store[h + H_ITEMS] = 0; store[h + H_NAMES] = 0; store[h + H_CODE] = 0; store[h + H_FIXED] = 0; store[h + H_BLOCKS] = 0; store[h + H_FINE] = 0;
+    store[h + H_ITEMS + 1] = 0; store[h + H_BLOCKS + 1] = 0;
+  }
+  proc translated() {
+    let h: u32 = ob_at[compiling];
+    answer[0] = gl_error == 0 ? 1 : 0; answer[1] = zext(gl_error, 32); answer[2] = zext(gl_line, 32); answer[3] = 0; answer[4] = 0;
+    if gl_error != 0 { if gl_wrong != 0 { answer[3] = gl_name_at[gl_wrong]; answer[4] = zext(gl_name_n[gl_wrong], 32); spell_name(zext(gl_wrong, 32)); } return; }
+    // First how many items and names there are, then the items.
+    find_bytes();
+    items_n = 0; spelt = 0; items_at = 0;
+    list_items();
+    if spelt >= SPELL || items_n > 16384 { answer[0] = 0; answer[1] = 1; return; }
+    take_room(items_n * ITEM);
+    items_at = room;
+    store[h + H_ITEMS] = room; store[h + H_ITEMS + 1] = items_n;
+    items_n = 0; spelt = 0;
+    list_items();
+    list_blocks(h);
+    take_room((spelt + 3) >> 2);
+    store[h + H_NAMES] = room; store[h + H_NAMES + 1] = spelt;
+    let names: u32 = room;
+    for i: u32 in 0..SPELL { if i < spelt { put_byte(names, i, spell[i]); } }
+    take_room(gl_codes * 2);
+    let code: u32 = room;
+    store[h + H_CODE] = room; store[h + H_CODE + 1] = gl_codes;
+    take_room(zext(gl_fixed_n, 32));
+    store[h + H_FIXED] = room; store[h + H_FIXED + 1] = zext(gl_fixed_n, 32);
+    if code == 0 || room == 0 || names == 0 && spelt != 0 { answer[0] = 0; answer[1] = 1; return; }
+    for i: u32 in 0..FIXED { if i < zext(gl_fixed_n, 32) { store[room + i] = gl_fixed[gl_fixed_at + i]; } }
+    var uses: u32 = gl_asked_for[3] == 1 ? ALL_COLOURS : 0;
+    for i: u16 in 0..512 { if i < gl_own_symbols && gl_symbol_name[i] == GLW_GL_DEPTH_RANGE[15:0] { range_at = zext(gl_symbol_at[i], 32); } }
+    for i: u32 in 0..SCRATCH {
+      if i < gl_codes {
+        let w: u64 = gl_code[gl_code_at + i];
+        store[code + i * 2] = w[31:0]; store[code + i * 2 + 1] = w[63:32];
+        if w[63:56] == glsl.O_DISCARD { uses = uses | USES_DISCARD; }
+      }
+    }
+    for i: u16 in 1..64 {
+      if i < gl_own_symbols && gl_symbol_what[i] == 1 && gl_symbol_more[i][16] == 1 {
+        match gl_symbol_name[i] { glsl_placed | glsl_dot => { uses = uses | STEADY_PLACE; } glsl_point | glsl_on_point => { uses = uses | STEADY_SIZE; } _ => { } }
+      }
+      if i < gl_own_symbols && gl_symbol_used[i] == 1 && gl_symbol_what[i] == 1 {
+        match gl_symbol_name[i] {
+          glsl_depth => { uses = uses | USES_DEPTH; } glsl_colour => { uses = uses | USES_COLOUR; } glsl_data => { uses = uses | USES_DATA; } glsl_point => { uses = uses | USES_SIZE; }
+          glsl_placed => { uses = uses | USES_PLACED; }
+          _ => { }
+        }
+      }
+    }
+    store[h + H_USES] = uses;
+    store[h + H_VERSION] = gl_version;
+    store[h + H_FINE] = 1;
+  }
+  reg range_at: u32;             // the register of gl_DepthRange, the same in all shaders
+  const glsl_depth: u16 = GLW_GL_FRAG_DEPTH[15:0]; const glsl_colour: u16 = GLW_GL_FRAG_COLOR[15:0]; const glsl_data: u16 = GLW_GL_FRAG_DATA[15:0]; const glsl_point: u16 = GLW_GL_POINT_SIZE[15:0];
+  const glsl_placed: u16 = GLW_GL_POSITION[15:0]; const glsl_dot: u16 = GLW_GL_FRAG_COORD[15:0]; const glsl_on_point: u16 = GLW_GL_POINT_COORD[15:0];
+
+  // ----- the items of the shader that was compiled last
+
+  const SPELL: u32 = 262144;
+  mem spell: u8[SPELL];
+  reg spelt: u32;
+  reg items_at: u32;             // where they go, or 0 when they are only counted
+  reg items_n: u32;
+  proc letter(c: u8) { if spelt < SPELL { spell[spelt] = c; spelt = spelt + 1; } }
+  proc spell_name(n: u32) {      // the wrong name, to gl_text
+    for i: u32 in 0..1024 { if i < zext(gl_name_n[n], 32) { spell[i] = name_letter(n, i); } }
+    gl_text_n = zext(gl_name_n[n], 32);
+    for i: u32 in 0..1024 { if i < gl_text_n { gl_text[i] = spell[i]; } }
+  }
+  fn name_letter(n: u32, i: u32) -> u8 {
+    let at: u32 = gl_name_at[n] + i;
+    if at < GLSL_WORDS_BYTES { return GLSL_WORDS[at]; }
+    if at < glsl.DECLARED { return GLSL_DECLARATIONS[at - GLSL_WORDS_BYTES]; }
+    return at < glsl.DECLARED + GLSL_ES_DECLARATIONS_BYTES ? GLSL_ES_DECLARATIONS[at - glsl.DECLARED] : gl_text[at - glsl.DECLARED - GLSL_ES_DECLARATIONS_BYTES];
+  }
+  proc add_name(n: u32) { for i: u32 in 0..1024 { if i < zext(gl_name_n[n], 32) { letter(name_letter(n, i)); } } }
+  proc add_number(v: u32) {
+    if v >= 1000 { letter(48 + (v / 1000 % 10)[7:0]); }
+    if v >= 100 { letter(48 + (v / 100 % 10)[7:0]); }
+    if v >= 10 { letter(48 + (v / 10 % 10)[7:0]); }
+    letter(48 + (v % 10)[7:0]);
+  }
+  // The bytes that a type takes in a block of uniforms (layout std140).
+  mem held_bytes: u32[256];
+  fn round_up(v: u32, n: u32) -> u32 { return (v + n - 1) & (0 - n); }
+  fn plain_bytes(t: u8, turned: u1) -> u32 {
+    if t >= glsl.MATRIX && t < glsl.SAMPLER { let c: u32 = zext((t - glsl.MATRIX) / 3 + 2, 32); let w: u32 = zext((t - glsl.MATRIX) % 3 + 2, 32); return 16 * (turned == 1 ? w : c); }
+    return 4 * (zext((t - 1) & 3, 32) + 1);
+  }
+  fn is_structure(t: u8) -> u1 { return t >= glsl.MORE && gl_more_of[t] == 0; }
+  fn element_bytes(t: u8, turned: u1) -> u32 {
+    if t < glsl.MORE { return round_up(plain_bytes(t, turned), 16); }
+    if gl_more_of[t] == 0 { return held_bytes[t]; }
+    let e: u8 = gl_more_of[t];
+    return zext(gl_more_n[t], 32) * (is_structure(e) == 1 ? held_bytes[e] : round_up(plain_bytes(e, turned), 16));
+  }
+  fn bytes_in(t: u8, turned: u1) -> u32 {
+    if t < glsl.MORE { return plain_bytes(t, turned); }
+    if gl_more_of[t] == 0 { return held_bytes[t]; }
+    return zext(gl_more_n[t], 32) * element_bytes(gl_more_of[t], turned);
+  }
+  fn aligned(t: u8) -> u32 { return t >= glsl.MATRIX ? 16 : (((t - 1) & 3) == 0 ? 4 : (((t - 1) & 3) == 1 ? 8 : 16)); }
+  proc find_bytes() {
+    for i: u32 in 0..256 { held_bytes[i] = 0; }
+    for round: u32 in 0..4 {
+      for n: u8 in 0..191 {
+        let t: u8 = glsl.MORE + n;
+        if gl_more_of[t] == 0 && gl_more_n[t] != 0 {
+          var at: u32 = 0;
+          for i: u16 in 0..1024 {
+            if i < gl_more_n[t] {
+              let m: u16 = gl_more_first[t] + i;
+              at = round_up(at, aligned(gl_member_type[m])) + bytes_in(gl_member_type[m], gl_member_more[m][3]);
+            }
+          }
+          held_bytes[t] = round_up(at, 16);
+        }
+      }
+    }
+  }
+  // Values that wait to become items: one of a structure or an array of them becomes its parts.
+  mem wait_type: u8[1024]; mem wait_at: u32[1024]; mem wait_more: u32[1024]; mem wait_offset: u32[1024]; mem wait_name: u32[1024]; mem wait_name_n: u32[1024];
+  reg waits: u32;
+  proc wait_for(t: u8, at: u32, more: u32, offset: u32, name: u32) {
+    if waits == 1024 { return; }
+    wait_type[waits] = t; wait_at[waits] = at; wait_more[waits] = more; wait_offset[waits] = offset; wait_name[waits] = name; wait_name_n[waits] = spelt - name;
+    waits = waits + 1;
+  }
+  proc copy_name(from: u32, n: u32) { for i: u32 in 0..4096 { if i < n { letter(spell[from + i]); } } }
+  proc spread(way: u32, used: u32, block: u32) {
+    for round: u32 in 0..65536 {
+      if waits == 0 { return; }
+      waits = waits - 1;
+      let t: u8 = wait_type[waits]; let at: u32 = wait_at[waits]; let more: u32 = wait_more[waits]; let offset: u32 = wait_offset[waits]; let name: u32 = wait_name[waits]; let name_n: u32 = wait_name_n[waits];
+      let base: u32 = waits;
+      if is_structure(t) == 1 {
+        // The last member waits first, so that the first one is next.
+        for i: u16 in 0..256 {
+          if i < gl_more_n[t] {
+            let m: u16 = gl_more_first[t] + gl_more_n[t] - 1 - i;
+            var place: u32 = 0;
+            for j: u16 in 0..256 {
+              if j < gl_more_n[t] - 1 - i { let k: u16 = gl_more_first[t] + j; place = round_up(place, aligned(gl_member_type[k])) + bytes_in(gl_member_type[k], gl_member_more[k][3]); }
+            }
+            place = round_up(place, aligned(gl_member_type[m]));
+            let from: u32 = spelt;
+            copy_name(name, name_n);
+            if name_n != 0 { letter(46); }
+            add_name(zext(gl_member_name[m], 32));
+            wait_for(gl_member_type[m], at + zext(gl_member_at[m], 32), (gl_member_more[m] & 11) | (more & ~11), offset + place, from);
+          }
+        }
+      } else if t >= glsl.MORE && gl_more_of[t] >= glsl.MORE {
+        let e: u8 = gl_more_of[t];
+        for i: u16 in 0..1024 {
+          if i < gl_more_n[t] {
+            let k: u32 = zext(gl_more_n[t] - 1 - i, 32);
+            let from: u32 = spelt;
+            copy_name(name, name_n);
+            letter(91); add_number(k); letter(93);
+            wait_for(e, at + k * zext(gl_more_size[e], 32), more, offset + k * element_bytes(e, more[3]), from);
+          }
+        }
+      } else {
+        let is_array: u1 = t >= glsl.MORE;
+        if items_at != 0 {
+          let p: u32 = items_at + items_n * ITEM;
+          var from: u32 = name;
+          if is_array == 1 && way == 1 { from = spelt; copy_name(name, name_n); letter(91); letter(48); letter(93); }
+          store[p + I_WAY] = way; store[p + I_TYPE] = zext(is_array == 1 ? gl_more_of[t] : t, 32); store[p + I_COUNT] = is_array == 1 ? zext(gl_more_n[t], 32) : 1; store[p + I_AT] = at;
+          store[p + I_MORE] = (more & 0x1FFFF) | (is_array == 1 ? 64 : 0); store[p + I_NAME] = from; store[p + I_NAME + 1] = is_array == 1 && way == 1 ? spelt - from : name_n; store[p + I_USED] = used;
+          store[p + I_BLOCK] = block; store[p + I_OFFSET] = offset;
+        } else if is_array == 1 && way == 1 { spelt = spelt + name_n + 3; }
+        items_n = items_n + 1;
+      }
+    }
+  }
+  fn hash_name(h: u32, n: u16) -> u32 {
+    var v: u32 = h;
+    for i: u32 in 0..1024 { if i >= zext(gl_name_n[n], 32) { return (v ^ 0x2E) * 16777619; } v = (v ^ zext(name_letter(zext(n, 32), i), 32)) * 16777619; }
+    return v;
+  }
+  mem hash_of: u32[256];         // of each structure, made of its name and those of its members, their types and how precise they are
+  proc find_hashes() {
+    for i: u32 in 0..256 { hash_of[i] = 0; }
+    for s: u16 in 1..4095 { if s < gl_symbols && gl_symbol_what[s] == 3 { hash_of[gl_symbol_type[s]] = hash_name(2166136261, gl_symbol_name[s]); } }
+    for round: u32 in 0..192 {
+      let t: u8 = 64 + round[7:0];
+      if is_structure(t) == 1 {
+        var v: u32 = hash_of[t];
+        for i: u16 in 0..256 {
+          if i < gl_more_n[t] { let m: u16 = gl_more_first[t] + i; v = (hash_name(v, gl_member_name[m]) ^ like(gl_member_type[m]) ^ (gl_member_more[m] & 3)) * 16777619; }
+        }
+        hash_of[t] = v | 1;
+      }
+    }
+  }
+  fn like(t: u8) -> u32 { return t < 64 ? zext(t, 32) : (gl_more_of[t] == 0 ? hash_of[t] : hash_of[gl_more_of[t]] * 31 + zext(gl_more_n[t], 32) * 256 + zext(gl_more_of[t], 32) * (gl_more_of[t] < 64 ? 1 : 0)); }
+  proc list_items() {
+    find_hashes();
+    for s: u16 in 0..4095 {
+      // Some of what is not the shader's own counts, too: the numbers of the corner and of the copy among the attributes from version 3.0 on, and gl_DepthRange among the uniforms.
+      let counted: u1 = gl_symbol_used[s] == 1 && ((gl_vertex == 1 && gl_version == 300 && (gl_symbol_name[s] == GLW_GL_VERTEX_ID[15:0] || gl_symbol_name[s] == GLW_GL_INSTANCE_ID[15:0])) || gl_symbol_name[s] == GLW_GL_DEPTH_RANGE[15:0]);
+      if (s >= gl_own_symbols || counted == 1) && s < gl_symbols && gl_symbol_what[s] == 1 {
+        let way: u32 = gl_symbol_way[s][1] == 1 ? 1 : (gl_symbol_way[s][2] == 1 ? 2 : (gl_symbol_way[s][3] == 1 ? 3 : 0));
+        if way != 0 && gl_symbol_more[s][5] == 0 {
+          let from: u32 = spelt;
+          add_name(zext(gl_symbol_name[s], 32));
+          waits = 0;
+          wait_for(gl_symbol_type[s], zext(gl_symbol_at[s], 32), gl_symbol_more[s], 0, from);
+          let name_n: u32 = spelt - from;
+          if way == 1 {
+            if items_at != 0 {
+              let p: u32 = items_at + items_n * ITEM;
+              for i: u32 in 0..ITEM { store[p + i] = 0; }
+              let t: u8 = gl_symbol_type[s];
+              store[p + I_WAY] = 4; store[p + I_TYPE] = is_structure(t) == 1 || (t >= 64 && is_structure(gl_more_of[t]) == 1) ? like(t) : 0; store[p + I_NAME] = from; store[p + I_NAME + 1] = name_n;
+            }
+            items_n = items_n + 1;
+          }
+          spread(way, zext(gl_symbol_used[s], 32), 0);
+        }
+      }
+    }
+    // Those of blocks: a block that is an array has each member once in the list, for each of its elements.
+    var blocks: u32 = 0;
+    for b: u8 in 0..64 {
+      if b < gl_held {
+        let t: u8 = gl_held_type[b];
+        for e: u32 in 0..64 {
+          if e < (gl_held_n[b] == 0 ? 1 : zext(gl_held_n[b], 32)) {
+            blocks = blocks + 1;
+            let from: u32 = spelt;
+            if gl_held_named[b] == 1 { add_name(zext(gl_held_name[b], 32)); }
+            waits = 0;
+            wait_for(t, zext(gl_held_at[b], 32) + e * zext(gl_more_size[t], 32), 0, 0, from);
+            spread(1, 1, blocks);
+          }
+        }
+      }
+    }
+    list_n = blocks;
+  }
+  reg list_n: u32;
+  proc list_blocks(h: u32) {
+    store[h + H_BLOCKS + 1] = list_n;
+    if list_n == 0 { return; }
+    take_room(list_n * HELD);
+    store[h + H_BLOCKS] = room;
+    var p: u32 = room;
+    for b: u8 in 0..64 {
+      if b < gl_held {
+        let t: u8 = gl_held_type[b];
+        for e: u32 in 0..64 {
+          if e < (gl_held_n[b] == 0 ? 1 : zext(gl_held_n[b], 32)) {
+            store[p] = spelt;
+            add_name(zext(gl_held_name[b], 32));
+            if gl_held_n[b] != 0 { letter(91); add_number(e); letter(93); }
+            store[p + 1] = spelt - store[p];
+            store[p + C_BYTES] = held_bytes[t];
+            store[p + C_USED] = 1;
+            p = p + HELD;
+          }
+        }
+      }
+    }
+  }
+  // OpenGL's number of a type.
+  fn type_name(t: u32) -> u32 {
+    if t < 17 { return VECTOR_NAMES[t]; }
+    if t < 26 { return MATRIX_NAMES[t - 17]; }
+    return SAMPLER_NAMES[(t - 26) & 15];
+  }
+  fn parts_of(t: u32) -> u32 { return t < 17 ? ((t - 1) & 3) + 1 : (t < 26 ? ((t - 17) / 3 + 2) * ((t - 17) % 3 + 2) : 1); }
+  fn base_type(t: u32) -> u32 { return t < 17 ? (t - 1) >> 2 : (t < 26 ? 0 : 4); }
+
+  // ----- programs
+
+  const P_SHADERS: u32 = 0;      // the one that places corners, the one that colours dots
+  const P_ASKED: u32 = 2;        // where the attributes with a place that was asked for are, and how many: place, how long the name is, name
+  const P_FINE: u32 = 4;         // it was linked
+  const P_FEEDBACK_MODE: u32 = 5;
+  const P_CODE: u32 = 6;         // of both shaders: where the steps are in gl_code
+  const P_CODES: u32 = 8;        // how many
+  const P_FIXED: u32 = 10;       // where the constants and uniforms are in gl_fixed
+  const P_FIXED_N: u32 = 12;
+  const P_ITEMS: u32 = 14;       // where the items are, and how many
+  const P_NAMES: u32 = 16;
+  const P_PLACES: u32 = 17;      // for each location of a uniform, the item and in 31..16 the element; and how many
+  const P_LINKS: u32 = 19;       // the numbers that go from the corners to the dots, and how many: 15..0 where they are given, 29..16 where they are taken, 31 flat
+  const P_USES: u32 = 21;        // of the shader for corners, of the one for dots
+  const P_OUTPUTS: u32 = 23;     // for each of eight colours 1 more than the register that has it, or 0
+  const P_KINDS: u32 = 31;       // for each: 0 floats, 1 whole numbers, 2 natural numbers
+  const P_BLOCKS: u32 = 39;      // where its blocks are, and how many; HELD words each and then the index that each is bound to
+  const P_WANTED: u32 = 41;      // the names of what transform feedback writes, and how many
+  const P_FEEDBACK: u32 = 43;    // what it writes: register, how many, buffer, offset; and how many of these
+  const P_ATTRIBUTES: u32 = 45;  // a bit for each attribute that is used
+  const P_CHECKED: u32 = 46;
+  const P_NUMBER: u32 = 47;      // another number after each link
+  const P_VERSION: u32 = 48;
+  const P_SIZE: u32 = 50;
+  // An item of a program.
+  const J_WAY: u32 = 0; const J_TYPE: u32 = 1; const J_COUNT: u32 = 2; const J_CORNERS: u32 = 3; const J_DOTS: u32 = 4;        // 1 more than its registers in the two shaders, or 0
+  const J_MORE: u32 = 5; const J_NAME: u32 = 6; const J_PLACE: u32 = 8; const J_BLOCK: u32 = 9; const J_OFFSET: u32 = 10;
+  const JOB: u32 = 11;
+  reg link_number: u32;
+  const COULD_NOT: u32 = 100;    // why a program could not be linked: the numbers of the reasons begin here
+
+  proc join(p: u32, s: u32, apart: u1) {
+    if is_kind(p, K_PROGRAM) == 0 || is_kind(s, K_SHADER) == 0 { fault(INVALID_VALUE); return; }
+    let slot: u32 = ob_at[p] + P_SHADERS + (store[ob_at[s] + H_VERTEX] == 0x8B31 ? 0 : 1);
+    if apart == 1 ? store[slot] != s : store[slot] != 0 { fault(INVALID_OPERATION); return; }
+    change(slot, apart == 1 ? 0 : s);
+  }
+  proc name_place(p: u32, i: u32) {
+    if i >= ATTRIBUTES { fault(INVALID_VALUE); return; }
+    if gl_text_n >= 3 && gl_text[0] == 103 && gl_text[1] == 108 && gl_text[2] == 95 { fault(INVALID_OPERATION); return; }
+    let at: u32 = ob_at[p];
+    let old: u32 = store[at + P_ASKED];
+    let n: u32 = store[at + P_ASKED + 1];
+    take_room(n + 2 + ((gl_text_n + 3) >> 2));
+    if room == 0 { fault(OUT_OF_MEMORY); return; }
+    for k: u32 in 0..STORE { if k < n { store[room + k] = store[old + k]; } }
+    leave_room(old);
+    store[room + n] = i; store[room + n + 1] = gl_text_n;
+    for k: u32 in 0..TEXT { if k < gl_text_n { put_byte(room + n + 2, k, gl_text[k]); } }
+    store[at + P_ASKED] = room;
+    store[at + P_ASKED + 1] = n + 2 + ((gl_text_n + 3) >> 2);
+  }
+  proc unlink(p: u32) {
+    leave_room(store[p + P_ITEMS]); leave_room(store[p + P_NAMES]); leave_room(store[p + P_PLACES]); leave_room(store[p + P_LINKS]); leave_room(store[p + P_BLOCKS]); leave_room(store[p + P_FEEDBACK]);
+    for i: u32 in P_CODE..P_FEEDBACK + 2 { if i != P_WANTED && i != P_WANTED + 1 { store[p + i] = 0; } }
+    store[p + P_FINE] = 0; store[p + P_ATTRIBUTES] = 0;
+  }
+  fn same_text(a: u32, i: u32, b: u32, j: u32, n: u32) -> u1 {
+    for k: u32 in 0..4096 { if k >= n { return 1; } if byte_of(a, i + k) != byte_of(b, j + k) { return 0; } }
+    return 0;
+  }
+  // Another shader's item of the same way and name, or all ones.
+  fn find_item(h: u32, way: u32, names: u32, name: u32, n: u32) -> u32 {
+    for i: u32 in 0..16384 {
+      if i >= store[h + H_ITEMS + 1] { return 0xFFFFFFFF; }
+      let q: u32 = store[h + H_ITEMS] + i * ITEM;
+      if store[q + I_WAY] == way && store[q + I_NAME + 1] == n { if same_text(store[h + H_NAMES], store[q + I_NAME], names, name, n) == 1 { return q; } }
+    }
+    return 0xFFFFFFFF;
+  }
+  proc refuse(why: u32, h: u32, q: u32) {
+    answer[0] = 0; answer[1] = COULD_NOT + why;
+    gl_text_n = 0;
+    if q != 0 { gl_text_n = least(store[q + I_NAME + 1], TEXT); for k: u32 in 0..TEXT { if k < gl_text_n { gl_text[k] = byte_of(store[h + H_NAMES], store[q + I_NAME] + k); } } }
+  }
+  // A place in gl_code or gl_fixed where n numbers do not meet those of another program.
+  fn free_place(which: u32, count: u32, n: u32, end: u32) -> u32 {
+    var at: u32 = 0;
+    for round: u32 in 0..2 * OBJECTS {
+      var moved: u1 = 0;
+      for o: u32 in 1..OBJECTS {
+        if ob_kind[o] == K_PROGRAM {
+          for k: u32 in 0..2 {
+            let from: u32 = store[ob_at[o] + which + k]; let m: u32 = store[ob_at[o] + count + k];
+            if m != 0 && at < from + m && from < at + n { at = from + m; moved = 1; }
+          }
+        }
+      }
+      if at + n > end { return 0xFFFFFFFF; }
+      if moved == 0 { return at; }
+    }
+    return 0xFFFFFFFF;
+  }
+  proc link_up(o: u32) {
+    let p: u32 = ob_at[o];
+    if store[ob_at[st(S_FEEDBACK)] + X_ON] != 0 && store[ob_at[st(S_FEEDBACK)] + X_PROGRAM] == o { fault(INVALID_OPERATION); return; }
+    unlink(p);
+    answer[0] = 0; answer[1] = 0;
+    gl_text_n = 0;
+    link_number = link_number + 1;
+    store[p + P_NUMBER] = link_number;
+    if store[p] == 0 || store[p + 1] == 0 { refuse(1, 0, 0); return; }
+    let v: u32 = ob_at[store[p]]; let f: u32 = ob_at[store[p + 1]];
+    if store[v + H_FINE] == 0 || store[f + H_FINE] == 0 { refuse(2, 0, 0); return; }
+    if (store[v + H_VERSION] == 300) != (store[f + H_VERSION] == 300) { refuse(3, 0, 0); return; }
+    if store[f + H_VERSION] != 300 && (store[f + H_USES] & ~store[v + H_USES] & (STEADY_PLACE | STEADY_SIZE)) != 0 { refuse(16, 0, 0); return; }
+    let vn: u32 = store[v + H_ITEMS + 1]; let fn_n: u32 = store[f + H_ITEMS + 1];
+    let v_items: u32 = store[v + H_ITEMS]; let f_items: u32 = store[f + H_ITEMS];
+    let v_names: u32 = store[v + H_NAMES]; let f_names: u32 = store[f + H_NAMES];
+    // A structure is the same in both, and so is the kind of thing that a name stands for.
+    for i: u32 in 0..16384 {
+      if i < vn && store[v_items + i * ITEM + I_WAY] == 4 {
+        let q: u32 = v_items + i * ITEM;
+        let alike: u32 = find_item(f, 4, v_names, store[q + I_NAME], store[q + I_NAME + 1]);
+        if alike != 0xFFFFFFFF && store[alike + I_TYPE] != store[q + I_TYPE] { refuse(8, v, q); return; }
+      }
+    }
+    pack(v, 1, 960);
+    if packs == 1 { pack(f, 1, 960); }
+    if packs == 0 { refuse(17, 0, 0); return; }
+    pack(f, 2, 15);
+    if packs == 0 { refuse(6, 0, 0); return; }
+    // What goes from the corners to the dots.
+    take_room(VARYING);
+    store[p + P_LINKS] = room;
+    var links_here: u32 = 0;
+    for i: u32 in 0..16384 {
+      if i < fn_n {
+        let q: u32 = f_items + i * ITEM;
+        if store[q + I_WAY] == 2 {
+          let w: u32 = find_item(v, 3, f_names, store[q + I_NAME], store[q + I_NAME + 1]);
+          if w == 0xFFFFFFFF { if store[q + I_USED] == 1 { refuse(4, f, q); return; } }
+          else {
+            if store[f + H_VERSION] != 300 && (store[w + I_MORE] ^ store[q + I_MORE])[16] == 1 { refuse(16, f, q); return; }
+            if store[w + I_TYPE] != store[q + I_TYPE] || store[w + I_COUNT] != store[q + I_COUNT] || ((store[w + I_MORE] ^ store[q + I_MORE]) & 68) != 0 { refuse(5, f, q); return; }
+            if store[q + I_USED] == 1 {
+              let n: u32 = parts_of(store[q + I_TYPE]) * store[q + I_COUNT];
+              if links_here + n > VARYING { refuse(6, f, q); return; }
+              for k: u32 in 0..VARYING { if k < n { store[store[p + P_LINKS] + links_here + k] = (store[w + I_AT] + k) | ((store[q + I_AT] + k) << 16) | (store[q + I_MORE][2] == 1 ? 0x80000000 : 0); } }
+              links_here = links_here + n;
+            }
+          }
+        }
+      }
+    }
+    store[p + P_LINKS + 1] = links_here;
+    // The items, and their names one after the other.
+    take_room((vn + fn_n) * JOB);
+    store[p + P_ITEMS] = room;
+    let items: u32 = room;
+    let shift: u32 = (store[v + H_NAMES + 1] + 3) & 0xFFFFFFFC;
+    take_room((shift + store[f + H_NAMES + 1] + 3) >> 2);
+    store[p + P_NAMES] = room;
+    if room == 0 || items == 0 && vn + fn_n != 0 { fault(OUT_OF_MEMORY); return; }
+    for k: u32 in 0..STORE { if k < shift >> 2 { store[room + k] = store[v_names + k]; } }
+    for k: u32 in 0..STORE { if k < (store[f + H_NAMES + 1] + 3) >> 2 { store[room + (shift >> 2) + k] = store[f_names + k]; } }
+    link_blocks(p, v, f, shift);
+    if gl_text_n != 0 { answer[0] = 0; answer[1] = COULD_NOT + 18; return; }
+    var n: u32 = 0;
+    var uniforms: u32 = 0;
+    var units: u32 = 0;
+    for i: u32 in 0..32768 {
+      if i < vn + fn_n {
+        let own: u1 = i < vn;
+        let q: u32 = own == 1 ? v_items + i * ITEM : f_items + (i - vn) * ITEM;
+        let other: u32 = store[q + I_WAY] != 1 ? 0xFFFFFFFF : find_item(own == 1 ? f : v, 1, own == 1 ? v_names : f_names, store[q + I_NAME], store[q + I_NAME + 1]);
+        let same: u1 = other != 0xFFFFFFFF;
+        if same == 1 && own == 1 && (store[other + I_TYPE] != store[q + I_TYPE] || store[other + I_COUNT] != store[q + I_COUNT] || ((store[other + I_MORE] ^ store[q + I_MORE]) & 67) != 0 || (store[q + I_BLOCK] == 0) != (store[other + I_BLOCK] == 0)) { refuse(8, v, q); return; }
+        let used: u1 = (store[q + I_USED] == 1 || (same == 1 && store[other + I_USED] == 1));
+        let wanted_way: u1 = store[q + I_WAY] == 1 ? own == 1 || same == 0 : store[q + I_WAY] == (own == 1 ? 2 : 3);
+        if wanted_way == 1 && (used == 1 || store[q + I_WAY] == 3) {
+          let j: u32 = items + n * JOB;
+          store[j + J_WAY] = store[q + I_WAY]; store[j + J_TYPE] = store[q + I_TYPE]; store[j + J_COUNT] = store[q + I_COUNT];
+          store[j + J_CORNERS] = own == 1 ? store[q + I_AT] + 1 : 0;
+          store[j + J_DOTS] = own == 0 ? store[q + I_AT] + 1 : (same == 1 ? store[other + I_AT] + 1 : 0);
+          store[j + J_MORE] = store[q + I_MORE]; store[j + J_NAME] = store[q + I_NAME] + (own == 1 ? 0 : shift); store[j + J_NAME + 1] = store[q + I_NAME + 1]; store[j + J_OFFSET] = store[q + I_OFFSET];
+          store[j + J_PLACE] = 0xFFFFFFFF;
+          if store[q + I_BLOCK] != 0 { store[j + J_BLOCK] = own == 1 ? store[q + I_BLOCK] : block_of[store[q + I_BLOCK]]; }
+          else if store[q + I_WAY] == 1 {
+            store[j + J_PLACE] = uniforms;
+            uniforms = uniforms + store[q + I_COUNT];
+            if store[q + I_TYPE] >= 26 { units = units + store[q + I_COUNT]; }
+          }
+          n = n + 1;
+        }
+      }
+    }
+    store[p + P_ITEMS + 1] = n;
+    if units > UNITS { refuse(9, 0, 0); return; }
+    take_room(uniforms);
+    store[p + P_PLACES] = room; store[p + P_PLACES + 1] = uniforms;
+    for i: u32 in 0..32768 {
+      if i < n {
+        let j: u32 = items + i * JOB;
+        if store[j + J_WAY] == 1 && store[j + J_BLOCK] == 0 { for k: u32 in 0..FIXED { if k < store[j + J_COUNT] { store[room + store[j + J_PLACE] + k] = i | (k << 16); } } }
+      }
+    }
+    place_attributes(p, v, items, n);
+    if answer[1] != 0 { return; }
+    place_outputs(p, f, items, n);
+    if answer[1] != 0 { return; }
+    link_feedback(p, v);
+    if answer[1] != 0 { return; }
+    // Its own steps and numbers.
+    for k: u32 in 0..2 {
+      let h: u32 = k == 0 ? v : f;
+      let c: u32 = free_place(P_CODE, P_CODES, store[h + H_CODE + 1], CODE - SCRATCH);
+      let x: u32 = free_place(P_FIXED, P_FIXED_N, store[h + H_FIXED + 1], FIXED_WORDS - FIXED);
+      if c == 0xFFFFFFFF || x == 0xFFFFFFFF { fault(OUT_OF_MEMORY); refuse(10, 0, 0); return; }
+      store[p + P_CODE + k] = c; store[p + P_CODES + k] = store[h + H_CODE + 1];
+      store[p + P_FIXED + k] = x; store[p + P_FIXED_N + k] = store[h + H_FIXED + 1];
+      store[p + P_USES + k] = store[h + H_USES];
+      for i: u32 in 0..SCRATCH { if i < store[h + H_CODE + 1] { gl_code[c + i] = cat(store[store[h + H_CODE] + i * 2 + 1], store[store[h + H_CODE] + i * 2]); } }
+      for i: u32 in 0..FIXED { if i < store[h + H_FIXED + 1] { gl_fixed[x + i] = store[store[h + H_FIXED] + i]; } }
+    }
+    store[p + P_VERSION] = store[v + H_VERSION];
+    store[p + P_FINE] = 1;
+    answer[0] = 1;
+  }
+  // Whether the variables of a way that shader h uses find room in so many rows of four numbers when they are laid there as GLSL ES 1.00 (appendix A.7) says: the widest first.
+  reg packs: u1;
+  mem taken_row: u4[1024];
+  fn columns_of(t: u32) -> u32 { return t == 17 ? 4 : (t < 17 ? parts_of(t) : (t - 17) % 3 + 2); }
+  fn rows_of(t: u32) -> u32 { return t < 17 ? 1 : (t - 17) / 3 + 2; }
+  fn packing_order(t: u32) -> u32 { return t == 17 ? 1 : (columns_of(t) == 4 ? (t >= 17 ? 0 : 2) : (columns_of(t) == 3 ? (t >= 17 ? 3 : 4) : (columns_of(t) == 2 ? 5 : 6))); }
+  // The first of n rows one after the other in which none of these columns is taken, or the last such place; all ones for none.
+  fn free_rows(mask: u4, n: u32, rows: u32, last: u1) -> u32 {
+    var so_far: u32 = 0;
+    for i: u32 in 0..1024 {
+      if i >= rows { return 0xFFFFFFFF; }
+      let at: u32 = last == 1 ? rows - 1 - i : i;
+      so_far = (taken_row[at] & mask) == 0 ? so_far + 1 : 0;
+      if so_far == n { return last == 1 ? at : at + 1 - n; }
+    }
+    return 0xFFFFFFFF;
+  }
+  proc pack(h: u32, way: u32, rows: u32) {
+    var all: u32 = 0;
+    packs = 1;
+    for i: u32 in 0..16384 {
+      if i < store[h + H_ITEMS + 1] {
+        let q: u32 = store[h + H_ITEMS] + i * ITEM;
+        if store[q + I_WAY] == way && store[q + I_USED] == 1 && store[q + I_BLOCK] == 0 && store[q + I_TYPE] < 26 { all = all + rows_of(store[q + I_TYPE]) * store[q + I_COUNT]; }
+      }
+    }
+    if all <= rows { return; }
+    for i: u32 in 0..1024 { taken_row[i] = 0; }
+    for order: u32 in 0..7 {
+      for i: u32 in 0..16384 {
+        if i < store[h + H_ITEMS + 1] && packs == 1 {
+          let q: u32 = store[h + H_ITEMS] + i * ITEM;
+          let t: u32 = store[q + I_TYPE];
+          if store[q + I_WAY] == way && store[q + I_USED] == 1 && store[q + I_BLOCK] == 0 && t < 26 { if packing_order(t) == order { pack_one(t, rows_of(t) * store[q + I_COUNT], rows); } }
+        }
+      }
+    }
+  }
+  proc pack_one(t: u32, n: u32, rows: u32) {
+    let wide: u32 = columns_of(t);
+    var mask: u4 = wide == 4 ? 15 : (wide == 3 ? 7 : 3);
+    var at: u32 = 0xFFFFFFFF;
+    if wide == 1 {
+      // The column in which the least is free that is enough.
+      var least_free: u32 = 0xFFFFFFFF;
+      for c: u32 in 0..4 {
+        let m: u4 = 4'd1 << c[1:0];
+        let k: u32 = free_rows(m, n, rows, 0);
+        var free: u32 = 0;
+        for i: u32 in 0..1024 { if i < rows && (taken_row[i] & m) == 0 { free = free + 1; } }
+        if k != 0xFFFFFFFF && free < least_free { least_free = free; at = k; mask = m; }
+      }
+    } else {
+      at = free_rows(mask, n, rows, 0);
+      if at == 0xFFFFFFFF && wide == 2 { mask = 12; at = free_rows(mask, n, rows, 1); }
+    }
+    if at == 0xFFFFFFFF { packs = 0; return; }
+    for i: u32 in 0..1024 { if i >= at && i < at + n { taken_row[i] = taken_row[i] | mask; } }
+  }
+  mem block_of: u32[1536];       // for each block of the shader for dots, 1 more than its number in the program
+  proc link_blocks(p: u32, v: u32, f: u32, shift: u32) {
+    let vn: u32 = store[v + H_BLOCKS + 1]; let fn_n: u32 = store[f + H_BLOCKS + 1];
+    if vn + fn_n == 0 { return; }
+    take_room((vn + fn_n) * (HELD + 1));
+    let to: u32 = room;
+    store[p + P_BLOCKS] = room;
+    var n: u32 = 0;
+    for i: u32 in 0..1024 {
+      if i < vn + fn_n {
+        let from: u32 = i < vn ? store[v + H_BLOCKS] + i * HELD : store[f + H_BLOCKS] + (i - vn) * HELD;
+        var at: u32 = n;
+        if i >= vn { for k: u32 in 0..1024 { if k < vn && store[to + k * 5 + 1] == store[from + 1] { if same_text(store[v + H_NAMES], store[to + k * 5], store[f + H_NAMES], store[from], store[from + 1]) == 1 { at = k; } } } }
+        if at == n {
+          store[to + at * 5] = store[from] + (i < vn ? 0 : shift);
+          for k: u32 in 1..HELD { store[to + at * 5 + k] = store[from + k]; }
+          n = n + 1;
+        } else if store[to + at * 5 + C_BYTES] != store[from + C_BYTES] { gl_text_n = 1; }
+        if i >= vn { block_of[i - vn + 1] = at + 1; }
+      }
+    }
+    store[p + P_BLOCKS + 1] = n;
+    if n > BLOCKS { gl_text_n = 1; }
+  }
+  // Attributes: those with a place that the text or the program asked for first, and the others where there is room.
+  proc place_attributes(p: u32, v: u32, items: u32, n: u32) {
+    var used: u32 = 0;
+    // In version 3.00 also those that the shader does not use must not meet.
+    if store[v + H_VERSION] == 300 {
+      for i: u32 in 0..16384 {
+        let q: u32 = store[v + H_ITEMS] + i * ITEM;
+        if i < store[v + H_ITEMS + 1] && store[q + I_WAY] == 2 && starts_gl(store[v + H_NAMES], store[q + I_NAME]) == 0 {
+          let place: u32 = asked_of(p, store[v + H_NAMES], store[q + I_NAME], store[q + I_NAME + 1], store[q + I_MORE]);
+          let wide: u32 = wide_of(store[q + I_TYPE]);
+          if place != 0xFFFFFFFF {
+            let bits: u32 = (32'd1 << wide[4:0]) - 1;
+            if place + wide > ATTRIBUTES || ((used >> place[4:0]) & bits) != 0 { answer[1] = COULD_NOT + 11; return; }
+            used = used | (bits << place[4:0]);
+          }
+        }
+      }
+    }
+    used = 0;
+    for round: u32 in 0..2 {
+      for i: u32 in 0..32768 {
+        if i < n && store[items + i * JOB + J_WAY] == 2 && starts_gl(store[p + P_NAMES], store[items + i * JOB + J_NAME]) == 0 {
+          let j: u32 = items + i * JOB;
+          let t: u32 = store[j + J_TYPE];
+          let wide: u32 = wide_of(t);
+          let bits: u32 = (32'd1 << wide[4:0]) - 1;
+          if round == 0 {
+            let place: u32 = asked_of(p, store[p + P_NAMES], store[j + J_NAME], store[j + J_NAME + 1], store[j + J_MORE]);
+            if place != 0xFFFFFFFF {
+              if place + wide > ATTRIBUTES || ((used >> place[4:0]) & bits) != 0 { answer[1] = COULD_NOT + 11; return; }
+              store[j + J_PLACE] = place;
+              used = used | (bits << place[4:0]);
+            }
+          } else if store[j + J_PLACE] == 0xFFFFFFFF {
+            for k: u32 in 0..ATTRIBUTES { if store[j + J_PLACE] == 0xFFFFFFFF && k + wide <= ATTRIBUTES && ((used >> k[4:0]) & bits) == 0 { store[j + J_PLACE] = k; used = used | (bits << k[4:0]); } }
+            if store[j + J_PLACE] == 0xFFFFFFFF { answer[1] = COULD_NOT + 12; return; }
+          }
+        }
+      }
+    }
+    store[p + P_ATTRIBUTES] = used;
+  }
+  fn wide_of(t: u32) -> u32 { return t < 17 ? 1 : (t - 17) / 3 + 2; }          // how many attributes a type takes
+  fn starts_gl(names: u32, name: u32) -> u1 { return byte_of(names, name) == 103 && byte_of(names, name + 1) == 108 && byte_of(names, name + 2) == 95; }
+  // Where the text or the program puts an attribute, or all ones.
+  fn asked_of(p: u32, names: u32, name: u32, n: u32, more: u32) -> u32 { return more[4] == 1 ? zext(more[15:8], 32) : asked_place(p, names, name, n); }
+  fn asked_place(p: u32, names: u32, name: u32, n: u32) -> u32 {
+    var found: u32 = 0xFFFFFFFF;
+    let list: u32 = store[p + P_ASKED];
+    var at: u32 = 0;
+    for i: u32 in 0..4096 {
+      if at >= store[p + P_ASKED + 1] { return found; }
+      if store[list + at + 1] == n { if same_text(list + at + 2, 0, names, name, n) == 1 { found = store[list + at]; } }
+      at = at + 2 + ((store[list + at + 1] + 3) >> 2);
+    }
+    return found;
+  }
+  proc place_outputs(p: u32, f: u32, items: u32, n: u32) {
+    if store[f + H_VERSION] != 300 {
+      // gl_FragColor is the first colour, and all of them where the shader can draw into several.
+      let uses: u32 = store[f + H_USES];
+      if (uses & USES_COLOUR) != 0 && (uses & USES_DATA) != 0 { answer[1] = COULD_NOT + 13; return; }
+      for i: u32 in 0..8 { if (uses & USES_DATA) != 0 && (i == 0 || (uses & ALL_COLOURS) != 0) { store[p + P_OUTPUTS + i] = CORNER_PLACE - 32 + i * 4 + 1; } }
+      for i: u32 in 0..8 { if (uses & USES_COLOUR) != 0 && (i == 0 || (uses & ALL_COLOURS) != 0) { store[p + P_OUTPUTS + i] = CORNER_PLACE - 36 + 1; } }
+      return;
+    }
+    var many: u32 = 0;
+    for i: u32 in 0..32768 { if i < n && store[items + i * JOB + J_WAY] == 3 { many = many + 1; } }
+    for i: u32 in 0..32768 {
+      if i < n && store[items + i * JOB + J_WAY] == 3 {
+        let j: u32 = items + i * JOB;
+        if store[j + J_MORE][4] == 0 && many > 1 { answer[1] = COULD_NOT + 14; return; }
+        let place: u32 = store[j + J_MORE][4] == 1 ? zext(store[j + J_MORE][15:8], 32) : 0;
+        store[j + J_PLACE] = place;
+        for k: u32 in 0..8 {
+          if k < store[j + J_COUNT] {
+            if place + k >= 8 { answer[1] = COULD_NOT + 14; return; }
+            if store[p + P_OUTPUTS + place + k] != 0 { answer[1] = COULD_NOT + 14; return; }
+            store[p + P_OUTPUTS + place + k] = store[j + J_DOTS] + k * parts_of(store[j + J_TYPE]);
+            store[p + P_KINDS + place + k] = base_type(store[j + J_TYPE]) | (parts_of(store[j + J_TYPE]) << 8);
+          }
+        }
+      }
+    }
+  }
+  proc link_feedback(p: u32, v: u32) {
+    let list: u32 = store[p + P_WANTED];
+    if store[p + P_WANTED + 1] == 0 { return; }
+    take_room(store[p + P_WANTED + 1] * 6);
+    let to: u32 = room;
+    store[p + P_FEEDBACK] = room;
+    var at: u32 = 0;
+    var together: u32 = 0;
+    for i: u32 in 0..256 {
+      if i < store[p + P_WANTED + 1] {
+        var n: u32 = 0;
+        for k: u32 in 0..1024 { if k == n && byte_of(list, at + k) != 0 { n = n + 1; } }
+        var from: u32 = 0;
+        var many: u32 = 0;
+        var kind: u32 = 5;
+        var size: u32 = 1;
+        // An element of an array, a built-in, or a variable.
+        var short: u32 = n;
+        var element: u32 = 0xFFFFFFFF;
+        if n > 3 && byte_of(list, at + n - 1) == 93 {
+          element = 0;
+          var past: u1 = 0;
+          for k: u32 in 0..1024 { if k < n - 1 { let c: u8 = byte_of(list, at + k); if past == 1 { element = element * 10 + zext(c - 48, 32); } if c == 91 { past = 1; short = k; } } }
+        }
+        if n == 11 && byte_of(list, at) == 103 && byte_of(list, at + 2) == 95 && byte_of(list, at + 3) == 80 && byte_of(list, at + 5) == 115 { from = CORNER_PLACE; many = 4; kind = 4; }
+        else if n == 12 && byte_of(list, at) == 103 && byte_of(list, at + 2) == 95 && byte_of(list, at + 3) == 80 { from = CORNER_PLACE + 4; many = 1; kind = 1; }
+        else {
+          let q: u32 = find_item(v, 3, list, at, short);
+          if q == 0xFFFFFFFF { answer[1] = COULD_NOT + 15; return; }
+          kind = store[q + I_TYPE];
+          from = store[q + I_AT] + (element == 0xFFFFFFFF ? 0 : element * parts_of(kind));
+          size = element == 0xFFFFFFFF ? store[q + I_COUNT] : 1;
+          many = parts_of(kind) * size;
+        }
+        for k: u32 in 0..256 { if k < i && store[to + k * 6] == from { answer[1] = COULD_NOT + 15; return; } }
+        let whole_one: u1 = store[p + P_FEEDBACK_MODE] == 0x8C8C;
+        if whole_one == 0 && (i >= 4 || many > 4) { answer[1] = COULD_NOT + 15; return; }
+        store[to + i * 6] = from; store[to + i * 6 + 1] = many; store[to + i * 6 + 2] = whole_one == 1 ? 0 : i; store[to + i * 6 + 3] = whole_one == 1 ? together : 0; store[to + i * 6 + 4] = kind; store[to + i * 6 + 5] = size;
+        together = together + many;
+        at = at + n + 1;
+      }
+    }
+    if together > 64 { answer[1] = COULD_NOT + 15; return; }
+    store[p + P_FEEDBACK + 1] = store[p + P_WANTED + 1];
+  }
+  proc use_program(o: u32) {
+    if o != 0 { if store[ob_at[o] + P_FINE] == 0 { fault(INVALID_OPERATION); return; } }
+    if store[ob_at[st(S_FEEDBACK)] + X_ON] == 1 { fault(INVALID_OPERATION); return; }
+    change(at_context + S_PROGRAM, o);
+  }
+  // Item number i of a way that is used, or all ones.
+  fn active_item(p: u32, way: u32, i: u32) -> u32 {
+    var left: u32 = i;
+    for k: u32 in 0..32768 {
+      if k >= store[p + P_ITEMS + 1] { return 0xFFFFFFFF; }
+      let j: u32 = store[p + P_ITEMS] + k * JOB;
+      if store[j + J_WAY] == way { if left == 0 { return j; } left = left - 1; }
+    }
+    return 0xFFFFFFFF;
+  }
+  fn count_items(p: u32, way: u32) -> u32 {
+    var n: u32 = 0;
+    for k: u32 in 0..32768 { if k >= store[p + P_ITEMS + 1] { return n; } if store[store[p + P_ITEMS] + k * JOB + J_WAY] == way { n = n + 1; } }
+    return n;
+  }
+  proc program_ask(p: u32, name: u32) {
+    match name {
+      0x8B89 => { answer[0] = count_items(p, 2); }
+      0x8B86 => { answer[0] = count_items(p, 1); }
+      0x8A36 => { answer[0] = store[p + P_BLOCKS + 1]; }
+      0x8C83 => { answer[0] = store[p + P_FEEDBACK + 1]; }
+      0x8C7F => { answer[0] = store[p + P_FEEDBACK_MODE]; }
+      0x8B82 => { answer[0] = store[p + P_FINE]; }
+      _ => { answer[0] = ob_dropped[given[0]] == 1 ? 1 : 0; }
+    }
+  }
+  proc tell_name(names: u32, at: u32, n: u32) {
+    gl_text_n = least(n, TEXT);
+    for k: u32 in 0..TEXT { if k >= gl_text_n { return; } gl_text[k] = byte_of(names, at + k); }
+  }
+  // answer: type, size, how long the name is, block or all ones, offset, from an element to the next, from a column to the next, whether the rows of matrices are together, number of the item.
+  proc active(p: u32, way: u32, i: u32) {
+    let j: u32 = active_item(p, way == 0 ? 2 : 1, i);
+    if j == 0xFFFFFFFF { fault(INVALID_VALUE); answer[2] = 0; return; }
+    let t: u32 = store[j + J_TYPE];
+    tell_name(store[p + P_NAMES], store[j + J_NAME], store[j + J_NAME + 1]);
+    answer[0] = type_name(t); answer[1] = store[j + J_COUNT]; answer[2] = gl_text_n;
+    let inside_block: u1 = store[j + J_BLOCK] != 0;
+    answer[3] = store[j + J_BLOCK] - 1; answer[4] = inside_block == 1 ? store[j + J_OFFSET] : 0xFFFFFFFF;
+    answer[5] = inside_block == 0 ? 0xFFFFFFFF : (store[j + J_MORE][6] == 1 ? round_up(plain_bytes(t[7:0], store[j + J_MORE][3]), 16) : 0);
+    answer[6] = inside_block == 0 ? 0xFFFFFFFF : (t >= 17 && t < 26 ? 16 : 0);
+    answer[7] = inside_block == 1 && t >= 17 && t < 26 ? zext(store[j + J_MORE][3], 32) : 0;
+  }
+  proc place_of(p: u32, way: u32) {
+    answer[0] = 0xFFFFFFFF;
+    if store[p + P_FINE] == 0 { fault(INVALID_OPERATION); return; }
+    if way == 3 {
+      for i: u32 in 0..1024 {
+        if i < store[p + P_BLOCKS + 1] {
+          let b: u32 = store[p + P_BLOCKS] + i * 5;
+          if store[b + 1] == gl_text_n { if is_text(store[p + P_NAMES], store[b], gl_text_n) == 1 { answer[0] = i; return; } }
+        }
+      }
+      return;
+    }
+    // `a[3]` is element 3 of a, and `a` its first.
+    var n: u32 = gl_text_n;
+    var element: u32 = 0;
+    var digits: u1 = 0;
+    if n > 3 && gl_text[n - 1] == 93 {
+      var at: u32 = 0;
+      for k: u32 in 0..TEXT { if k < n && gl_text[k] == 91 { at = k; } }
+      for k: u32 in 0..TEXT { if k > at && k < n - 1 { let c: u8 = gl_text[k]; if c < 48 || c > 57 || element > 65535 { return; } element = element * 10 + zext(c - 48, 32); digits = 1; } }
+      if digits == 1 { n = at; }
+    }
+    for i: u32 in 0..32768 {
+      if i >= store[p + P_ITEMS + 1] { return; }
+      let j: u32 = store[p + P_ITEMS] + i * JOB;
+      if store[j + J_WAY] == way + (way == 0 ? 2 : (way == 1 ? 0 : 1)) && store[j + J_BLOCK] == 0 {
+        let is_array: u1 = store[j + J_MORE][6];
+        let own: u32 = store[j + J_NAME + 1] - (is_array == 1 && way == 1 ? 3 : 0);
+        if own == (is_array == 1 ? n : gl_text_n) {
+          if is_text(store[p + P_NAMES], store[j + J_NAME], own) == 1 && element < store[j + J_COUNT] && (is_array == 1 || digits == 0 || own == gl_text_n) {
+            answer[0] = store[j + J_PLACE] + (is_array == 1 ? element : 0);
+            return;
+          }
+        }
+      }
+    }
+  }
+  fn is_text(names: u32, at: u32, n: u32) -> u1 { for k: u32 in 0..TEXT { if k >= n { return 1; } if byte_of(names, at + k) != gl_text[k] { return 0; } } return 1; }
+
+  // ----- uniforms
+
+  // Which constants and uniforms the registers of machines/glsl have: those of a link, but for the numbers from fresh_from to before fresh_to, for each of the two kinds of shaders.
+  mem fetched: u32[2];
+  mem fresh_from: u32[2];
+  mem fresh_to: u32[2];
+  proc put_uniform(p: u32, k: u32, i: u32, v: u32) {
+    gl_fixed[store[p + P_FIXED + k] + i] = v;
+    if fetched[k] == store[p + P_NUMBER] { if i < fresh_from[k] { fresh_from[k] = i; } if i + 1 > fresh_to[k] { fresh_to[k] = i + 1; } }
+  }
+  proc uniform() {
+    let place: u32 = given[0]; let kind: u32 = given[1]; let each: u32 = given[2]; let count: u32 = given[3]; let turned: u1 = given[4] != 0;
+    let o: u32 = st(S_PROGRAM);
+    if o == 0 { fault(INVALID_OPERATION); return; }
+    let p: u32 = ob_at[o];
+    if place >= store[p + P_PLACES + 1] { fault(INVALID_OPERATION); return; }
+    let w: u32 = store[store[p + P_PLACES] + place];
+    let j: u32 = store[p + P_ITEMS] + (w & 0xFFFF) * JOB;
+    let t: u32 = store[j + J_TYPE];
+    let b: u32 = base_type(t);
+    let n: u32 = parts_of(t);
+    let fine: u1 = kind == 3 ? t >= 17 && t < 26 && each == ((t - 17) / 3 + 2) * 8 + (t - 17) % 3 + 2 : (t < 17 && each == n && (b == 3 || b == kind)) || (t >= 26 && kind == 1 && each == 1);
+    if fine == 0 || (count > 1 && store[j + J_MORE][6] == 0) { fault(INVALID_OPERATION); return; }
+    let from: u32 = w >> 16;
+    let rows: u32 = (t - 17) % 3 + 2; let columns: u32 = (t - 17) / 3 + 2;
+    if t >= 26 { for i: u32 in 0..64 { if i < count && given[5 + i] >= UNITS { fault(INVALID_VALUE); return; } } }
+    for e: u32 in 0..FIXED {
+      if e >= count || from + e >= store[j + J_COUNT] { return; }
+      for i: u32 in 0..16 {
+        if i < n {
+          var v: u32 = given[5 + e * n + (turned == 1 ? i % rows * columns + i / rows : i)];
+          if b == 3 { v = kind == 0 ? (v[30:0] != 0 ? 1 : 0) : (v != 0 ? 1 : 0); }
+          let at: u32 = (from + e) * n + i;
+          if store[j + J_CORNERS] != 0 { put_uniform(p, 0, store[j + J_CORNERS] - 1 + at, v); }
+          if store[j + J_DOTS] != 0 { put_uniform(p, 1, store[j + J_DOTS] - 1 + at, v); }
+        }
+      }
+    }
+  }
+  proc uniform_ask(p: u32, place: u32) {
+    if place >= store[p + P_PLACES + 1] { fault(INVALID_OPERATION); answer[0] = 0; return; }
+    let w: u32 = store[store[p + P_PLACES] + place];
+    let j: u32 = store[p + P_ITEMS] + (w & 0xFFFF) * JOB;
+    let k: u32 = store[j + J_CORNERS] != 0 ? 0 : 1;
+    let n: u32 = parts_of(store[j + J_TYPE]);
+    answer[0] = type_name(store[j + J_TYPE]);
+    for i: u32 in 0..16 { if i < n { answer[1 + i] = gl_fixed[store[p + P_FIXED + k] + store[j + J_CORNERS + k] - 1 + (w >> 16) * n + i]; } }
+  }
+  // The numbers of the blocks of uniforms are read from their buffers before each draw.
+  proc read_blocks(p: u32) {
+    if store[p + P_BLOCKS + 1] == 0 { return; }
+    for i: u32 in 0..1024 {
+      if i < store[p + P_BLOCKS + 1] {
+        let b: u32 = store[p + P_BLOCKS] + i * 5;
+        let s: u32 = S_BLOCKS + store[b + 4] * 3;
+        if st(s) == 0 { fault(INVALID_OPERATION); return; }
+        let whole: u32 = store[ob_at[st(s)] + B_SIZE];
+        let size: u32 = st(s + 2) == 0 ? whole - st(s + 1) : st(s + 2);
+        if st(s + 1) > whole || size > whole - st(s + 1) || size < store[b + C_BYTES] { fault(INVALID_OPERATION); return; }
+      }
+    }
+    for i: u32 in 0..32768 {
+      if i >= store[p + P_ITEMS + 1] { return; }
+      let j: u32 = store[p + P_ITEMS] + i * JOB;
+      if store[j + J_BLOCK] != 0 {
+        let s: u32 = S_BLOCKS + store[store[p + P_BLOCKS] + (store[j + J_BLOCK] - 1) * 5 + 4] * 3;
+        let at: u32 = store[ob_at[st(s)] + B_AT] + ((st(s + 1) + store[j + J_OFFSET]) >> 2);
+        let t: u32 = store[j + J_TYPE];
+        let turned: u1 = store[j + J_MORE][3];
+        let n: u32 = parts_of(t);
+        let step: u32 = store[j + J_MORE][6] == 1 ? round_up(plain_bytes(t[7:0], turned), 16) >> 2 : 0;
+        let rows: u32 = t >= 17 && t < 26 ? (t - 17) % 3 + 2 : 4;
+        for e: u32 in 0..FIXED {
+          if e < store[j + J_COUNT] {
+            for c: u32 in 0..16 {
+              if c < n {
+                var v: u32 = store[at + e * step + (turned == 1 && t >= 17 ? c % rows * 4 + c / rows : c / rows * 4 + c % rows)];
+                if base_type(t) == 3 { v = v != 0 ? 1 : 0; }
+                for k: u32 in 0..2 {
+                  if store[j + J_CORNERS + k] != 0 { let q: u32 = store[j + J_CORNERS + k] - 1 + e * n + c; if gl_fixed[store[p + P_FIXED + k] + q] != v { put_uniform(p, k, q, v); } }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  const VARYING: u32 = 64;
+
+  proc do_programs() {
+    let a: u32 = given[0]; let b: u32 = given[1];
+    match call {
+      SHADER_TEXT => { shader_text(a); }
+      COMPILE => { compile(a); }
+      JOIN => { join(a, b, 0); }
+      PART => { join(a, b, 1); }
+      NAME_PLACE => { name_place(a, b); }
+      LINK => { link_up(a); }
+      USE_PROGRAM => { use_program(a); }
+      PROGRAM_ASK => { program_ask(ob_at[a], b); }
+      ACTIVE => { active(ob_at[a], b, given[2]); }
+      PLACE_OF => { place_of(ob_at[a], b); }
+      UNIFORM => { uniform(); }
+      UNIFORM_ASK => { uniform_ask(ob_at[a], b); }
+      DRAW => { begin_draw(0); }
+      DRAW_INDEXED => { begin_draw(1); }
+      _ => { if a == 0 { new_picture(); } }
+    }
+  }
+}
+
+const VECTOR_NAMES: u32[17] = [0, 0x1406, 0x8B50, 0x8B51, 0x8B52, 0x1404, 0x8B53, 0x8B54, 0x8B55, 0x1405, 0x8DC6, 0x8DC7, 0x8DC8, 0x8B56, 0x8B57, 0x8B58, 0x8B59];
+const MATRIX_NAMES: u32[9] = [0x8B5A, 0x8B65, 0x8B66, 0x8B67, 0x8B5B, 0x8B68, 0x8B69, 0x8B6A, 0x8B5C];
+const SAMPLER_NAMES: u32[16] = [0x8B5E, 0x8B5F, 0x8B60, 0x8DC1, 0x8B62, 0x8DC4, 0x8DC5, 0x8B5E, 0x8DCA, 0x8DCB, 0x8DCC, 0x8DCF, 0x8DD2, 0x8DD3, 0x8DD4, 0x8DD7];
