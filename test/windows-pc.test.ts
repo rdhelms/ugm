@@ -225,6 +225,32 @@ test('Windows PC: what Direct3D 7 draws comes to the screen that DirectDraw has,
   assert.deepEqual([colour(f, 2, 2), colour(f, 46, 46), colour(f, 2, 46), colour(f, 22, 26), colour(f, 26, 26)], ['0000ff', '0000ff', 'ff0000', 'ff0000', '0000ff']);
 });
 
+test('Windows PC: the computer rests while a program only looks at a place in memory, and not while its loop also writes', async () => {
+  const s = await running(windowed((p, paint) => {
+    const [first, second, passes] = [p.space(4), p.space(4), p.space(4)];
+    const comes = p.routine(0x8B, 0x44, 0x24, 0x0C, 0xC6, 0x00, 1, 0xC2, 0x14, 0);                 // writes 1 to where its third argument says
+    const looks = p.routine(0x8B, 0x44, 0x24, 4, 0x8A, 0x08, 0x84, 0xC9, 0x74, 0xFA, 0xC2, 4, 0);  // reads that place until it is not 0
+    const counts = p.routine(0x8B, 0x44, 0x24, 4, 0x8B, 0x54, 0x24, 8, 0xFF, 0x02, 0x8A, 0x08, 0x84, 0xC9, 0x74, 0xF8, 0xC2, 8, 0); // counts its readings
+    for (const [colour, routine, place] of [[0x0000FF, looks, first], [0x00FF00, counts, second]]) {
+      paint(colour);
+      p.call('timeSetEvent', 200, 0, { at: comes }, place, 0);
+      p.call(routine, place, ...(routine === counts ? [passes] : []));
+    }
+    paint({ at: passes });
+  }));
+  // Of the ticks in which the window has this colour, how many in 100 the computer rests.
+  const rests = (of: string): number => {
+    let [n, resting, seen] = [0, 0, ''];
+    for (let i = 0; i < 1000 && seen !== of; i++) seen = colour(last(s.run(SECOND / 100)) ?? { rgba: new Uint8Array(4), width: 1 }, 0, 0);
+    for (; n < 100; n++) { s.run(3203); if (s.machine.reg('rest_n') !== 0n) resting++; }
+    return resting;
+  };
+  assert.ok(rests('ff0000') > 90);
+  assert.equal(rests('00ff00'), 0);
+  const f = last(s.run(SECOND / 2));
+  assert.ok(Number.parseInt(colour(f, 0, 0).slice(4), 16) >= 4, colour(f, 0, 0)); // 4 * 65536 readings or more in 200 ms
+});
+
 test('Windows PC: a program that cannot go on says why, and one that ended says so', async () => {
   const said = async (more: (p: Program) => void): Promise<string> => {
     const p = new Program(new Map([...known, ['Anything', 'NOWHERE']]));
