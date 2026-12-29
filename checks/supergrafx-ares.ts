@@ -115,8 +115,9 @@ last: st0 #5
 ${put('$0c00')} jmp forever
 ${RECORD}`, { regs: [[5, on[0]]], second: { regs: [[5, on[1]]] } });
 
+// Each bank in turn at 4000-5FFF, and eight writes there: what lies from 6000 on is chance at power-on.
 const ram: Card = {
-  code: `${vpc([0x11, 0x11])}${times(4, (k) => ` lda #$${(0xf8 + k).toString(16)}\n tam #$04\n${times(9, (j) => ` lda #${(37 * k + 11 * j + 5) & 0xff}\n sta ${hex(0x4300 + 0x3a1 * j + k)}\n`)}`)} jmp forever\n`,
+  code: `${vpc([0x11, 0x11])}${times(4, (k) => ` lda #$${(0xf8 + k).toString(16)}\n tam #$04\n${times(8, (j) => ` lda #${(37 * k + 11 * j + 5) & 0xff}\n sta ${hex(0x4300 + 0x3a1 * j + k)}\n`)}`)} jmp forever\n`,
 };
 
 // The windows' widths and the settings, changed by the first controller's line interrupts.
