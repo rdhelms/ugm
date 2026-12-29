@@ -98,3 +98,41 @@ test('web page: a program of an archive reaches the files beside it, and nothing
   assert.deepEqual(printed().split('\n').sort(), ['3', 'TypeError', 'part']);
 });
 
+test('web page: WebGL draws where a program of the page says, over what is behind it', () => {
+  const { s, printed } = page(bytes(html(`
+    const c = document.getElementById('c'), g = c.getContext('webgl'), P = g.createProgram();
+    const add = (kind, text) => { const o = g.createShader(kind); g.shaderSource(o, text); g.compileShader(o); g.attachShader(P, o); };
+    add(g.VERTEX_SHADER, 'attribute vec2 at; varying vec2 v; void main() { v = at; gl_Position = vec4(at, 0, 1); }');
+    add(g.FRAGMENT_SHADER, 'precision mediump float; varying vec2 v; uniform vec3 colour; void main() { if (v.x > 0.5) discard; gl_FragColor = vec4(colour * (v.y < 0.0 ? 1.0 : 0.2), 1); }');
+    g.linkProgram(P);
+    g.useProgram(P);
+    g.bindBuffer(g.ARRAY_BUFFER, g.createBuffer());
+    g.bufferData(g.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), g.STATIC_DRAW);
+    g.enableVertexAttribArray(0);
+    g.vertexAttribPointer(0, 2, g.FLOAT, false, 0, 0);
+    g.uniform3f(g.getUniformLocation(P, 'colour'), 1, 0.4, 0);
+    g.drawArrays(g.TRIANGLE_STRIP, 0, 4);
+    const dot = (x, y) => { const d = new Uint8Array(4); g.readPixels(x, y, 1, 1, g.RGBA, g.UNSIGNED_BYTE, d); return d.join(); };
+    console.log(dot(10, 10), dot(10, 90), dot(90, 10), g.getError());`,
+  '<body style="background: #0000ff"><canvas id="c" width="100" height="100" style="display: block"></canvas>')));
+  const { frames } = s.run(500 * MS);
+  assert.equal(printed(), '255,102,0,255 51,20,0,255 0,0,0,0 0');
+  const picture = frames.at(-1)!;
+  const at = (x: number, y: number): string => [...picture.rgba.subarray((y * picture.width + x) * 4, (y * picture.width + x) * 4 + 3)].join();
+  assert.deepEqual([at(10, 90), at(10, 10), at(90, 90), at(200, 50)], ['255,102,0', '51,20,0', '0,0,255', '0,0,255']); // a canvas's rows are counted from its top, and WebGL's from its bottom
+});
+
+test('web page: a program given to eval sees the names of the function that gives it', () => {
+  const { s, printed } = page(bytes(html("const f = n => { let m = 2; eval('m += n; var k = m * 2'); return [m, k]; }; console.log(f(3).join()); const elsewhere = eval; console.log(elsewhere('typeof f + typeof m'));")));
+  s.run(300 * MS);
+  assert.deepEqual(printed().split('\n'), ['5,10', 'functionundefined']);
+});
+
+test('web page: a page goes on to another page of its archive', () => {
+  const { s, printed } = page(zip([
+    { name: 'index.html', bytes: bytes("<script>console.log('first'); setTimeout(() => { location.href = 'sub/next.html?n=2'; }, 50);</script>") },
+    { name: 'sub/next.html', bytes: bytes("<script>console.log('next', location.search, typeof first); console.log(Number.isInteger(Date.now()));</script>") },
+  ]));
+  s.run(600 * MS);
+  assert.deepEqual(printed().split('\n'), ['first', 'next ?n=2 undefined', 'true']);
+});

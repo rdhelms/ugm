@@ -19,7 +19,7 @@ import { unitsOfRun } from './singlestep.ts';
 export type Files = { name: string; bytes: Uint8Array }[];
 
 const PARTS = ['webassembly/float', 'lua/elementary', 'lua/library', 'lua/pico8', 'lua/luajit', 'lua/lua', 'deflate/inflate', 'png/png', 'jpeg/jpeg',
-  'truetype/truetype', 'truetype/hinting', 'mp3/mp3', 'fourier/fourier', 'vorbis/vorbis', 'glsl/words', 'glsl/arithmetic', 'glsl/text', 'glsl/compile', 'glsl/glsl',
+  'truetype/truetype', 'truetype/hinting', 'mp3/mp3', 'fourier/fourier', 'vorbis/vorbis', 'glsl/words', 'glsl/arithmetic', 'glsl/text', 'glsl/compile', 'glsl/looking', 'glsl/glsl',
   ...['graphics', 'letters', 'library', 'library-boot', 'library-files', 'library-graphics', 'library-misc', 'library-particles', 'library-shader', 'library-sound', 'library-start', 'library-text', 'love', 'numbers', 'shading', 'shapes', 'sound', 'vera']
     .map((f) => `love/${f}`)];
 const loveDesign = async (env: CheckEnv): Promise<Design> =>

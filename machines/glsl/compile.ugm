@@ -1,19 +1,25 @@
 // The tokens become steps for run.ugm. Every value is held in registers of 32 bits, one for each of its parts. A function has no code of its own: where it is called,
 // its body is read again and its steps are put there, which GLSL allows because no function calls itself.
 
-extend glsl {
-  // ----- types: 0 void, 1 to 16 numbers and vectors of 1 to 4 parts (float, int, uint, bool), 17 to 25 matrices, 26 to 33 samplers, from 40 on structures and arrays
+// gl_, webgl_ and _webgl_, with which names of a program may not begin.
+const RESERVED_NAMES: u8[10] = ["gl_", "_webgl_"];
 
-  const FLOAT: u8 = 1; const INT: u8 = 5; const UINT: u8 = 9; const BOOL: u8 = 13; const MATRIX: u8 = 17; const SAMPLER: u8 = 26; const MORE: u8 = 40;
+extend glsl {
+  // ----- types: 0 void, 1 to 16 numbers and vectors of 1 to 4 parts (float, int, uint, bool), 17 to 25 matrices, 26 to 41 samplers, from 64 on structures and arrays
+
+  const FLOAT: u8 = 1; const INT: u8 = 5; const UINT: u8 = 9; const BOOL: u8 = 13; const MATRIX: u8 = 17; const SAMPLER: u8 = 26; const MORE: u8 = 64;
   mem more_size: u16[256];       // how many parts it has
   mem more_of: u8[256];          // an array: the type of its elements; a structure: 0
   mem more_n: u16[256];          // how many elements or members
   mem more_first: u16[256];      // a structure's first member
+  mem more_deep: u3[256];        // how many structures lie in one another
+  mem more_holds: u3[256];       // bit 0 an array, bit 1 a sampler; bit 2 it is a block of uniforms, whose name has no value
   mem more_open: u1[256];        // an array whose number of elements its first value tells
   reg types: u8;
   mem member_name: u16[1024];
   mem member_type: u8[1024];
   mem member_at: u16[1024];
+  mem member_more: u32[1024];    // as symbol_more
   reg members: u16;
   fn base_of(t: u8) -> u3 { return t >= FLOAT && t < MATRIX ? ((t - 1) >> 2)[2:0] : (t >= MATRIX && t < SAMPLER ? 0 : 4); }     // 0 float, 1 int, 2 uint, 3 bool, 4 none
   fn is_vector(t: u8) -> u1 { return t >= FLOAT && t < MATRIX; }
@@ -28,15 +34,18 @@ extend glsl {
     if t >= MATRIX { return columns(t) * rows(t); }
     return t == 0 ? 0 : zext((t - 1)[1:0], 16) + 1;
   }
-  fn type_of_word(w: u32) -> u8 { return w >= W_MAT2 && w <= W_MAT4 ? MATRIX + (w - W_MAT2)[7:0] * 4 : (w <= W_SAMPLER1_D ? w[7:0] - 1 : 255); }
+  fn type_of_word(w: u32) -> u8 { return w >= GLW_MAT2 && w <= GLW_MAT4 ? MATRIX + (w - GLW_MAT2)[7:0] * 4 : (w <= GLW_SAMPLER1_D ? w[7:0] - 1 : (w >= GLW_ISAMPLER2_D && w <= GLW_USAMPLER2_DARRAY ? 34 + (w - GLW_ISAMPLER2_D)[7:0] : 255)); }
+  fn is_native(w: u32) -> u1 { return (w >= GLW_TEXTURE2_D && w <= GLW_TRANSPOSE) || (w >= GLW_TEXTURE2_DLOD_EXT && w <= GLW_TEXTURE_PROJ_GRAD_OFFSET); }
   proc array_of(t: u8, n: u16) {           // its type goes to `got_type`
-    for i: u8 in 0..216 {
+    if strict() == 1 && is_own == 1 && t >= MORE && more_of[t] != 0 { fail(OTHER_TYPE); return; }          // arrays of arrays came with GLSL ES 3.10
+    for i: u8 in 0..192 {
       let k: u8 = MORE + i;
       if k == types {
         if types == 255 { fail(TOO_LONG); return; }
         let whole: u32 = zext(size_of(t), 32) * zext(n, 32);
         if whole > 8192 { fail(TOO_LONG); return; }
         more_of[k] = t; more_n[k] = n; more_size[k] = whole[15:0]; more_open[k] = n == 0;
+        more_deep[k] = depth_of(t); more_holds[k] = holds(t) | 1;
         types = types + 1;
         got_type = k;
         return;
@@ -45,6 +54,10 @@ extend glsl {
     }
   }
   reg got_type: u8;
+  fn depth_of(t: u8) -> u3 { return t >= MORE ? more_deep[t] : 0; }
+  fn holds(t: u8) -> u3 { return t >= MORE ? more_holds[t] : (t >= SAMPLER ? 2 : 0); }
+  // GLSL ES neither gives nor compares values that hold samplers, and in version 1.00 none that hold arrays.
+  fn is_fixed(t: u8) -> u1 { return strict() == 1 && (holds(t)[1] == 1 || (version < 300 && holds(t)[0] == 1)); }
 
   // ----- names of variables, functions and structures
 
@@ -58,16 +71,19 @@ extend glsl {
   mem symbol_body: u32[SYMBOLS]; // the token after the { of a function; 0 it has none yet
   mem symbol_way: u8[SYMBOLS];   // CONSTANT to OUTPUT
   mem symbol_used: u1[SYMBOLS];
+  mem symbol_more: u32[SYMBOLS]; // what was said of a variable: 1..0 how precise it is (1 lowp, 2 mediump, 3 highp), 2 flat, 3 its matrices lie row after row, 4 the number in 15..8 is its location,
+                                 // 5 it is a part of a block of uniforms, 16 it is invariant
   mem symbol_frame: u16[SYMBOLS];          // the call of a function that it belongs to; 0 it can be seen by all
   mem symbol_before: u16[SYMBOLS];         // the symbol of the same name that this one hides
   const CONSTANT: u8 = 1; const UNIFORM: u8 = 2; const INPUT: u8 = 4; const OUTPUT: u8 = 8;
+  const LOCKED: u8 = 16;         // it counts the rounds of a loop whose body is read
   mem latest: u16[NAMES];
   reg symbols: u16;
   reg frame: u16;
   reg frames: u16;
   mem take_type: u8[2048];
   mem take_name: u16[2048];
-  mem take_way: u2[2048];        // 1 in, 2 out, 3 both
+  mem take_way: u2[2048];        // 0 in and constant, 1 in, 2 out, 3 both
   reg takes: u16;
   fn find_symbol(n: u32) -> u16 {
     var s: u16 = latest[n];
@@ -80,11 +96,20 @@ extend glsl {
   proc new_symbol(what: u8, n: u32, t: u8, at: u16, way: u8) {
     if zext(symbols, 32) == SYMBOLS { fail(TOO_LONG); return; }
     let s: u16 = symbols;
-    symbol_what[s] = what; symbol_name[s] = n[15:0]; symbol_type[s] = t; symbol_at[s] = at; symbol_way[s] = way; symbol_used[s] = 0; symbol_n[s] = 0; symbol_body[s] = 0;
+    if n != 0 && is_es == 1 && is_own == 1 && latest[n] >= scope() && latest[n] != 0 {
+      if !(what == FUNCTION && symbol_what[latest[n]] == FUNCTION) { fail(DECLARED_TWICE); wrong = n[15:0]; return; }
+    }
+    symbol_what[s] = what; symbol_name[s] = n[15:0]; symbol_type[s] = t; symbol_at[s] = at; symbol_way[s] = way; symbol_used[s] = 0; symbol_n[s] = 0; symbol_body[s] = 0; symbol_more[s] = 0;
     symbol_frame[s] = frame;
     symbol_before[s] = latest[n];
     latest[n] = s;
     symbols = s + 1;
+  }
+  // The first symbol of the block under way. What a for declares is in the same block as the variables of its body.
+  fn scope() -> u16 {
+    if blocks == 0 { return own_symbols; }
+    let b: u8 = blocks - 1;
+    return block_symbols[block_what[b] == BLOCK && b != 0 && block_what[b - 1] == FOR_BLOCK ? b - 1 : b];
   }
   proc forget_symbols(from: u16) {
     for i: u16 in 0..4095 {
@@ -110,11 +135,11 @@ extend glsl {
   proc take_fixed(n: u16, is_constant: u1) {
     got = fixed_n;
     if zext(fixed_n, 32) + zext(n, 32) > FIXED { fail(TOO_LONG); return; }
-    for i: u16 in 0..1024 { if i < n { fixed_known[fixed_n + i] = is_constant; fixed[fixed_at + zext(fixed_n + i, 32)] = 0; } }
+    for i: u16 in 0..FIXED { if i < n { fixed_known[fixed_n + i] = is_constant; fixed[fixed_at + zext(fixed_n + i, 32)] = 0; } }
     fixed_n = fixed_n + n;
   }
   proc number(v: u32) {          // the register of a constant
-    for i: u16 in 0..1024 {
+    for i: u16 in 0..FIXED {
       if i == fixed_n { take_fixed(1, 1); fixed[fixed_at + zext(i, 32)] = v; got = i; return; }
       if fixed_known[i] == 1 && fixed[fixed_at + zext(i, 32)] == v { got = i; return; }
     }
@@ -136,12 +161,12 @@ extend glsl {
   proc calculate(o: u8, a: u16, b: u16, c: u16) {
     if is_known(a) == 1 && is_known(b) == 1 && is_known(c) == 1 && o != O_DFDX && o != O_DFDY && o != O_FWIDTH {
       let s: u32 = REGISTERS - 8;
-      r[(s + 1) * LANES] = known(a); r[(s + 2) * LANES] = known(b); r[(s + 3) * LANES] = known(c);
+      r[bank + (s + 1) * LANES] = known(a); r[bank + (s + 2) * LANES] = known(b); r[bank + (s + 3) * LANES] = known(c);
       let before: u32 = lanes;
       lanes = 1;
       each(o, s, s + 1, s + 2, s + 3);
       lanes = before;
-      number(r[s * LANES]);
+      number(r[bank + s * LANES]);
       return;
     }
     take(1);
@@ -236,6 +261,14 @@ extend glsl {
     value_type[v] = vector_of(to, size_of(t));
     value_left[v] = 0;
   }
+  // The program is in GLSL ES, and what is read is a part of it: no whole number becomes a float by itself, and what else that language forbids.
+  fn strict() -> u1 { return is_es == 1 && token_at >= own_tokens; }
+  // GLSL ES has no conversions but those that a program asks for.
+  proc suit(v: u9, to: u3) {
+    if strict() == 1 && base_of(value_type[v]) != to { fail(OTHER_TYPE); return; }
+    convert_all(v, to);
+  }
+  proc suit_condition(v: u9) { if strict() == 1 && value_type[v] != BOOL { fail(OTHER_TYPE); return; } suit(v, 3); }
   proc single(o: u8, a: u16, b: u16) { number(0); let zero: u16 = got; calculate(o, a, b, zero); }
 
   // ----- a op b
@@ -277,15 +310,25 @@ extend glsl {
     let y: u9 = values - 1;
     load(x);
     load(y);
+    if strict() == 1 && version < 300 && (s == 37 || s == 316 || s == 318 || s == 38 || s == 94 || s == 124) { fail(OTHER_TYPE); return; }
     if s == 189 || s == 161 { same_or_other(x, y, s == 161); return; }
     if s != 316 && s != 318 {
-      if base_of(value_type[x]) == 0 || base_of(value_type[y]) == 0 { convert_all(x, 0); convert_all(y, 0); }
+      if base_of(value_type[x]) == 0 || base_of(value_type[y]) == 0 { suit(x, 0); suit(y, 0); }
+      else if strict() == 1 && base_of(value_type[x]) != base_of(value_type[y]) { fail(OTHER_TYPE); return; }
       else if base_of(value_type[x]) == 2 || base_of(value_type[y]) == 2 { convert_all(x, 2); convert_all(y, 2); }
     }
     let tx: u8 = value_type[x];
     let ty: u8 = value_type[y];
     let b: u3 = base_of(tx);
     if b == 4 || base_of(ty) == 4 { fail(OTHER_TYPE); return; }
+    if strict() == 1 {
+      let of_bits: u1 = s == 37 || s == 316 || s == 318 || s == 38 || s == 94 || s == 124;
+      let one: u1 = size_of(tx) == 1 && size_of(ty) == 1;
+      if (b == 3) != (s == 350) || (of_bits == 1 && (b == 0 || base_of(ty) == 0 || base_of(ty) == 3)) { fail(OTHER_TYPE); return; }
+      if (s == 60 || s == 62 || s == 188 || s == 190 || s == 350) && one == 0 { fail(OTHER_TYPE); return; }
+      if (s == 316 || s == 318) && size_of(ty) != 1 && size_of(tx) != size_of(ty) { fail(OTHER_TYPE); return; }
+      if tx != ty && size_of(tx) != 1 && size_of(ty) != 1 && s != 42 && s != 316 && s != 318 { fail(OTHER_TYPE); return; }
+    }
     if s == 42 && (is_matrix(tx) == 1 || is_matrix(ty) == 1) && size_of(tx) != 1 && size_of(ty) != 1 {
       var t: u8 = 0;
       if is_matrix(tx) == 1 && is_matrix(ty) == 1 {
@@ -325,10 +368,12 @@ extend glsl {
     push_new(s == 60 || s == 62 || s == 188 || s == 190 ? BOOL : (nx >= ny ? tx : ty));
   }
   proc same_or_other(x: u9, y: u9, other: u1) {
-    if base_of(value_type[x]) != base_of(value_type[y]) { convert_all(x, 0); convert_all(y, 0); }
+    if base_of(value_type[x]) != base_of(value_type[y]) { suit(x, 0); suit(y, 0); }
     let t: u8 = value_type[x];
+    if strict() == 1 && (t != value_type[y] || is_fixed(t) == 1) { fail(OTHER_TYPE); return; }
     if size_of(t) != size_of(value_type[y]) || size_of(t) == 0 { fail(OTHER_TYPE); return; }
     let floats: u1 = base_of(t) == 0 || (t >= MORE && (more_of[t] == 0 || base_of(more_of[t]) == 0));
+    if size_of(t) == 1 && other == 1 { single(floats == 1 ? O_NE : O_INE, of(x, 0), of(y, 0)); let one: u16 = got; drop(2); push_run(BOOL, one); return; }
     single(floats == 1 ? O_EQ : O_IEQ, of(x, 0), of(y, 0));
     var all: u16 = got;
     for i: u16 in 1..256 {
@@ -347,14 +392,17 @@ extend glsl {
     let y: u9 = values - 1;
     load(y);
     if value_left[x] == 0 { fail(NOT_A_VARIABLE); return; }
+    if is_first_of_all() == 1 { fail(WRONG_PLACE); return; }
     let t: u8 = value_type[x];
-    if base_of(t) != base_of(value_type[y]) && is_vector(t) == 1 { convert_all(y, base_of(t)); }
-    if value_type[y] != t && !(t >= MORE && size_of(t) == size_of(value_type[y])) { fail(OTHER_TYPE); return; }
+    if is_fixed(t) == 1 && taking == 0 { fail(OTHER_TYPE); return; }
+    if base_of(t) != base_of(value_type[y]) && is_vector(t) == 1 { suit(y, base_of(t)); }
+    if value_type[y] != t && !(t >= MORE && size_of(t) == size_of(value_type[y]) && (strict() == 0 || more_of[t] != 0)) { fail(OTHER_TYPE); return; }
     move_value(x, y);
     value_target[x] = 0;
     value_left[x] = 0;
     drop(1);
   }
+  reg taking: u1;                // the value comes from a function's `out`, which may hold arrays
   proc move_value(x: u9, y: u9) {
     let n: u16 = size_of(value_type[x]);
     let m: u16 = value_moves[x];
@@ -400,8 +448,9 @@ extend glsl {
     let t: u8 = value_type[v];
     if t >= MORE {
       if more_of[t] != 0 {
-        if n != W_LENGTH { fail(UNKNOWN_NAME); return; }
+        if n != GLW_LENGTH { fail(UNKNOWN_NAME); return; }
         token_at = token_at + 2;
+        varies = varied;
         drop(1);
         number(zext(more_n[t], 32));
         push_run(INT, got);
@@ -466,6 +515,7 @@ extend glsl {
       value_type[v] = u;
       return;
     }
+    if strict() == 1 && version >= 300 && holds(t)[1] == 1 { fail(WRONG_PLACE); return; }
     // Which one is known only when the program runs: a number beyond the last one stands for that, and one below 0 for the first.
     number(zext(n - 1, 32));
     let last: u16 = got;
@@ -497,7 +547,8 @@ extend glsl {
     let n: u16 = size_of(t);
     let given: u9 = values - from;
     if given == 0 { fail(OTHER_NUMBER); return; }
-    for i: u9 in 0..511 { if i < given { load(from + i); } }
+    for i: u9 in 0..511 { if i < given { load(from + i); if strict() == 1 && t < MORE && (value_type[from + i] >= SAMPLER || value_type[from + i] == 0) { fail(OTHER_TYPE); return; } } }
+    if strict() == 1 && t >= SAMPLER && t < MORE { fail(OTHER_TYPE); return; }
     if t >= MORE {
       // An array or a structure: each value becomes an element or a member.
       if more_of[t] != 0 && more_open[t] == 1 { array_of(more_of[t], zext(given, 16)); construct_more(got_type, from); return; }
@@ -528,6 +579,16 @@ extend glsl {
       return;
     }
     var at: u16 = 0;
+    if strict() == 1 {
+      // Each value has to give a part, and a matrix is not made of a matrix and something else.
+      var parts_n: u16 = 0;
+      for i: u9 in 0..511 {
+        if i < given {
+          if parts_n >= n || (is_matrix(t) == 1 && is_matrix(value_type[from + i]) == 1) { fail(OTHER_NUMBER); return; }
+          parts_n = parts_n + size_of(value_type[from + i]);
+        }
+      }
+    }
     for i: u9 in 0..16 { for j: u16 in 0..16 {
       if from + i < values && j < size_of(value_type[from + i]) && at < n {
         convert(of(from + i, j), base_of(value_type[from + i]), b);
@@ -547,7 +608,7 @@ extend glsl {
         let want: u8 = more_of[t] != 0 ? more_of[t] : member_type[more_first[t] + zext(i, 16)];
         if value_type[from + i] != want {
           if is_vector(want) == 0 || is_vector(value_type[from + i]) == 0 || size_of(want) != size_of(value_type[from + i]) { fail(OTHER_TYPE); return; }
-          convert_all(from + i, base_of(want));
+          suit(from + i, base_of(want));
         }
       }
     }
@@ -560,17 +621,69 @@ extend glsl {
 
   // ----- functions of GLSL's own
 
+  // mix and smoothstep, whose values are of type `u`.
+  proc native_between(w: u32, from: u9, given: u9, u: u8, n: u16) {
+    let x: u9 = from;
+    let y: u9 = from + 1;
+    let z: u9 = from + 2;
+    if given != 3 { fail(OTHER_NUMBER); return; }
+    let m: u16 = w == GLW_MIX ? n : size_of(value_type[z]);
+    number(0x3F800000);
+    let whole: u16 = got;
+    number(0);
+    let zero: u16 = got;
+    for i: u16 in 0..4 {
+      if i < m {
+        if w == GLW_MIX {
+          if is_known(broad(z, i)) == 1 || (is_known(of(x, i)) == 0 || is_known(of(y, i)) == 0) && (is_one(of(x, i)) == 1 || is_one(of(y, i)) == 1) {
+            single(O_SUB, whole, broad(z, i));
+            single(O_MUL, of(x, i), got);
+            let p: u16 = got;
+            single(O_MUL, of(y, i), broad(z, i));
+            single(O_ADD, p, got);
+          } else {
+            single(O_SUB, of(y, i), of(x, i));
+            single(O_MUL, broad(z, i), got);
+            single(O_ADD, of(x, i), got);
+          }
+        } else {
+          single(O_SUB, of(z, i), broad(x, i));
+          let p: u16 = got;
+          single(O_SUB, broad(y, i), broad(x, i));
+          single(O_DIV, p, got);
+          single(O_MAX, got, zero);
+          single(O_MIN, got, whole);
+          let k: u16 = got;
+          number(0x40000000);
+          single(O_MUL, k, got);
+          let twice: u16 = got;
+          number(0x40400000);
+          single(O_SUB, got, twice);
+          let q: u16 = got;
+          single(O_MUL, k, q);
+          single(O_MUL, k, got);
+        }
+        new_part[i] = got;
+      }
+    }
+    let v: u8 = w == GLW_MIX ? u : value_type[z];
+    drop(3);
+    push_new(v);
+  }
   proc native(w: u32, from: u9) {
     let given: u9 = values - from;
+    if strict() == 1 && w >= GLW_SIN && w <= GLW_NORMALIZE && (w < GLW_FLOAT_BITS_TO_INT || w > GLW_NOT) && !(version >= 300 && (w == GLW_ABS || w == GLW_SIGN || w == GLW_MIN || w == GLW_MAX || w == GLW_CLAMP || w == GLW_MIX)) {
+      for i: u9 in 0..8 { if i < given { if base_of(value_type[from + i]) != 0 { fail(NO_FUNCTION); return; } } }
+    }
     if given == 0 { fail(OTHER_NUMBER); return; }
-    if w >= W_TEXTURE2_D && w <= W_TEXTURE_OFFSET { texture(w, from); return; }
+    if (w >= GLW_TEXTURE2_D && w <= GLW_TEXTURE_OFFSET) || w >= GLW_TEXTURE2_DLOD_EXT { texture(w, from); return; }
     for i: u9 in 0..4 { if i < given { load(from + i); } }
     let x: u9 = from;
     let y: u9 = from + 1;
     let z: u9 = from + 2;
     let t: u8 = value_type[x];
     let n: u16 = size_of(t);
-    if w == W_ABS || w == W_SIGN || w == W_MIN || w == W_MAX || w == W_CLAMP {
+    if w == GLW_ABS || w == GLW_SIGN || w == GLW_MIN || w == GLW_MAX || w == GLW_CLAMP {
       // For whole numbers too.
       var whole: u1 = base_of(t) != 0;
       if given >= 2 { if base_of(value_type[y]) == 0 { whole = 0; } }
@@ -579,13 +692,13 @@ extend glsl {
       if whole == 0 { for i: u9 in 0..3 { if i < given { convert_all(from + i, 0); } } }
       let least: u8 = whole == 0 ? O_MIN : (b == 2 ? O_UMIN : O_IMIN);
       let greatest: u8 = whole == 0 ? O_MAX : (b == 2 ? O_UMAX : O_IMAX);
-      if given != (w == W_CLAMP ? 3 : (w == W_MIN || w == W_MAX ? 2 : 1)) { fail(OTHER_NUMBER); return; }
+      if given != (w == GLW_CLAMP ? 3 : (w == GLW_MIN || w == GLW_MAX ? 2 : 1)) { fail(OTHER_NUMBER); return; }
       for i: u16 in 0..4 {
         if i < n {
           number(0);
-          if w == W_ABS || w == W_SIGN { calculate(w == W_ABS ? (whole == 1 ? O_IABS : O_ABS) : (whole == 1 ? O_ISIGN : O_SIGN), of(x, i), got, got); }
-          else if w == W_CLAMP { single(greatest, of(x, i), broad(y, i)); single(least, got, broad(z, i)); }
-          else { single(w == W_MIN ? least : greatest, broad(x, i), broad(y, i)); }
+          if w == GLW_ABS || w == GLW_SIGN { calculate(w == GLW_ABS ? (whole == 1 ? O_IABS : O_ABS) : (whole == 1 ? O_ISIGN : O_SIGN), of(x, i), got, got); }
+          else if w == GLW_CLAMP { single(greatest, of(x, i), broad(y, i)); single(least, got, broad(z, i)); }
+          else { single(w == GLW_MIN ? least : greatest, broad(x, i), broad(y, i)); }
           new_part[i] = got;
         }
       }
@@ -594,11 +707,11 @@ extend glsl {
       push_new(u);
       return;
     }
-    if w >= W_LESS_THAN && w <= W_NOT_EQUAL {
+    if w >= GLW_LESS_THAN && w <= GLW_NOT_EQUAL {
       if given != 2 { fail(OTHER_NUMBER); return; }
       if base_of(t) != base_of(value_type[y]) { convert_all(x, 0); convert_all(y, 0); }
       let b: u3 = base_of(value_type[x]);
-      let s: u32 = w == W_LESS_THAN ? 60 : (w == W_LESS_THAN_EQUAL ? 188 : (w == W_GREATER_THAN ? 62 : (w == W_GREATER_THAN_EQUAL ? 190 : (w == W_EQUAL ? 189 : 161))));
+      let s: u32 = w == GLW_LESS_THAN ? 60 : (w == GLW_LESS_THAN_EQUAL ? 188 : (w == GLW_GREATER_THAN ? 62 : (w == GLW_GREATER_THAN_EQUAL ? 190 : (w == GLW_EQUAL ? 189 : 161))));
       for i: u16 in 0..4 {
         if i < n { if s == 62 || s == 190 { single(step_of_sign(s, b), of(y, i), of(x, i)); } else { single(step_of_sign(s, b), of(x, i), of(y, i)); } new_part[i] = got; }
       }
@@ -606,33 +719,33 @@ extend glsl {
       push_new(vector_of(3, n));
       return;
     }
-    if w == W_ANY || w == W_ALL {
+    if w == GLW_ANY || w == GLW_ALL {
       var all: u16 = of(x, 0);
-      for i: u16 in 1..4 { if i < n { single(w == W_ANY ? O_OR : O_AND, all, of(x, i)); all = got; } }
+      for i: u16 in 1..4 { if i < n { single(w == GLW_ANY ? O_OR : O_AND, all, of(x, i)); all = got; } }
       drop(1);
       push_run(BOOL, all);
       return;
     }
-    if w == W_NOT || (w >= W_FLOAT_BITS_TO_INT && w <= W_UINT_BITS_TO_FLOAT) {
-      for i: u16 in 0..4 { if i < n { new_part[i] = of(x, i); if w == W_NOT { number(1); single(O_XOR, of(x, i), got); new_part[i] = got; } } }
+    if w == GLW_NOT || (w >= GLW_FLOAT_BITS_TO_INT && w <= GLW_UINT_BITS_TO_FLOAT) {
+      for i: u16 in 0..4 { if i < n { new_part[i] = of(x, i); if w == GLW_NOT { number(1); single(O_XOR, of(x, i), got); new_part[i] = got; } } }
       drop(1);
-      push_new(vector_of(w == W_NOT ? 3 : (w == W_FLOAT_BITS_TO_INT ? 1 : (w == W_FLOAT_BITS_TO_UINT ? 2 : 0)), n));
+      push_new(vector_of(w == GLW_NOT ? 3 : (w == GLW_FLOAT_BITS_TO_INT ? 1 : (w == GLW_FLOAT_BITS_TO_UINT ? 2 : 0)), n));
       return;
     }
-    if w == W_TRANSPOSE {
+    if w == GLW_TRANSPOSE {
       if is_matrix(t) == 0 { fail(OTHER_TYPE); return; }
       for c: u16 in 0..4 { for v: u16 in 0..4 { if c < columns(t) && v < rows(t) { new_part[v * columns(t) + c] = of(x, c * rows(t) + v); } } }
       drop(1);
       push_new(matrix_of(rows(t), columns(t)));
       return;
     }
-    if w == W_MATRIX_COMP_MULT {
+    if w == GLW_MATRIX_COMP_MULT {
       for i: u16 in 0..16 { if i < n { single(O_MUL, of(x, i), of(y, i)); new_part[i] = got; } }
       drop(2);
       push_new(t);
       return;
     }
-    if w == W_MIX && given == 3 && base_of(value_type[z]) == 3 {
+    if w == GLW_MIX && given == 3 && base_of(value_type[z]) == 3 {
       for i: u16 in 0..4 { if i < n { calculate(O_CHOOSE, broad(z, i), of(y, i), of(x, i)); new_part[i] = got; } }
       drop(3);
       push_new(t);
@@ -640,10 +753,10 @@ extend glsl {
     }
     for i: u9 in 0..3 { if i < given { convert_all(from + i, 0); } }
     let u: u8 = value_type[x];
-    if w == W_DOT || w == W_LENGTH || w == W_DISTANCE || w == W_NORMALIZE {
-      if w == W_DISTANCE { for i: u16 in 0..4 { if i < n { single(O_SUB, of(x, i), of(y, i)); part[value_at[x] + i] = got; } } }
-      sum_of_products(x, 0, 1, w == W_DOT ? y : x, 0, 1, n, 1);
-      if w == W_NORMALIZE {
+    if w == GLW_DOT || w == GLW_LENGTH || w == GLW_DISTANCE || w == GLW_NORMALIZE {
+      if w == GLW_DISTANCE { for i: u16 in 0..4 { if i < n { single(O_SUB, of(x, i), of(y, i)); part[value_at[x] + i] = got; } } }
+      sum_of_products(x, 0, 1, w == GLW_DOT ? y : x, 0, 1, n, 1);
+      if w == GLW_NORMALIZE {
         single(O_INVERSESQRT, got, got);
         let by: u16 = got;
         for i: u16 in 0..4 { if i < n { single(O_MUL, of(x, i), by); new_part[i] = got; } }
@@ -651,115 +764,115 @@ extend glsl {
         push_new(u);
         return;
       }
-      if w != W_DOT { single(O_SQRT, got, got); }
+      if w != GLW_DOT { single(O_SQRT, got, got); }
       let s: u16 = got;
       drop(given);
       push_run(FLOAT, s);
       return;
     }
-    if w == W_MIX || w == W_SMOOTHSTEP {
-      if given != 3 { fail(OTHER_NUMBER); return; }
-      let m: u16 = w == W_MIX ? n : size_of(value_type[z]);
-      number(0x3F800000);
-      let whole: u16 = got;
-      number(0);
-      let zero: u16 = got;
-      for i: u16 in 0..4 {
-        if i < m {
-          if w == W_MIX {
-            if is_known(broad(z, i)) == 1 || (is_known(of(x, i)) == 0 || is_known(of(y, i)) == 0) && (is_one(of(x, i)) == 1 || is_one(of(y, i)) == 1) {
-              single(O_SUB, whole, broad(z, i));
-              single(O_MUL, of(x, i), got);
-              let p: u16 = got;
-              single(O_MUL, of(y, i), broad(z, i));
-              single(O_ADD, p, got);
-            } else {
-              single(O_SUB, of(y, i), of(x, i));
-              single(O_MUL, broad(z, i), got);
-              single(O_ADD, of(x, i), got);
-            }
-          } else {
-            single(O_SUB, of(z, i), broad(x, i));
-            let p: u16 = got;
-            single(O_SUB, broad(y, i), broad(x, i));
-            single(O_DIV, p, got);
-            single(O_MAX, got, zero);
-            single(O_MIN, got, whole);
-            let k: u16 = got;
-            number(0x40000000);
-            single(O_MUL, k, got);
-            let twice: u16 = got;
-            number(0x40400000);
-            single(O_SUB, got, twice);
-            let q: u16 = got;
-            single(O_MUL, k, q);
-            single(O_MUL, k, got);
-          }
-          new_part[i] = got;
-        }
-      }
-      let v: u8 = w == W_MIX ? u : value_type[z];
-      drop(3);
-      push_new(v);
-      return;
-    }
-    if (w >= W_POW && w <= W_STEP) || (w == W_ATAN && given == 2) {
+    if w == GLW_MIX || w == GLW_SMOOTHSTEP { native_between(w, from, given, u, n); return; }
+    if (w >= GLW_POW && w <= GLW_STEP) || (w == GLW_ATAN && given == 2) {
       if given != 2 { fail(OTHER_NUMBER); return; }
-      let v: u8 = w == W_STEP ? value_type[y] : u;
+      let v: u8 = w == GLW_STEP ? value_type[y] : u;
       for i: u16 in 0..4 {
-        if i < size_of(v) { single(w == W_ATAN ? O_ATAN2 : (w == W_POW ? O_POW : (w == W_MOD ? O_MOD : O_STEP)), broad(x, i), broad(y, i)); new_part[i] = got; }
+        if i < size_of(v) { single(w == GLW_ATAN ? O_ATAN2 : (w == GLW_POW ? O_POW : (w == GLW_MOD ? O_MOD : O_STEP)), broad(x, i), broad(y, i)); new_part[i] = got; }
       }
       drop(2);
       push_new(v);
       return;
     }
-    if w >= W_SIN && w <= W_ISINF {
+    if w >= GLW_SIN && w <= GLW_ISINF {
       if given != 1 { fail(OTHER_NUMBER); return; }
-      for i: u16 in 0..4 { if i < n { single(O_SIN + (w - W_SIN)[7:0], of(x, i), 0); new_part[i] = got; } }
+      for i: u16 in 0..4 { if i < n { single(O_SIN + (w - GLW_SIN)[7:0], of(x, i), 0); new_part[i] = got; } }
       drop(1);
-      push_new(w >= W_ISNAN ? vector_of(3, n) : u);
+      push_new(w >= GLW_ISNAN ? vector_of(3, n) : u);
       return;
     }
     fail(NO_FUNCTION);
   }
   fn broad(v: u9, i: u16) -> u16 { return of(v, size_of(value_type[v]) == 1 ? 0 : i); }
 
-  // Looking into a texture: six registers for what is asked (which sampler, three numbers of the place, the level or what is added to it, how) and four for the colour.
-  const LEVEL_FOUND: u32 = 0; const LEVEL_MORE: u32 = 1; const LEVEL_GIVEN: u32 = 2; const ONE_DOT: u32 = 3; const ITS_SIZE: u32 = 4;
+  // Looking into a texture: 16 registers for what is asked, and four for the colour. The 16 are: which sampler, three numbers of the place, the level or what is added to it,
+  // how, the number that is compared with the texture's, how the place changes from dot to dot to the right (three numbers) and down (three), and how many dots of the texture are
+  // added to the place (three). Those that `how` does not ask for are not written.
+  const LEVEL_FOUND: u32 = 0; const LEVEL_MORE: u32 = 1; const LEVEL_GIVEN: u32 = 2; const ONE_DOT: u32 = 3; const ITS_SIZE: u32 = 4; const CHANGES_GIVEN: u32 = 5;
+  const WITH_OFFSET: u32 = 8;    // added to one of these
+  fn texture_shape(t: u8) -> u2 {          // 0 two dimensions, 1 three, 2 a cube, 3 an array of textures of two dimensions
+    match t { 27 | 35 | 39 => { return 1; } 28 | 32 | 36 | 40 => { return 2; } 29 | 31 | 37 | 41 => { return 3; } _ => { return 0; } }
+    return 0;
+  }
+  proc give(to: u16, v: u9, n: u16) { for i: u16 in 0..3 { if i < n && i < size_of(value_type[v]) { put(O_MOVE, to + i, of(v, i), 0, 0); } } }
   proc texture(w: u32, from: u9) {
+    if is_first_of_all() == 1 { fail(WRONG_PLACE); return; }
     let given: u9 = values - from;
     let t: u8 = value_type[from];
-    if t < SAMPLER || t >= MORE || given < (w == W_TEXTURE_SIZE ? 1 : 2) { fail(OTHER_TYPE); return; }
-    for i: u9 in 0..5 { if i < given { load(from + i); } }
+    if t < SAMPLER || t >= MORE || given < (w == GLW_TEXTURE_SIZE ? 1 : 2) || given > 6 { fail(OTHER_TYPE); return; }
+    for i: u9 in 0..6 { if i < given { load(from + i); } }
+    let shape: u2 = texture_shape(t);
+    let compares: u1 = t >= SAMPLER + 4 && t < SAMPLER + 7;
     var how: u32 = LEVEL_FOUND;
-    let projects: u1 = w == W_TEXTURE2_DPROJ || w == W_TEXTURE_PROJ || w == W_TEXTURE2_DPROJ_LOD || w == W_TEXTURE_PROJ_LOD;
-    if w == W_TEXTURE2_DLOD || w == W_TEXTURE_LOD || w == W_TEXTURE2_DPROJ_LOD || w == W_TEXTURE_PROJ_LOD || w == W_TEXTURE3_DLOD || w == W_TEXTURE_CUBE_LOD || w == W_TEXTURE2_DARRAY_LOD { how = LEVEL_GIVEN; }
-    else if w == W_TEXEL_FETCH { how = ONE_DOT; }
-    else if w == W_TEXTURE_SIZE { how = ITS_SIZE; }
-    else if given >= 3 && w != W_TEXTURE_GRAD && w != W_TEXTURE_OFFSET { how = LEVEL_MORE; }
-    if w == W_TEXTURE_GRAD || w == W_TEXTURE_OFFSET { fail(UNKNOWN_NAME); return; }
-    take(10);
+    var projects: u1 = 0;
+    var moved: u1 = 0;
+    match w {
+      GLW_TEXTURE2_DPROJ | GLW_TEXTURE_PROJ | GLW_TEXTURE2_DPROJ_LOD | GLW_TEXTURE_PROJ_LOD | GLW_TEXTURE2_DPROJ_LOD_EXT | GLW_TEXTURE2_DPROJ_GRAD_EXT | GLW_TEXTURE_PROJ_OFFSET | GLW_TEXTURE_PROJ_LOD_OFFSET
+        | GLW_TEXTURE_PROJ_GRAD | GLW_TEXTURE_PROJ_GRAD_OFFSET => { projects = 1; }
+      _ => { }
+    }
+    match w {
+      GLW_TEXTURE2_DLOD | GLW_TEXTURE_LOD | GLW_TEXTURE2_DPROJ_LOD | GLW_TEXTURE_PROJ_LOD | GLW_TEXTURE3_DLOD | GLW_TEXTURE_CUBE_LOD | GLW_TEXTURE2_DARRAY_LOD | GLW_TEXTURE2_DLOD_EXT | GLW_TEXTURE2_DPROJ_LOD_EXT
+        | GLW_TEXTURE_CUBE_LOD_EXT | GLW_TEXTURE_LOD_OFFSET | GLW_TEXTURE_PROJ_LOD_OFFSET => { how = LEVEL_GIVEN; }
+      GLW_TEXEL_FETCH | GLW_TEXEL_FETCH_OFFSET => { how = ONE_DOT; }
+      GLW_TEXTURE_SIZE => { how = ITS_SIZE; }
+      GLW_TEXTURE_GRAD | GLW_TEXTURE2_DGRAD_EXT | GLW_TEXTURE2_DPROJ_GRAD_EXT | GLW_TEXTURE_CUBE_GRAD_EXT | GLW_TEXTURE_GRAD_OFFSET | GLW_TEXTURE_PROJ_GRAD | GLW_TEXTURE_PROJ_GRAD_OFFSET => { how = CHANGES_GIVEN; }
+      _ => { }
+    }
+    match w {
+      GLW_TEXTURE_OFFSET | GLW_TEXTURE_PROJ_OFFSET | GLW_TEXTURE_LOD_OFFSET | GLW_TEXTURE_PROJ_LOD_OFFSET | GLW_TEXEL_FETCH_OFFSET | GLW_TEXTURE_GRAD_OFFSET | GLW_TEXTURE_PROJ_GRAD_OFFSET => { moved = 1; }
+      _ => { }
+    }
+    let ways: u9 = how == ITS_SIZE ? (strict() == 1 ? 2 : given) : (how == CHANGES_GIVEN ? 4 : (how == LEVEL_FOUND ? 2 : 3));      // how many values come before the offset
+    if given < ways + zext(moved, 9) { fail(OTHER_NUMBER); return; }
+    let last: u9 = from + ways + zext(moved, 9);        // what is added to the level comes last
+    if how == LEVEL_FOUND && last < values { how = LEVEL_MORE; }
+    else if given != ways + zext(moved, 9) { fail(OTHER_NUMBER); return; }
+    take(20);
     let to: u16 = got;
     put(O_MOVE, to, of(from, 0), 0, 0);
     number(0);
     let zero: u16 = got;
-    if how != ITS_SIZE {
-      let place_v: u9 = from + 1;
+    let place_v: u9 = from + 1;
+    if how == ITS_SIZE { if given > 1 { put(O_MOVE, to + 4, of(place_v, 0), 0, 0); } else { put(O_MOVE, to + 4, zero, 0, 0); } }
+    else {
       convert_all(place_v, how == ONE_DOT ? 1 : 0);
       let n: u16 = size_of(value_type[place_v]);
+      let wants: u16 = (shape == 0 ? 2 : 3) + zext(compares, 16) + zext(projects, 16);
+      if strict() == 1 && n != wants && !(projects == 1 && n == 4 && wants == 3) { fail(OTHER_TYPE); return; }
       for i: u16 in 0..3 {
         got = i < n && !(projects == 1 && i == n - 1) ? of(place_v, i) : zero;
         if projects == 1 && i < n - 1 { single(O_DIV, of(place_v, i), of(place_v, n - 1)); }
         put(O_MOVE, to + 1 + i, got, 0, 0);
+        if compares == 1 && i == 2 && shape == 0 { put(O_MOVE, to + 6, got, 0, 0); }
       }
-      if given >= 3 { convert_all(from + 2, how == ONE_DOT ? 1 : 0); put(O_MOVE, to + 4, of(from + 2, 0), 0, 0); } else { put(O_MOVE, to + 4, zero, 0, 0); }
+      if compares == 1 && shape != 0 { put(O_MOVE, to + 6, of(place_v, n - 1), 0, 0); }
+      let at: u9 = how == LEVEL_MORE ? last : from + 2;
+      if how == LEVEL_MORE || how == LEVEL_GIVEN || how == ONE_DOT { convert_all(at, how == ONE_DOT ? 1 : 0); put(O_MOVE, to + 4, of(at, 0), 0, 0); } else { put(O_MOVE, to + 4, zero, 0, 0); }
+      if how == CHANGES_GIVEN { give(to + 7, from + 2, 3); give(to + 10, from + 3, 3); }
+      if moved == 1 {
+        for i: u16 in 0..3 { put(O_MOVE, to + 13 + i, zero, 0, 0); }
+        if strict() == 1 {
+          for i: u16 in 0..3 { if i < size_of(value_type[from + ways]) { let m: u16 = of(from + ways, i); if is_known(m) == 0 || known(m) + 8 > 15 { fail(WRONG_PLACE); return; } } }
+        }
+        give(to + 13, from + ways, shape == 1 ? 3 : 2);
+      }
+      // Corners have no neighbours from which a level could be found.
+      if is_vertex == 1 && how == LEVEL_FOUND || is_vertex == 1 && how == LEVEL_MORE { how = LEVEL_GIVEN; }
     }
-    number(how);
+    number(how + (moved == 1 ? WITH_OFFSET : 0));
     put(O_MOVE, to + 5, got, 0, 0);
-    put(O_TEXTURE, to + 6, to, 0, 0);
+    put(O_TEXTURE, to + 16, to, 0, 0);
     label = codes;
     drop(given);
-    push_run(how == ITS_SIZE ? (t == SAMPLER + 1 || t == SAMPLER + 3 || t == SAMPLER + 5 ? INT + 2 : INT + 1) : (t >= SAMPLER + 4 && t < SAMPLER + 7 ? FLOAT : FLOAT + 3), to + 6);
+    push_run(how == ITS_SIZE ? (shape == 1 || shape == 3 ? INT + 2 : INT + 1) : (compares == 1 ? FLOAT : (t >= 38 ? UINT + 3 : (t >= 34 ? INT + 3 : FLOAT + 3))), to + 16);
   }
 
   // ----- an expression: values and signs wait until what follows them is known
@@ -769,7 +882,7 @@ extend glsl {
   mem sign_y: u32[512];
   mem sign_z: u16[512];
   reg signs: u9;
-  const UP: u32 = 1027; const DOWN: u32 = 1028;
+  const UP: u32 = 1027; const DOWN: u32 = 1028; const PLUS: u32 = 1029;
   const WHOLE: u32 = 2000; const ROUND: u32 = 2001; const CALL: u32 = 2002; const INDEX: u32 = 2003; const EITHER: u32 = 2004; const OR_ELSE: u32 = 2005;
   proc wait(s: u32, x: u32, y: u32, z: u16) {
     if signs == 511 { fail(TOO_LONG); return; }
@@ -781,7 +894,7 @@ extend glsl {
   fn is_sign(i: u32, s: u32) -> u1 { return token_kind(i) == SIGN && token_value(i) == s; }
   proc begin_expression(then: u32) { wait(WHOLE, then, zext(values, 32), 0); doing = OPERAND; }
   fn gives(s: u32) -> u1 { return s == 61 || s == 171 || s == 173 || s == 170 || s == 175 || s == 165 || s == 166 || s == 252 || s == 222 || s == 444 || s == 446; }
-  fn rank(s: u32) -> u5 { return gives(s) == 1 || s == OR_ELSE ? 1 : (s == UP || s == DOWN ? 13 : (s >= WHOLE ? 0 : strength(s))); }
+  fn rank(s: u32) -> u5 { return gives(s) == 1 || s == OR_ELSE ? 1 : (s == UP || s == DOWN || s == PLUS ? 13 : (s >= WHOLE ? 0 : strength(s))); }
 
   const CALLS_TYPE: u16 = 0; const CALLS_NATIVE: u16 = 1; const CALLS_OWN: u16 = 2;
   proc operand() {
@@ -796,7 +909,7 @@ extend glsl {
         match v {
           40 => { wait(ROUND, 0, 0, 0); }
           45 => { wait(NEGATIVE, 0, 0, 0); }
-          43 => { }
+          43 => { if strict() == 1 { wait(PLUS, 0, 0, 0); } }
           33 => { wait(NOT, 0, 0, 0); }
           126 => { wait(INVERSE, 0, 0, 0); }
           299 => { wait(UP, 0, 0, 0); }
@@ -810,14 +923,20 @@ extend glsl {
     token_at = token_at + 1;
     doing = OPERATOR;
   }
+  // Whether the first value of a variable outside functions is under way: GLSL ES allows less there.
+  fn is_first_of_all() -> u1 { return strict() & is_own & (blocks == 1) & (block_what[0] == DECLARATION); }
   proc named(w: u32) {
-    if w == W_TRUE || w == W_FALSE { number(w == W_TRUE ? 1 : 0); push_run(BOOL, got); token_at = token_at + 1; doing = OPERATOR; return; }
+    if w == GLW_TRUE || w == GLW_FALSE { number(w == GLW_TRUE ? 1 : 0); push_run(BOOL, got); token_at = token_at + 1; doing = OPERATOR; return; }
     let s: u16 = find_symbol(w);
     let what: u8 = s == 0 ? 0 : symbol_what[s];
     if what == VARIABLE {
-      symbol_used[s] = 1;
+      if trying == 0 { symbol_used[s] = 1; }
       push_run(symbol_type[s], symbol_at[s]);
-      value_left[values - 1] = (symbol_way[s] & (CONSTANT | UNIFORM)) == 0;
+      varied = varies;
+      if (symbol_way[s] & CONSTANT) == 0 && strict() == 1 { varies = 1; }
+      value_left[values - 1] = (symbol_way[s] & (CONSTANT | UNIFORM | LOCKED)) == 0 && (strict() == 0 || (symbol_way[s] & INPUT) == 0);
+      if strict() == 1 && is_offered(w) == 0 { fail(UNKNOWN_NAME); return; }
+      if is_first_of_all() == 1 && (version < 300 ? (symbol_way[s] & INPUT) != 0 : (symbol_way[s] & CONSTANT) == 0) { fail(WRONG_PLACE); return; }
       token_at = token_at + 1;
       doing = OPERATOR;
       return;
@@ -835,21 +954,60 @@ extend glsl {
     } else {
       token_at = token_at + 1;
       wait(CALL, w, zext(values, 32), what == FUNCTION ? CALLS_OWN : CALLS_NATIVE);
-      if what != FUNCTION && w != W_LENGTH && (w < W_TEXTURE2_D || w > W_TRANSPOSE) {
+      if what != FUNCTION && w != GLW_LENGTH && is_native(w) == 0 {
         token_at = token_at - 1;
         if is_sign(1, 40) == 1 { no_function(w[15:0]); } else { fail(UNKNOWN_NAME); }
         return;
       }
+      if what != FUNCTION && strict() == 1 && is_offered(w) == 0 { no_function(w[15:0]); return; }
     }
     if is_sign(0, 40) == 0 { fail(UNFINISHED); return; }
     token_at = token_at + 1;
     if is_sign(0, 41) == 1 { doing = OPERATOR; }
-    if token_kind(0) == NAME && token_value(0) == W_VOID { token_at = token_at + 1; doing = OPERATOR; }
+    if token_kind(0) == NAME && token_value(0) == GLW_VOID { token_at = token_at + 1; doing = OPERATOR; }
+  }
+  // Whether GLSL ES has a name of its own in this version, this kind of program, and with the extensions that the program asked for.
+  fn is_offered(w: u32) -> u1 {
+    if w == GLW_LENGTH { return 1; }
+    if version >= 300 {
+      match w {
+        GLW_TEXTURE2_D | GLW_TEXTURE2_DPROJ | GLW_TEXTURE2_DLOD | GLW_TEXTURE2_DPROJ_LOD | GLW_TEXTURE3_D | GLW_TEXTURE_CUBE | GLW_TEXTURE2_DARRAY | GLW_TEXTURE1_D | GLW_TEXTURE3_DLOD | GLW_TEXTURE_CUBE_LOD
+          | GLW_TEXTURE2_DARRAY_LOD | GLW_GL_FRAG_COLOR | GLW_GL_FRAG_DATA | GLW_GL_FRAG_DEPTH_EXT => { return 0; }
+        GLW_D_FDX | GLW_D_FDY | GLW_FWIDTH | GLW_GL_FRAG_COORD | GLW_GL_FRONT_FACING | GLW_GL_POINT_COORD | GLW_GL_FRAG_DEPTH => { return !is_vertex; }
+        GLW_GL_POSITION | GLW_GL_POINT_SIZE | GLW_GL_VERTEX_ID | GLW_GL_INSTANCE_ID => { return is_vertex; }
+        _ => { return w < GLW_TEXTURE2_DLOD_EXT || w > GLW_TEXTURE_CUBE_GRAD_EXT; }
+      }
+    }
+    if w >= GLW_TEXTURE2_DLOD_EXT && w <= GLW_TEXTURE_CUBE_GRAD_EXT { return asked_for[1] & !is_vertex; }
+    match w {
+      GLW_TEXTURE2_DLOD | GLW_TEXTURE2_DPROJ_LOD | GLW_TEXTURE_CUBE_LOD | GLW_GL_POSITION | GLW_GL_POINT_SIZE => { return is_vertex; }
+      GLW_GL_FRAG_COORD | GLW_GL_FRONT_FACING | GLW_GL_POINT_COORD | GLW_GL_FRAG_COLOR | GLW_GL_FRAG_DATA => { return !is_vertex; }
+      GLW_D_FDX | GLW_D_FDY | GLW_FWIDTH => { return asked_for[0] & !is_vertex; }
+      GLW_GL_FRAG_DEPTH_EXT => { return asked_for[2] & !is_vertex; }
+      GLW_GL_FRAG_DEPTH | GLW_GL_VERTEX_ID | GLW_GL_INSTANCE_ID | GLW_TEXTURE | GLW_TEXTURE_PROJ | GLW_TEXTURE_LOD | GLW_TEXTURE_PROJ_LOD | GLW_TEXEL_FETCH | GLW_TEXTURE_SIZE | GLW_TEXTURE3_D | GLW_TEXTURE2_DARRAY
+        | GLW_TEXTURE1_D | GLW_TEXTURE3_DLOD | GLW_TEXTURE2_DARRAY_LOD | GLW_TEXTURE_GRAD | GLW_TEXTURE_OFFSET | GLW_TRUNC | GLW_ROUND | GLW_ROUND_EVEN | GLW_SINH | GLW_COSH | GLW_TANH | GLW_ASINH | GLW_ACOSH | GLW_ATANH
+        | GLW_FLOAT_BITS_TO_INT | GLW_FLOAT_BITS_TO_UINT | GLW_INT_BITS_TO_FLOAT | GLW_UINT_BITS_TO_FLOAT | GLW_ISNAN | GLW_ISINF | GLW_TRANSPOSE => { return 0; }
+      _ => { return w < GLW_TEXTURE_PROJ_OFFSET || w > GLW_TEXTURE_PROJ_GRAD_OFFSET; }
+    }
+    return 1;
+  }
+  // In a program for dots GLSL ES 1.00 lets an index be made only of constants and of the numbers that loops count with (appendix A.5).
+  proc check_index() {
+    var inside: u32 = 0;
+    for i: u32 in 0..256 {
+      if is_sign(i, 91) == 1 { inside = inside + 1; }
+      if is_sign(i, 93) == 1 { inside = inside - 1; if inside == 0 { return; } }
+      if token_kind(i) == END { return; }
+      if token_kind(i) == NAME && is_sign(i - 1, 46) == 0 {
+        let s: u16 = find_symbol(token_value(i));
+        if s >= own_symbols && s != 0 && (symbol_what[s] == FUNCTION || (symbol_what[s] == VARIABLE && (symbol_way[s] & LOCKED) == 0 && is_known(symbol_at[s]) == 0)) { fail(WRONG_PLACE); wrong = token_value(i)[15:0]; return; }
+      }
+    }
   }
   proc operator() {
     let s: u32 = token_kind(0) == SIGN ? token_value(0) : 0;
     if s == 46 { member(); return; }
-    if s == 91 { wait(INDEX, 0, 0, 0); token_at = token_at + 1; doing = OPERAND; return; }
+    if s == 91 { if ES == 1 && strict() == 1 && version < 300 && is_vertex == 0 { check_index(); } wait(INDEX, 0, 0, 0); token_at = token_at + 1; doing = OPERAND; return; }
     if s == 299 || s == 301 { token_at = token_at + 1; one_more(s == 299, 1); return; }
     if signs == 0 { fail(UNFINISHED); return; }
     let top: u32 = sign[signs - 1];
@@ -868,8 +1026,22 @@ extend glsl {
     }
     if s == 58 && top == EITHER { other_part(); return; }
     if s == 44 && top == CALL { token_at = token_at + 1; doing = OPERAND; return; }
-    if s == 44 && (top == ROUND || (top == WHOLE && sign_x[signs - 1] != THEN_FIRST)) { drop(1); token_at = token_at + 1; doing = OPERAND; return; }
-    if s == 41 && top == ROUND { signs = signs - 1; token_at = token_at + 1; return; }
+    if s == 44 && stepping == 1 { fail(WRONG_PLACE); return; }
+    if s == 44 && (top == ROUND || (top == WHOLE && sign_x[signs - 1] != THEN_FIRST)) {
+      if no_choice(value_type[bottom()]) == 1 { fail(OTHER_TYPE); return; }
+      drop(1);
+      sign_z[signs - 1] = 1;
+      token_at = token_at + 1;
+      doing = OPERAND;
+      return;
+    }
+    if (top == ROUND || top == WHOLE) && sign_z[signs - 1] == 1 && no_choice(value_type[bottom()]) == 1 { fail(OTHER_TYPE); return; }
+    if s == 41 && top == ROUND {
+      signs = signs - 1;
+      token_at = token_at + 1;
+      if sign_z[signs] == 1 && strict() == 1 && version >= 300 { no_constant(bottom()); varies = 1; }
+      return;
+    }
     if s == 41 && top == CALL {
       signs = signs - 1;
       token_at = token_at + 1;
@@ -884,14 +1056,27 @@ extend glsl {
     if top == WHOLE { signs = signs - 1; end_expression(sign_x[signs]); return; }
     fail(UNFINISHED);
   }
+  // Whether GLSL ES 3.00 refuses this type in a ? b : c and in a, b.
+  fn no_choice(t: u8) -> u1 { return strict() == 1 && version >= 300 && (t == 0 || holds(t)[0] == 1); }
+  reg varies: u1;                // the first value under way is made of something that is not a constant
+  reg varied: u1;                // the same before the variable that was named last
+  // What a comma gives is not a constant there, though it may be known.
+  proc no_constant(v: u9) {
+    if is_known(of(v, 0)) == 0 { return; }
+    for i: u16 in 0..16 { if i < size_of(value_type[v]) { take(1); put(O_MOVE, got, of(v, i), 0, 0); part[value_at[v] + i] = got; } }
+    label = codes;
+    value_left[v] = 0;
+  }
   proc one_more(up: u1, after: u1) {       // ++ and --
     let v: u9 = bottom();
     let t: u8 = value_type[v];
-    if value_left[v] == 0 || is_vector(t) == 0 { fail(NOT_A_VARIABLE); return; }
+    if value_left[v] == 0 { fail(NOT_A_VARIABLE); return; }
+    if is_first_of_all() == 1 { fail(WRONG_PLACE); return; }
+    if base_of(t) > (strict() == 1 ? 2 : 3) { fail(OTHER_TYPE); return; }
     copy_value(v);
     if after == 1 {
       // What it was is the result.
-      for i: u16 in 0..4 { if i < size_of(t) { take(1); put(O_MOVE, got, of(v + 1, i), 0, 0); part[value_at[v + 1] + i] = got; } }
+      for i: u16 in 0..16 { if i < size_of(t) { take(1); put(O_MOVE, got, of(v + 1, i), 0, 0); part[value_at[v + 1] + i] = got; } }
       label = codes;
       copy_top();
     }
@@ -902,8 +1087,8 @@ extend glsl {
       // The variable, what it was, what it becomes.
       let m: u16 = value_moves[v];
       if m == 0 { save_waiting(v); }
-      for i: u16 in 0..4 { if i < size_of(t) { if m != 0 { put(O_STORE, of(v, i), of(v + 2, i), m, 0); } else { set(of(v, i), of(v + 2, i)); } } }
-      for i: u16 in 0..4 { if i < size_of(t) { part[value_at[v] + i] = of(v + 1, i); } }
+      for i: u16 in 0..16 { if i < size_of(t) { if m != 0 { put(O_STORE, of(v, i), of(v + 2, i), m, 0); } else { set(of(v, i), of(v + 2, i)); } } }
+      for i: u16 in 0..16 { if i < size_of(t) { part[value_at[v] + i] = of(v + 1, i); } }
       value_left[v] = 0;
       value_moves[v] = 0;
       drop(2);
@@ -918,12 +1103,14 @@ extend glsl {
   proc apply(s: u32) {
     signs = signs - 1;
     let v: u9 = bottom();
-    if s == NEGATIVE || s == NOT || s == INVERSE {
+    if s == NEGATIVE || s == NOT || s == INVERSE || s == PLUS {
       load(v);
       let t: u8 = value_type[v];
       let b: u3 = base_of(t);
-      if b == 4 { fail(OTHER_TYPE); return; }
-      if s == NOT { convert_all(v, 3); }
+      if b == 4 || (strict() == 1 && s != NOT && (b == 3 || (s == INVERSE && (b == 0 || version < 300)))) { fail(OTHER_TYPE); return; }
+      value_left[v] = 0;
+      if s == PLUS { return; }
+      if s == NOT { suit_condition(v); }
       number(s == NOT ? 1 : 0xFFFFFFFF);
       let ones: u16 = got;
       for i: u16 in 0..16 {
@@ -941,7 +1128,7 @@ extend glsl {
     if s == 294 || s == 380 {
       // The first of the two decides alone unless it leaves the second to do so.
       let to: u16 = sign_x[signs][15:0];
-      convert_all(v, 3);
+      suit_condition(v);
       put(O_KEEP, to, of(v, 0), 0, 0);
       put(O_JOIN, sign_y[signs][15:0], 0, 0, 0);
       label = codes;
@@ -955,7 +1142,9 @@ extend glsl {
       load(v);
       let to: u16 = of(x, 0);
       var t: u8 = value_type[x];
+      if t == 0 || is_fixed(t) == 1 || no_choice(t) == 1 { fail(OTHER_TYPE); return; }
       if t != value_type[v] {
+        if strict() == 1 { fail(OTHER_TYPE); return; }
         if base_of(t) != 0 && is_vector(value_type[v]) == 1 && base_of(value_type[v]) == 0 && is_vector(t) == 1 {
           // 1 : 0.5 is a float.
           put(O_JOIN, sign_y[signs][15:0], 0, 0, 0);
@@ -979,6 +1168,7 @@ extend glsl {
       load(v);
       let t: u8 = value_type[v];
       let n: u16 = size_of(t);
+      if stepping == 1 && is_known(of(v, 0)) == 0 { fail(WRONG_PLACE); return; }
       if n > 16 { fail(OTHER_TYPE); return; }
       for i: u16 in 0..16 { if i < n { new_part[32 + i] = of(v, i); } }
       drop(1);
@@ -995,7 +1185,7 @@ extend glsl {
   // The second part of a && b, a || b and a ? b : c runs only for the dots for which it counts.
   proc begin_part(s: u32) {
     let v: u9 = bottom();
-    convert_all(v, 3);
+    suit_condition(v);
     let c: u16 = of(v, 0);
     let m: u16 = masks_n;
     masks_n = masks_n + 2;
@@ -1049,13 +1239,17 @@ extend glsl {
       var k: u16 = latest[n];
       for i: u32 in 0..256 {
         if k != 0 && s == 0 {
-          if symbol_what[k] == FUNCTION && fits(k, from, way == 0) == 1 { s = k; }
+          if symbol_what[k] == FUNCTION && fits(k, from, way == 0 || strict() == 1) == 1 { s = k; }
           k = symbol_before[k];
         }
       }
     }
-    if s == 0 { if n >= W_TEXTURE2_D && n <= W_TRANSPOSE { native(n, from); if error != 0 { wrong = n[15:0]; } } else { no_function(n[15:0]); } return; }
+    if s == 0 { if is_native(n) == 1 { native(n, from); if error != 0 { wrong = n[15:0]; } } else { no_function(n[15:0]); } return; }
     if symbol_body[s] == 0 { no_function(n[15:0]); return; }
+    if is_first_of_all() == 1 && s >= own_symbols { fail(WRONG_PLACE); return; }
+    if s >= own_symbols && strict() == 1 { varies = 1; }
+    symbol_used[s] = 1;
+    for i: u8 in 0..255 { if i < blocks && block_what[i] == FUNCTION_BLOCK && symbol_body[block_symbol[i]] == symbol_body[s] { fail(ENDLESS); wrong = n[15:0]; return; } }
     // What it gives, and what it takes, in registers of their own.
     let t: u8 = symbol_type[s];
     take(size_of(t));
@@ -1098,7 +1292,7 @@ extend glsl {
     frames = frames + 1;
     frame = frames;
     for i: u16 in 0..32 {
-      if i < zext(symbol_n[s], 16) { new_symbol(VARIABLE, zext(take_name[first_of_all + i], 32), take_type[first_of_all + i], taken_at[i], 0); }
+      if i < zext(symbol_n[s], 16) { new_symbol(VARIABLE, zext(take_name[first_of_all + i], 32), take_type[first_of_all + i], taken_at[i], take_way[first_of_all + i] == 0 ? CONSTANT : 0); }
     }
     kept_below = next;
     waiting_from = values;
@@ -1121,7 +1315,9 @@ extend glsl {
         if take_way[k][1] == 1 {
           copy_as_it_is(from + i[8:0]);
           push_run(take_type[k], symbol_at[block_marks[b] + i]);
+          taking = 1;
           assign();
+          taking = 0;
           drop(1);
         }
       }
@@ -1170,6 +1366,7 @@ extend glsl {
   mem block_left: u1[256];
   reg blocks: u8;
   reg masks_n: u16;
+  reg returns_nothing: u1;
   reg left: u1;                  // a dot can have left the function already
   proc begin_block(what: u8) {
     if blocks == 255 { fail(TOO_LONG); return; }
@@ -1196,8 +1393,8 @@ extend glsl {
   fn begins_declaration() -> u1 {
     if token_kind(0) != NAME { return 0; }
     let w: u32 = token_value(0);
-    if (w <= W_MAT4 && is_sign(1, 40) == 0 && is_sign(1, 91) == 0) || (w >= W_CONST && w <= W_STRUCT) { return 1; }
-    if w <= W_MAT4 && is_sign(1, 91) == 1 { return is_sign(3, 93) == 1 && token_kind(4) == NAME; }
+    if (w <= GLW_MAT4 && is_sign(1, 40) == 0 && is_sign(1, 91) == 0) || (w >= GLW_CONST && w <= GLW_STRUCT) { return 1; }
+    if w <= GLW_MAT4 && is_sign(1, 91) == 1 { return is_sign(3, 93) == 1 && token_kind(4) == NAME; }
     let s: u16 = find_symbol(w);
     return s != 0 && symbol_what[s] == STRUCTURE && is_sign(1, 40) == 0;
   }
@@ -1218,12 +1415,22 @@ extend glsl {
       }
       if v == 59 { token_at = token_at + 1; doing = ENDING; return; }
     }
-    if begins_declaration() == 1 { declared_way = 0; declared_type = 255; doing = DECLARING; return; }
+    if begins_declaration() == 1 { declared_way = 0; declared_more = 0; declared_type = 255; doing = DECLARING; return; }
     if token_kind(0) == NAME {
       match v {
-        W_IF => { token_at = token_at + 1; need_sign(40); begin_block(IF_BLOCK); begin_expression(THEN_IF); return; }
-        W_FOR => { token_at = token_at + 1; need_sign(40); begin_block(FOR_FIRST); return; }
-        W_WHILE => {
+        GLW_IF => { token_at = token_at + 1; need_sign(40); begin_block(IF_BLOCK); begin_expression(THEN_IF); return; }
+        GLW_FOR => {
+          token_at = token_at + 1;
+          need_sign(40);
+          begin_block(FOR_FIRST);
+          if counts() == 1 {
+            let i: u32 = token_kind(0) == NAME && token_value(0) >= GLW_HIGHP && token_value(0) <= GLW_LOWP ? 1 : 0;
+            if token_kind(i) != NAME || (token_value(i) != GLW_INT && token_value(i) != GLW_FLOAT) || token_kind(i + 1) != NAME || is_sign(i + 2, 61) == 0 { fail(WRONG_PLACE); }
+          }
+          return;
+        }
+        GLW_WHILE => {
+          if counts() == 1 { fail(WRONG_PLACE); return; }
           token_at = token_at + 1;
           need_sign(40);
           begin_block(WHILE_BLOCK);
@@ -1231,38 +1438,64 @@ extend glsl {
           begin_expression(THEN_WHILE);
           return;
         }
-        W_DO => { token_at = token_at + 1; begin_block(DO_BLOCK); begin_loop(); return; }
-        W_SWITCH => { token_at = token_at + 1; need_sign(40); begin_block(SWITCH_BLOCK); begin_expression(THEN_SWITCH); return; }
-        W_CASE => { token_at = token_at + 1; if in_switch() == 1 { begin_expression(THEN_CASE); } return; }
-        W_DEFAULT => {
+        GLW_DO => { if counts() == 1 { fail(WRONG_PLACE); return; } token_at = token_at + 1; begin_block(DO_BLOCK); begin_loop(); return; }
+        GLW_SWITCH => { token_at = token_at + 1; need_sign(40); begin_block(SWITCH_BLOCK); begin_expression(THEN_SWITCH); return; }
+        GLW_CASE => { token_at = token_at + 1; if in_switch() == 1 { begin_expression(THEN_CASE); } return; }
+        GLW_DEFAULT => {
           token_at = token_at + 1;
           need_sign(58);
           if in_switch() == 1 { block_y[blocks - 1] = codes; label = codes; doing = STATEMENT; }
           return;
         }
-        W_RETURN => {
+        GLW_RETURN => {
           token_at = token_at + 1;
-          if is_sign(0, 59) == 1 { token_at = token_at + 1; leave_function(); doing = ENDING; } else { begin_expression(THEN_RETURN); }
+          if is_sign(0, 59) == 1 {
+            for i: u8 in 0..255 { if i < blocks && block_what[i] == FUNCTION_BLOCK && strict() == 1 { returns_nothing = symbol_type[block_symbol[i]] == 0; } }
+            if strict() == 1 && returns_nothing == 0 { fail(OTHER_TYPE); return; }
+            token_at = token_at + 1;
+            leave_function();
+            doing = ENDING;
+          } else { begin_expression(THEN_RETURN); }
           return;
         }
-        W_BREAK | W_CONTINUE => {
+        GLW_BREAK | GLW_CONTINUE => {
           token_at = token_at + 1;
           need_sign(59);
           for i: u8 in 0..255 {
             let b: u8 = blocks - 1 - i;
             if i < blocks {
               if block_what[b] == FUNCTION_BLOCK { fail(UNFINISHED); return; }
-              if block_what[b] == FOR_BLOCK || block_what[b] == WHILE_BLOCK || block_what[b] == DO_BLOCK || (block_what[b] == SWITCH_BLOCK && v == W_BREAK) { put(O_LEAVE, block_masks[b] + (v == W_BREAK ? 1 : 2), 0, 0, 0); doing = ENDING; return; }
+              if block_what[b] == FOR_BLOCK || block_what[b] == WHILE_BLOCK || block_what[b] == DO_BLOCK || (block_what[b] == SWITCH_BLOCK && v == GLW_BREAK) { put(O_LEAVE, block_masks[b] + (v == GLW_BREAK ? 1 : 2), 0, 0, 0); doing = ENDING; return; }
             }
           }
           fail(UNFINISHED);
           return;
         }
-        W_DISCARD => { token_at = token_at + 1; need_sign(59); put(O_DISCARD, 0, 0, 0, 0); label = codes; doing = ENDING; return; }
+        GLW_DISCARD => { if strict() == 1 && is_vertex == 1 { fail(WRONG_PLACE); return; } token_at = token_at + 1; need_sign(59); put(O_DISCARD, 0, 0, 0, 0); label = codes; doing = ENDING; return; }
         _ => { }
       }
     }
     begin_expression(THEN_DROP);
+  }
+  // GLSL ES 1.00 as WebGL has it (appendix A) knows only loops that count from one constant to another by a constant.
+  fn counts() -> u1 { return strict() == 1 && version < 300; }
+  reg stepping: u1;              // the third expression of such a loop is read
+  proc check_test() {            // the loop's condition, which was just made into steps, compares its variable with a constant
+    let b: u8 = blocks - 1;
+    let i: u16 = symbol_at[block_symbols[b]];
+    if codes == 0 || symbols != block_symbols[b] + 1 { fail(WRONG_PLACE); return; }
+    let c: u64 = code[code_at + codes - 1];
+    let x: u16 = zext(c[41:28], 16); let y: u16 = zext(c[27:14], 16);
+    let compares: u1 = (c[63:56] >= O_LT && c[63:56] <= O_NE) || c[63:56] == O_ILT || c[63:56] == O_ILE || c[63:56] == O_IEQ || c[63:56] == O_INE;
+    if compares == 0 || !((x == i && is_known(y) == 1) || (y == i && is_known(x) == 1)) { fail(WRONG_PLACE); }
+  }
+  proc check_step() {
+    let b: u8 = blocks - 1;
+    let n: u32 = zext(symbol_name[block_symbols[b]], 32);
+    let before: u32 = is_sign(0, 299) == 1 || is_sign(0, 301) == 1 ? 1 : 0;
+    let s: u32 = token_kind(1) == SIGN ? token_value(1) : 0;
+    if token_kind(before) != NAME || token_value(before) != n || (before == 0 && s != 299 && s != 301 && s != 171 && s != 173) || ((before == 1 || s == 299 || s == 301) && is_sign(2, 41) == 0) { fail(WRONG_PLACE); return; }
+    stepping = 1;
   }
   fn in_switch() -> u1 { return blocks != 0 && block_what[blocks - 1] == SWITCH_BLOCK; }
   // A switch has three sets of dots, as a loop does: those that came to it, those that have left it, and those that wait for the case with their number.
@@ -1333,7 +1566,7 @@ extend glsl {
     let b: u8 = blocks - 1;
     match block_what[b] {
       IF_BLOCK => {
-        if token_kind(0) == NAME && token_value(0) == W_ELSE {
+        if token_kind(0) == NAME && token_value(0) == GLW_ELSE {
           token_at = token_at + 1;
           patch(block_x[b]);
           put(O_ELSE, block_masks[b], 0, 0, 0);
@@ -1358,13 +1591,14 @@ extend glsl {
       FOR_FIRST => {
         block_what[b] = FOR_BLOCK;
         begin_loop();
-        if is_sign(0, 59) == 1 { block_x[b] = 0; after_test(); } else { begin_expression(THEN_FOR); }
+        if is_sign(0, 59) == 1 { if counts() == 1 { fail(WRONG_PLACE); return; } block_x[b] = 0; after_test(); } else { begin_expression(THEN_FOR); }
       }
       FOR_BLOCK => {
         put(O_JOIN, block_masks[b], block_masks[b] + 2, 0, 0);
         label = codes;
         block_z[b] = token_at;
         token_at = block_step[b];
+        if counts() == 1 { symbol_way[block_symbols[b]] = 0; check_step(); if error != 0 { return; } }
         if is_sign(0, 41) == 1 { again(); } else { begin_expression(THEN_NEXT); }
       }
       WHILE_BLOCK => {
@@ -1375,7 +1609,7 @@ extend glsl {
       DO_BLOCK => {
         put(O_JOIN, block_masks[b], block_masks[b] + 2, 0, 0);
         label = codes;
-        if token_value(0) != W_WHILE { fail(UNFINISHED); return; }
+        if token_value(0) != GLW_WHILE { fail(UNFINISHED); return; }
         token_at = token_at + 1;
         need_sign(40);
         begin_expression(THEN_AGAIN);
@@ -1417,10 +1651,10 @@ extend glsl {
     let v: u9 = bottom();
     let b: u8 = blocks - 1;
     match then {
-      THEN_DROP => { drop(1); need_sign(59); end_statement(); }
+      THEN_DROP => { if strict() == 1 && value_type[v] >= MORE && holds(value_type[v])[2] == 1 { fail(OTHER_TYPE); return; } drop(1); need_sign(59); end_statement(); }
       THEN_IF => {
         need_sign(41);
-        convert_all(v, 3);
+        suit_condition(v);
         put(O_IF, block_masks[b], of(v, 0), 0, 0);
         masks_n = masks_n + 2;
         if zext(masks_n, 32) >= MASKS { fail(TOO_LONG); return; }
@@ -1432,9 +1666,9 @@ extend glsl {
         next = kept_below;
         doing = STATEMENT;
       }
-      THEN_FOR => { test(v); after_test(); }
+      THEN_FOR => { if counts() == 1 { check_test(); if error != 0 { return; } symbol_way[block_symbols[b]] = LOCKED; } test(v); after_test(); }
       THEN_WHILE => { test(v); need_sign(41); doing = STATEMENT; }
-      THEN_NEXT => { drop(1); next = kept_below; again(); }
+      THEN_NEXT => { stepping = 0; drop(1); next = kept_below; again(); }
       THEN_AGAIN => {
         test(v);
         need_sign(41);
@@ -1472,7 +1706,13 @@ extend glsl {
         next = kept_below;
         doing = STATEMENT;
       }
-      THEN_MAIN => { drop(1); put(O_END, 0, 0, 0, 0); doing = IDLE; }
+      THEN_MAIN => {
+        drop(1);
+        if trying == 1 { doing = TRYING; return; }
+        put(O_END, 0, 0, 0, 0);
+        doing = IDLE;
+        if is_es == 1 { trying = 1; try_at = own_symbols; main_codes = codes; main_fixed = fixed_n; main_most = most; doing = TRYING; }
+      }
       _ => { end_first_value(); }
     }
   }
@@ -1505,7 +1745,7 @@ extend glsl {
   reg returned_from: u16;
   proc test(v: u9) {
     let b: u8 = blocks - 1;
-    convert_all(v, 3);
+    suit_condition(v);
     put(O_TEST, block_masks[b] + 1, of(v, 0), 0, 0);
     block_x[b] = codes;
     put(O_NONE, 0, 0, 0, 0);
@@ -1525,54 +1765,118 @@ extend glsl {
   reg struct_way: u8;
   proc declare_all() {           // outside functions
     if token_kind(0) == END { begin_main(); return; }
+    if own_symbols == 0 && token_at >= own_tokens { begin_own(); }
     if is_sign(0, 59) == 1 { token_at = token_at + 1; return; }
     waiting_from = 0; values = 0; parts = 0; signs = 0;
     declared_way = 0;
+    declared_more = 0;
     declared_type = 255;
     doing = DECLARING;
   }
+  proc begin_own() {
+    if all_steady == 1 && is_vertex == 0 && version >= 300 && ES == 1 { fail(WRONG_PLACE); return; }
+    own_symbols = symbols;
+    is_own = 1;
+    if ES == 1 && version < 300 && offers[3] == 0 { fixed[fixed_at + zext(symbol_at[latest[GLW_GL_MAX_DRAW_BUFFERS]], 32)] = 1; }
+    if ES == 1 && version < 300 { latest[GLW_GL_FRAG_DEPTH_EXT] = latest[GLW_GL_FRAG_DEPTH]; }
+    if all_steady == 1 && is_vertex == 1 { steady(latest[GLW_GL_POSITION]); steady(latest[GLW_GL_POINT_SIZE]); }
+  }
+  proc steady(s: u16) { symbol_more[s] = symbol_more[s] | INVARIANT; }
+  const INVARIANT: u32 = 65536;
   proc declare() {
     // First what stands before the name: ways, and the type.
     let w: u32 = token_value(0);
     if declared_type == 255 {
+      if is_sign(0, 59) == 1 && declared_way == UNIFORM { token_at = token_at + 1; all_more = declared_more; end_declaration(); return; }          // layout(row_major) uniform;
       if token_kind(0) != NAME { fail(UNFINISHED); return; }
       token_at = token_at + 1;
       match w {
-        W_CONST => { declared_way = declared_way | CONSTANT; return; }
-        W_UNIFORM => { declared_way = declared_way | UNIFORM; return; }
-        W_VARYING => { declared_way = declared_way | (is_vertex == 1 ? OUTPUT : INPUT); return; }
-        W_ATTRIBUTE | W_IN => { declared_way = declared_way | INPUT; return; }
-        W_OUT => { declared_way = declared_way | OUTPUT; return; }
-        W_INOUT | W_CENTROID | W_FLAT | W_SMOOTH | W_NOPERSPECTIVE | W_INVARIANT | W_HIGHP | W_MEDIUMP | W_LOWP => { return; }
-        W_PRECISION => { token_at = token_at + 3; doing = blocks == 0 ? DECLARING_ALL : STATEMENT; return; }
-        W_LAYOUT => { need_sign(40); skip_round = 0; doing = SKIPPING_LAYOUT; return; }
-        W_STRUCT => {
+        GLW_CONST => { if strict() == 1 && in_struct != 0 { fail(WRONG_PLACE); return; } declared_way = declared_way | CONSTANT; return; }
+        GLW_UNIFORM => { if strict() == 1 && (blocks != 0 || (in_struct != 0 && in_held == 0)) { fail(WRONG_PLACE); return; } declared_way = declared_way | UNIFORM; return; }
+        GLW_VARYING => { if strict() == 1 && (version >= 300 || blocks != 0 || in_struct != 0) { fail(WRONG_PLACE); return; } declared_way = declared_way | (is_vertex == 1 ? OUTPUT : INPUT); return; }
+        GLW_ATTRIBUTE | GLW_IN => { if strict() == 1 && (w == GLW_IN) != (version >= 300) || (strict() == 1 && (w == GLW_ATTRIBUTE && is_vertex == 0 || blocks != 0 || in_struct != 0)) { fail(WRONG_PLACE); return; } declared_way = declared_way | INPUT; return; }
+        GLW_OUT => { if strict() == 1 && (version < 300 || blocks != 0 || in_struct != 0) { fail(WRONG_PLACE); return; } declared_way = declared_way | OUTPUT; return; }
+        GLW_INVARIANT => {
+          // `invariant gl_Position;` says something of variables that there are already.
+          if strict() == 1 && blocks != 0 { fail(WRONG_PLACE); return; }
+          for i: u32 in 0..64 {
+            let n: u32 = token_kind(0) == NAME ? token_value(0) : 0;
+            let s: u16 = find_symbol(n);
+            if n == 0 || s == 0 || symbol_what[s] != VARIABLE { if i != 0 { fail(UNKNOWN_NAME); return; } declared_more = declared_more | INVARIANT; return; }
+            if strict() == 1 && ((symbol_way[s] & (INPUT | OUTPUT)) == 0 || n == GLW_GL_FRONT_FACING || ((is_vertex == 1 || version >= 300) && symbol_way[s] == INPUT) || is_offered(n) == 0) { fail(WRONG_PLACE); return; }
+            steady(s);
+            token_at = token_at + 1;
+            if is_sign(0, 44) == 0 { need_sign(59); doing = blocks == 0 ? DECLARING_ALL : STATEMENT; return; }
+            token_at = token_at + 1;
+          }
+          fail(TOO_LONG);
+          return;
+        }
+        GLW_INOUT | GLW_CENTROID | GLW_SMOOTH | GLW_NOPERSPECTIVE => { return; }
+        GLW_FLAT => { declared_more = declared_more | 4; return; }
+        GLW_HIGHP | GLW_MEDIUMP | GLW_LOWP => { declared_more = declared_more & 0xFFFFFFFC | (GLW_LOWP - w + 1); return; }
+        GLW_PRECISION => {
+          if strict() == 1 {
+            let t: u8 = token_kind(1) == NAME ? type_of_word(token_value(1)) : 255;
+            if token_kind(0) != NAME || token_value(0) < GLW_HIGHP || token_value(0) > GLW_LOWP || is_sign(2, 59) == 0 || (t != FLOAT && t != INT && (t < SAMPLER || t >= MORE)) { fail(UNFINISHED); return; }
+          }
+          if token_value(1) == GLW_FLOAT { float_known = 1; float_precise = (GLW_LOWP - token_value(0) + 1)[1:0]; }
+          let of_sampler: u8 = type_of_word(token_value(1)) - SAMPLER;
+          if of_sampler < 32 { samplers_known = samplers_known | (32'd1 << of_sampler[4:0]); }
+          token_at = token_at + 3;
+          doing = blocks == 0 ? DECLARING_ALL : STATEMENT;
+          return;
+        }
+        GLW_LAYOUT => { need_sign(40); read_layout(); return; }
+        GLW_STRUCT => {
           struct_name = 0;
-          if token_kind(0) == NAME { struct_name = token_value(0); token_at = token_at + 1; }
+          if strict() == 1 && in_struct != 0 { fail(WRONG_PLACE); return; }
+          if token_kind(0) == NAME { struct_name = token_value(0); check_name(struct_name); token_at = token_at + 1; }
           need_sign(123);
           if types == 255 { fail(TOO_LONG); return; }
           in_struct = types;
           types = types + 1;
-          more_of[in_struct] = 0; more_n[in_struct] = 0; more_size[in_struct] = 0; more_first[in_struct] = members;
+          more_of[in_struct] = 0; more_n[in_struct] = 0; more_size[in_struct] = 0; more_deep[in_struct] = 1; more_holds[in_struct] = 0; more_first[in_struct] = members;
           struct_way = declared_way;
           return;
         }
         _ => { }
       }
+      if is_own == 1 && (declared_way & UNIFORM) != 0 && is_sign(0, 123) == 1 && in_struct == 0 {
+        // A block of uniforms: a structure whose members, unless the block has a second name, are variables of their own.
+        struct_name = w;
+        token_at = token_at + 1;
+        if types == 255 || held == 64 { fail(TOO_LONG); return; }
+        in_struct = types;
+        in_held = 1;
+        types = types + 1;
+        more_of[in_struct] = 0; more_n[in_struct] = 0; more_size[in_struct] = 0; more_deep[in_struct] = 1; more_holds[in_struct] = 4; more_first[in_struct] = members;
+        struct_way = UNIFORM;
+        struct_more = declared_more;
+        declared_way = 0;
+        return;
+      }
       let s: u16 = find_symbol(w);
       declared_type = s != 0 && symbol_what[s] == STRUCTURE ? symbol_type[s] : type_of_word(w);
       if declared_type == 255 { token_at = token_at - 1; fail(UNKNOWN_NAME); return; }
+      check_type();
       if is_sign(0, 91) == 1 { array_size(declared_type); declared_type = got_type; }
       return;
     }
     if in_struct != 0 { declare_member(); return; }
+    // `float;` and `float, a;` are declarations too.
+    if strict() == 1 && is_sign(0xFFFFFFFF, 44) == 1 && token_kind(0) != NAME { fail(UNFINISHED); return; }
     if is_sign(0, 59) == 1 { token_at = token_at + 1; end_declaration(); return; }
+    if is_sign(0, 44) == 1 && strict() == 1 { token_at = token_at + 1; return; }
     if token_kind(0) != NAME { fail(UNFINISHED); return; }
     declared_name = w;
+    check_name(w);
     token_at = token_at + 1;
     if is_sign(0, 40) == 1 && blocks == 0 { token_at = token_at + 1; declare_function(); return; }
     var t: u8 = declared_type;
     if is_sign(0, 91) == 1 { array_size(t); t = got_type; }
+    // Nothing is of type void, a constant has a value, and a uniform gets its value from outside.
+    if strict() == 1 && is_own == 1 && (t == 0 || (declared_way & CONSTANT) != 0 && is_sign(0, 61) == 0 || (declared_way & UNIFORM) != 0 && is_sign(0, 61) == 1) { fail(UNFINISHED); return; }
     if is_sign(0, 61) == 1 {
       token_at = token_at + 1;
       begin_block(DECLARATION);
@@ -1585,15 +1889,75 @@ extend glsl {
         else { next = kept_below; take(size_of(t)); block_z[blocks - 1] = zext(got, 32); kept_below = next; }
       }
       waiting_from = values;
+      varies = 0;
       begin_expression(THEN_FIRST);
       return;
     }
     new_variable(w, t);
     after_name();
   }
+  proc check_name(n: u32) { if strict() == 1 && (is_reserved(n) == 1 || is_word(n) == 1) { fail(RESERVED); } }
+  fn is_word(n: u32) -> u1 { return n <= GLW_FALSE; }      // that a name cannot be
   proc new_variable(n: u32, t: u8) {
     if (declared_way & UNIFORM) != 0 { take_fixed(size_of(t), 0); } else { next = kept_below; take(size_of(t)); kept_below = next; }
+    if is_own == 1 && blocks == 0 { check_variable(t); }
     new_symbol(VARIABLE, n, t, got, declared_way);
+    symbol_more[symbols - 1] = declared_more | (all_steady == 1 && is_vertex == 1 && (declared_way & OUTPUT) != 0 ? INVARIANT : 0);
+  }
+  reg own_symbols: u16;          // the first that the program itself declares; 0 none yet
+  reg is_own: u1;                // the program itself is read, and not what is declared before it
+  reg float_known: u1;           // how precise floats are when a declaration does not say so was said
+  reg float_precise: u2;
+  reg samplers_known: u32;       // the same for each type of sampler; those of plain and of cube textures need no word
+  reg declared_more: u32;        // as symbol_more
+  reg struct_more: u32;
+  reg all_more: u32;             // what `layout` says of all blocks of uniforms that follow
+  // The blocks of uniforms: name, type, first register, how many there are when it is an array, and whether it has a second name, which its members then follow.
+  reg held: u8;
+  mem held_name: u16[64]; mem held_type: u8[64]; mem held_at: u16[64]; mem held_n: u16[64]; mem held_named: u1[64]; mem held_symbol: u16[64];
+  reg in_held: u1;
+  proc read_layout() {
+    for i: u32 in 0..16 {
+      let w: u32 = token_value(0);
+      token_at = token_at + 1;
+      if is_sign(0, 61) == 1 {
+        if w == GLW_LOCATION { declared_more = declared_more | 16 | ((token_value(1) & 255) << 8); }
+        token_at = token_at + 2;
+      }
+      if strict() == 1 && (w == GLW_SHARED || w == GLW_PACKED) { fail(WRONG_PLACE); return; }
+      if w == GLW_ROW_MAJOR { declared_more = declared_more | 8; } if w == GLW_COLUMN_MAJOR { column_said = 1; }
+      token_at = token_at + 1;
+      if is_sign(0xFFFFFFFF, 41) == 1 { return; }
+      if is_sign(0xFFFFFFFF, 44) == 0 { fail(UNFINISHED); return; }
+    }
+  }
+  fn first_letters(n: u32, a: u32, count: u32) -> u1 {     // whether a name begins with up to eight letters
+    if zext(name_n[n], 32) < count { return 0; }
+    for i: u32 in 0..8 { if i < count { if letter(name_at[n] + i) != RESERVED_NAMES[a + i] { return 0; } } }
+    return 1;
+  }
+  fn is_reserved(n: u32) -> u1 { return first_letters(n, 0, 3) | first_letters(n, 4, 6) | first_letters(n, 3, 7); }
+  // What GLSL ES asks of the type of a declaration: that the program says how precise its floats are, unless it places corners.
+  proc check_type() {
+    let t: u8 = declared_type;
+    if strict() == 0 || is_own == 0 { return; }
+    if declared_more[1:0] != 0 && ((is_vector(t) == 1 && base_of(t) == 3) || t >= MORE) { fail(WRONG_PLACE); return; }
+    if (is_vector(t) == 1 || is_matrix(t) == 1) && base_of(t) == 0 && declared_more[1:0] == 0 {
+      if float_known == 0 && is_vertex == 0 { fail(NO_PRECISION); return; }
+      declared_more = declared_more | (float_known == 1 ? zext(float_precise, 32) : 3);
+    }
+    if version >= 300 && t >= SAMPLER && t < MORE && declared_more[1:0] == 0 && (samplers_known >> (t - SAMPLER)[4:0])[0] == 0 { fail(NO_PRECISION); return; }
+    if is_vector(t) == 1 && base_of(t) != 0 && base_of(t) != 3 && declared_more[1:0] == 0 { declared_more = declared_more | (is_vertex == 1 ? 3 : 2); }
+  }
+  proc check_variable(t: u8) {
+    if strict() == 0 { return; }
+    let e: u8 = t >= MORE && more_of[t] != 0 ? more_of[t] : t;
+    if e >= SAMPLER && e < MORE && (declared_way & UNIFORM) == 0 { fail(WRONG_PLACE); return; }
+    if (declared_more & INVARIANT) != 0 && (declared_way & (is_vertex == 1 || version >= 300 ? OUTPUT : INPUT | OUTPUT)) == 0 { fail(WRONG_PLACE); return; }
+    if (declared_way & (INPUT | OUTPUT)) != 0 {
+      if base_of(e) == 3 || (version < 300 && (base_of(e) != 0 || e >= MORE || (is_vertex == 1 && declared_way == INPUT && t >= MORE))) { fail(WRONG_PLACE); return; }
+      if version >= 300 && declared_more[2] == 0 && (base_of(e) == 1 || base_of(e) == 2) && (is_vertex == 1) == (declared_way == OUTPUT) { fail(WRONG_PLACE); return; }
+    }
   }
   proc after_name() {
     if is_sign(0, 44) == 1 { token_at = token_at + 1; doing = DECLARING; return; }
@@ -1601,29 +1965,62 @@ extend glsl {
     fail(UNFINISHED);
   }
   proc end_declaration() { doing = blocks == 0 ? DECLARING_ALL : ENDING; }
-  // `[n]`, whose n is an expression of constants: a number, or a constant's name, alone or with one more after a sign.
+  // `[n]`, whose n is an expression of constants that are whole numbers. The numbers that still wait for a sign, and the signs that still wait for a number.
+  mem count_value: u32[16]; mem count_sign: u32[16];
+  reg count_values: u4; reg count_signs: u4;
+  proc count_apply() {
+    let s: u32 = count_sign[count_signs - 1];
+    count_signs = count_signs - 1;
+    if count_values < (s == NEGATIVE ? 1 : 2) { fail(UNFINISHED); return; }
+    let b: u32 = count_value[count_values - 1];
+    if s == NEGATIVE { count_value[count_values - 1] = 0 - b; return; }
+    let a: u32 = count_value[count_values - 2];
+    count_values = count_values - 1;
+    if (s == 47 || s == 37) && b == 0 { fail(OTHER_NUMBER); return; }
+    var c: u32 = b;                        // what a comma gives
+    match s { 43 => { c = a + b; } 45 => { c = a - b; } 42 => { c = a * b; } 47 => { c = a / b; } 37 => { c = a % b; } 38 => { c = a & b; } 124 => { c = a | b; } 94 => { c = a ^ b; } 44 => { } _ => { fail(OTHER_NUMBER); } }
+    count_value[count_values - 1] = c;
+  }
   proc array_size(t: u8) {
     token_at = token_at + 1;
     if is_sign(0, 93) == 1 { token_at = token_at + 1; array_of(t, 0); return; }
-    var n: u32 = 0;
-    var s: u32 = 43;
-    for i: u32 in 0..16 {
-      if s != 0 {
-        var k: u32 = token_value(0);
-        if token_kind(0) == NAME {
-          let v: u16 = find_symbol(k);
-          if v == 0 { fail(UNKNOWN_NAME); return; }
-          if is_known(symbol_at[v]) == 0 { fail(OTHER_TYPE); return; }
-          k = known(symbol_at[v]);
-        } else if token_kind(0) != INTEGER && token_kind(0) != NATURAL { fail(UNFINISHED); return; }
-        n = s == 43 ? n + k : (s == 45 ? n - k : (s == 42 ? n * k : (s == 47 && k != 0 ? n / k : 0)));
+    count_values = 0; count_signs = 0;
+    var wants: u1 = 1;             // a number comes next, and not a sign
+    var ends: u1 = 0;
+    for i: u32 in 0..64 {
+      if ends == 0 && error == 0 {
+        let k: u32 = token_value(0);
+        if wants == 1 && token_kind(0) == SIGN {
+          if k != 40 && k != 45 && k != 43 { fail(UNFINISHED); return; }
+          if count_signs == 15 { fail(TOO_LONG); return; }
+          if k != 43 { count_sign[count_signs] = k == 45 ? NEGATIVE : ROUND; count_signs = count_signs + 1; }
+        } else if wants == 1 {
+          var v: u32 = k;
+          if token_kind(0) == NAME {
+            let s: u16 = find_symbol(k);
+            if s == 0 { fail(UNKNOWN_NAME); return; }
+            if symbol_what[s] != VARIABLE || is_known(symbol_at[s]) == 0 || (base_of(symbol_type[s]) != 1 && base_of(symbol_type[s]) != 2) { fail(OTHER_TYPE); return; }
+            if trying == 0 { symbol_used[s] = 1; }
+            v = known(symbol_at[s]);
+          } else if token_kind(0) != INTEGER && token_kind(0) != NATURAL { fail(UNFINISHED); return; }
+          if count_values == 15 { fail(TOO_LONG); return; }
+          count_value[count_values] = v;
+          count_values = count_values + 1;
+          wants = 0;
+        } else {
+          let ranks: u5 = token_kind(0) != SIGN || k == 93 || k == 41 || (k == 44 && version < 300) ? 0 : rank(k);
+          if token_kind(0) != SIGN || (ranks < 2 && k != 93 && k != 41 && !(k == 44 && version < 300)) { fail(UNFINISHED); return; }
+          for j: u32 in 0..16 { if count_signs != 0 && error == 0 { let top: u32 = count_sign[count_signs - 1]; if top != ROUND && (top == NEGATIVE || top == 44 || rank(top) >= ranks) && !(top == 44 && ranks != 0) { count_apply(); } } }
+          if k == 93 { ends = 1; if count_signs != 0 { fail(UNFINISHED); return; } }
+          else if k == 41 { if count_signs == 0 { fail(UNFINISHED); return; } count_signs = count_signs - 1; }
+          else { if count_signs == 15 { fail(TOO_LONG); return; } count_sign[count_signs] = k; count_signs = count_signs + 1; wants = 1; }
+        }
         token_at = token_at + 1;
-        s = token_value(0);
-        token_at = token_at + 1;
-        if s == 93 { s = 0; }
       }
     }
-    if s != 0 || n == 0 || n > 8192 { fail(OTHER_NUMBER); return; }
+    if error != 0 { return; }
+    let n: u32 = count_value[0];
+    if ends == 0 || n == 0 || n > 8192 { fail(OTHER_NUMBER); return; }
     // float a[2][3] has two elements of three.
     if is_sign(0, 91) == 1 && token_kind(1) == INTEGER && is_sign(2, 93) == 1 { array_of(t, token_value(1)[15:0]); token_at = token_at + 3; array_of(got_type, n[15:0]); return; }
     array_of(t, n[15:0]);
@@ -1631,13 +2028,21 @@ extend glsl {
   proc declare_member() {
     if token_kind(0) == NAME {
       let n: u32 = token_value(0);
+      check_name(n);
       token_at = token_at + 1;
       var t: u8 = declared_type;
       if is_sign(0, 91) == 1 { array_size(t); t = got_type; }
+      if is_es == 1 { for i: u16 in 0..1024 { if i < more_n[in_struct] && zext(member_name[more_first[in_struct] + i], 32) == n { fail(DECLARED_TWICE); return; } } }
+      if depth_of(t) >= more_deep[in_struct] {
+        if depth_of(t) >= 4 && strict() == 1 { fail(TOO_LONG); return; }
+        more_deep[in_struct] = depth_of(t) + 1;
+      }
+      more_holds[in_struct] = more_holds[in_struct] | holds(t);
       if members == 1023 { fail(TOO_LONG); return; }
       member_name[members] = n[15:0];
       member_type[members] = t;
       member_at[members] = more_size[in_struct];
+      member_more[members] = in_held == 1 ? declared_more | (declared_more[3] == 0 && column_said == 0 ? (struct_more | all_more) & 8 : 0) : declared_more;
       members = members + 1;
       more_n[in_struct] = more_n[in_struct] + 1;
       more_size[in_struct] = more_size[in_struct] + size_of(t);
@@ -1645,6 +2050,7 @@ extend glsl {
       need_sign(59);
       if is_sign(0, 125) == 1 {
         token_at = token_at + 1;
+        if in_held == 1 { end_held(); return; }
         declared_type = in_struct;
         declared_way = struct_way;
         if struct_name != 0 { new_symbol(STRUCTURE, struct_name, in_struct, 0, 0); }
@@ -1652,9 +2058,46 @@ extend glsl {
         return;
       }
       declared_type = 255;
+      declared_more = 0;
+      column_said = 0;
       return;
     }
     fail(UNFINISHED);
+  }
+  reg column_said: u1;           // the member's layout says column_major
+  proc end_held() {
+    let t: u8 = in_struct;
+    let b: u32 = zext(held, 32);
+    in_held = 0;
+    in_struct = 0;
+    held_name[b] = struct_name[15:0]; held_n[b] = 0; held_named[b] = 0; held_symbol[b] = symbols;
+    declared_way = UNIFORM;
+    declared_more = 0;
+    if token_kind(0) == NAME {
+      let n: u32 = token_value(0);
+      var u: u8 = t;
+      token_at = token_at + 1;
+      if is_sign(0, 91) == 1 { array_size(t); u = got_type; held_n[b] = more_n[u]; }
+      held_named[b] = 1;
+      take_fixed(size_of(u), 0);
+      held_at[b] = got;
+      new_symbol(VARIABLE, n, u, got, UNIFORM);
+      symbol_more[symbols - 1] = 32;
+    } else {
+      take_fixed(size_of(t), 0);
+      held_at[b] = got;
+      for i: u16 in 0..1024 {
+        if i < more_n[t] {
+          let m: u16 = more_first[t] + i;
+          new_symbol(VARIABLE, zext(member_name[m], 32), member_type[m], held_at[b] + member_at[m], UNIFORM);
+          symbol_more[symbols - 1] = 32;
+        }
+      }
+    }
+    held_type[b] = t;
+    held = held + 1;
+    need_sign(59);
+    end_declaration();
   }
   proc end_first_value() {
     let b: u8 = blocks - 1;
@@ -1664,18 +2107,21 @@ extend glsl {
     let v: u9 = bottom();
     load(v);
     if t >= MORE && more_open[t] == 1 { t = value_type[v]; }
+    if is_fixed(t) == 1 || (strict() == 1 && (way & (INPUT | OUTPUT)) != 0) { fail(OTHER_TYPE); return; }
+    if b != 0 { if block_what[b - 1] == FOR_FIRST && counts() == 1 && is_known(of(v, 0)) == 0 { fail(WRONG_PLACE); return; } }
     if value_type[v] != t {
       if is_vector(t) == 0 || size_of(value_type[v]) != size_of(t) || is_vector(value_type[v]) == 0 { fail(OTHER_TYPE); return; }
-      convert_all(v, base_of(t));
+      suit(v, base_of(t));
     }
     var to: u16 = block_z[b][15:0];
     if (way & (CONSTANT | UNIFORM)) != 0 {
       var all: u1 = 1;
       for i: u16 in 0..8192 { if i < size_of(t) { if is_known(of(v, i)) == 0 { all = 0; } } }
+      if strict() == 1 && varies == 1 { fail(OTHER_TYPE); return; }
       if all == 1 {
         take_fixed(size_of(t), way == CONSTANT);
         to = got;
-        for i: u16 in 0..1024 { if i < size_of(t) { fixed[fixed_at + zext(to + i, 32)] = known(of(v, i)); } }
+        for i: u16 in 0..FIXED { if i < size_of(t) { fixed[fixed_at + zext(to + i, 32)] = known(of(v, i)); } }
       } else {
         if (way & UNIFORM) != 0 { fail(OTHER_TYPE); return; }
         give_register(v, t);
@@ -1687,6 +2133,7 @@ extend glsl {
     let before: u9 = block_waiting[b];
     declared_type = block_y[b][23:16];
     declared_way = way;
+    declared_more = 0;
     straight = block_straight[b];
     masks_n = block_masks[b];
     waiting_from = before;
@@ -1720,7 +2167,9 @@ extend glsl {
   proc declare_function() {
     new_symbol(FUNCTION, declared_name, declared_type, takes, 0);
     let s: u16 = symbols - 1;
+    if strict() == 1 && is_own == 1 && is_offered(declared_name) == 1 && (is_native(declared_name) == 1 && version >= 300) { fail(RESERVED); return; }
     // The values that it takes: way, type, name, with commas between them.
+    if strict() == 1 && version < 300 && holds(declared_type) != 0 { fail(OTHER_TYPE); return; }
     var way: u2 = 1;
     var t: u8 = 255;
     var n: u8 = 0;
@@ -1730,13 +2179,14 @@ extend glsl {
       let k: u8 = token_kind(0);
       token_at = token_at + 1;
       if k == NAME {
-        if w == W_OUT { way = 2; } else if w == W_INOUT { way = 3; }
-        else if w == W_IN || w == W_CONST || w == W_HIGHP || w == W_MEDIUMP || w == W_LOWP { }
+        if w == GLW_OUT || w == GLW_INOUT { if strict() == 1 && way == 0 { fail(WRONG_PLACE); return; } way = w == GLW_OUT ? 2 : 3; }
+        else if w == GLW_CONST { way = 0; }
+        else if w == GLW_IN || w == GLW_HIGHP || w == GLW_MEDIUMP || w == GLW_LOWP { }
         else if t == 255 {
           let c: u16 = find_symbol(w);
           t = c != 0 && symbol_what[c] == STRUCTURE ? symbol_type[c] : type_of_word(w);
           if t == 255 { token_at = token_at - 1; fail(UNKNOWN_NAME); return; }
-        } else { name = w; }
+        } else { name = w; check_name(w); }
       } else if k == SIGN && w == 91 { token_at = token_at - 1; array_size(t); t = got_type; }
       else if k == SIGN && (w == 44 || w == 41) {
         if t != 255 && t != 0 {
@@ -1748,11 +2198,13 @@ extend glsl {
         way = 1; t = 255; name = 0;
         if w == 41 {
           symbol_n[s] = n;
-          if is_sign(0, 59) == 1 { token_at = token_at + 1; doing = DECLARING_ALL; return; }
+          if strict() == 1 && declared_name == GLW_MAIN && (declared_type != 0 || n != 0) { fail(OTHER_TYPE); return; }
+          if is_sign(0, 59) == 1 { token_at = token_at + 1; compare_functions(s); doing = DECLARING_ALL; return; }
           need_sign(123);
           symbol_body[s] = token_at;
           // The body is read where the function is called. A declaration before it now has it, too.
           let before: u16 = symbol_before[s];
+          compare_functions(s);
           tell_body(s);
           skip_round = 0;
           doing = SKIPPING_BODY;
@@ -1761,6 +2213,22 @@ extend glsl {
       } else { fail(UNFINISHED); return; }
     }
     fail(TOO_LONG);
+  }
+  // Whether an earlier function of the program takes the same types: it has to be the same function, and to have no body yet.
+  proc compare_functions(s: u16) {
+    if strict() == 0 || is_own == 0 { return; }
+    var k: u16 = symbol_before[s];
+    for i: u32 in 0..256 {
+      if k >= own_symbols {
+        var same: u1 = symbol_what[k] == FUNCTION && symbol_n[k] == symbol_n[s];
+        for j: u16 in 0..32 { if j < zext(symbol_n[s], 16) { if take_type[symbol_at[k] + j] != take_type[symbol_at[s] + j] { same = 0; } } }
+        if same == 1 {
+          if symbol_type[k] != symbol_type[s] || (symbol_body[k] != 0 && symbol_body[s] != 0) { fail(DECLARED_TWICE); return; }
+          for j: u16 in 0..32 { if j < zext(symbol_n[s], 16) { if take_way[symbol_at[k] + j] != take_way[symbol_at[s] + j] { fail(DECLARED_TWICE); return; } } }
+        }
+        k = symbol_before[k];
+      }
+    }
   }
   proc tell_body(s: u16) {
     var k: u16 = symbol_before[s];
@@ -1790,16 +2258,57 @@ extend glsl {
   // ----- the beginning and the end
 
   reg token_at: u32;
+  // Functions that main() does not call are read too, for their faults: what they become is thrown away.
+  reg trying: u1;
+  reg try_next: u1;              // the function under way takes too much room, which does not matter
+  reg try_at: u16;
+  reg main_codes: u32;
+  reg main_fixed: u16;
+  reg main_most: u16;
+  reg main_next: u16;
+  proc try_function() {
+    codes = main_codes; fixed_n = main_fixed; most = main_most;
+    label = codes;
+    values = 0; parts = 0; signs = 0; blocks = 0; masks_n = 1; left = 0; straight = 1; frame = 0; waiting_from = 0; stepping = 0;
+    next = main_next;
+    kept_below = next;
+    if symbols > try_end { forget_symbols(try_end); }
+    let s: u16 = try_at;
+    if s >= symbols { trying = 0; doing = IDLE; return; }
+    try_at = s + 1;
+    if symbol_what[s] != FUNCTION || symbol_body[s] == 0 || symbol_used[s] == 1 { return; }
+    for i: u16 in 0..32 {
+      if i < zext(symbol_n[s], 16) {
+        let t: u8 = take_type[symbol_at[s] + i];
+        got = 0;
+        if t < SAMPLER || t >= MORE { take(size_of(t)); }
+        push_run(t, got);
+        value_left[values - 1] = 1;
+      }
+    }
+    token_at = symbol_body[s];
+    wait(WHOLE, THEN_MAIN, 0, 0);
+    choose_function(zext(symbol_name[s], 32), 0);
+  }
+  reg try_end: u16;
   proc begin_program() {
-    types = MORE; members = 0; symbols = 1; frame = 0; frames = 0; takes = 0; fixed_n = 0; next = FIXED[15:0]; most = next; codes = 0; label = 0; straight = 1;
+    trying = 0; try_next = 0; stepping = 0; taking = 0;
+    types = MORE; members = 0; symbols = 1; own_symbols = 0; is_own = 0; float_known = 0; samplers_known = 5; held = 0; in_held = 0; all_more = 0; column_said = 0; declared_more = 0; frame = 0; frames = 0; takes = 0; fixed_n = 0; next = FIXED[15:0]; most = next; codes = 0; label = 0; straight = 1;
     values = 0; parts = 0; signs = 0; blocks = 0; masks_n = 1; left = 0; kept_below = next; waiting_from = 0; in_struct = 0;
     number(0);                   // register 0 is 0
   }
   proc begin_main() {
-    let s: u16 = latest[W_MAIN];
+    let s: u16 = latest[GLW_MAIN];
     if s == 0 { fail(NO_FUNCTION); return; }
     // As if main() stood here.
+    try_end = symbols; main_next = next;
+    // What a program for corners gives is 0 where it does not say otherwise.
+    if strict() == 1 && is_vertex == 1 {
+      number(0);
+      label = codes;
+      for k: u16 in 1..4096 { if k < symbols && symbol_what[k] == VARIABLE && (symbol_way[k] & OUTPUT) != 0 { for i: u16 in 0..8192 { if i < size_of(symbol_type[k]) { put(O_MOVE, symbol_at[k] + i, got, 0, 0); } } } }
+    }
     wait(WHOLE, THEN_MAIN, 0, 0);
-    choose_function(W_MAIN, 0);
+    choose_function(GLW_MAIN, 0);
   }
 }

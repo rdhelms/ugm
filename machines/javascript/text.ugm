@@ -255,6 +255,7 @@ extend javascript {
       set_low(p, atom);
       return;
     }
+    if p >= REACH { atom = CHARS; no_room(); return; }
     atom = p;
     let k: u32 = h & (ATOMS - 1);
     set_mark(p, ATOM);

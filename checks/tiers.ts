@@ -11,14 +11,16 @@
 // and then, tick for tick (so that the closure tier's settle computes only some signals in each tick), and 400 whose
 // components give some of their registers and memories to their instances, tick for tick (so that the tick bodies of
 // several instances read and write one register or memory, in their order), and 1500 that run the steps of a program
-// (loops with "same_path"), tick for tick. The WebAssembly tier runs those that wasmSupport accepts; the others are no
+// (loops with "same_path"), tick for tick, and 400 whose loops do much the same to one element of a memory after another, which the
+// WebAssembly tier computes four steps at once (src/lanes.ts), tick for tick. The WebAssembly tier runs those that wasmSupport accepts; the others are no
 // case of it, and cover nothing for it. It makes a path (src/paths.ts) at the second start of a place, so that paths
 // run in the few ticks of a generated description. It runs each description twice: in the module that every Design has, and in
 // one made for a random tally of its tests (src/tally.ts), as it makes one for a machine that is slow.
 //
 // Where a machine's description says that a fn computes what an instruction does ("same_as"), the WebAssembly tier uses the
 // instruction. Each such fn is compared with the reference interpreter on pairs of operands: every pair of those in EDGES,
-// and pseudo-random ones, whose exponents are near each other in half of the cases.
+// and pseudo-random ones, whose exponents are near each other in half of the cases; once by itself, and once in a loop that goes
+// through the operands in memories, which that tier computes for several of them at once.
 //
 // The unit is the tier. A tier's cases are the generated descriptions it ran, each agreeing in lockstep, the
 // machine's roots, each covered (and, on the WebAssembly tier, supported), and the fns with "same_as" that they use.
@@ -34,7 +36,7 @@ import { closures } from '../src/closure.ts';
 import { wasmFor, wasmSupport, wasmWithPaths } from '../src/wasm.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
-import { randomDescription, randomExpression, randomTally, type Generated } from '../test/random.ts';
+import { randomDescription, randomExpression, randomLoops, randomTally, type Generated } from '../test/random.ts';
 import { sourcesFor } from '../src/sources.ts';
 import { roots } from '../web/roots.ts';
 
@@ -51,6 +53,7 @@ export function generatedPrograms(): Program[] {
   for (let seed = 1; seed <= 400; seed++) out.push({ what: `description seed ${seed} (state changes now and then)`, g: randomDescription(seed, true), every: 1 });
   for (let seed = 1; seed <= 400; seed++) out.push({ what: `description seed ${seed} (state given to instances)`, g: randomDescription(seed, false, true), every: 1 });
   for (let seed = 1; seed <= 1500; seed++) out.push({ what: `description seed ${seed} (steps of a program)`, g: randomDescription(seed, false, false, true), every: 1 });
+  for (let seed = 1; seed <= 400; seed++) out.push({ what: `description seed ${seed} (loops over memories)`, g: randomLoops(seed), every: 1 });
   return out;
 }
 
@@ -119,14 +122,23 @@ export function sameAsInstruction(tier: Tier, sources: readonly Source[], fn: Ro
     const near = (a & ~((1n << BigInt(w === 32 ? 22 : 51)) - 1n)) ^ random(w === 32 ? 24 : 54);
     operands.push([a, i % 2 === 0 ? random(w) : near].slice(0, params.length));
   }
+  const right: bigint[] = [];
+  const differs = (values: bigint[], got: bigint, expected: bigint): string => `${fn.name}(${values.map((v) => `0x${v.toString(16)}`).join(', ')}) is 0x${got.toString(16)}, not 0x${expected.toString(16)}`;
   for (const values of operands) {
-    const [got, right] = [mine, reference].map((m) => {
+    const [got, expected] = [mine, reference].map((m) => {
       names.forEach((n, i) => m.setInput(n, values[i]));
       m.step();
       return m.reg('r');
     });
-    if (got !== right) return `${fn.name}(${values.map((v) => `0x${v.toString(16)}`).join(', ')}) is 0x${got.toString(16)}, not 0x${right.toString(16)}`;
+    right.push(expected);
+    if (got !== expected) return differs(values, got, expected);
   }
+  const n = operands.length;
+  const loop = `component same_as_check { ${names.map((x, i) => `mem ${x}: u${params[i]}[${n}];`).join(' ')} mem r: u${result}[${n}]; tick { for i: u32 in 0..${n} { r[i] = ${fn.name}(${names.map((x) => `${x}[i]`).join(', ')}); } } }`;
+  const m = tier(elaborate([...sources, { file: 'same_as.ugm', text: loop }], 'same_as_check'));
+  names.forEach((x, k) => operands.forEach((o, i) => m.setMemValue(m.memSlot(x), i, o[k])));
+  m.step();
+  for (const [i, o] of operands.entries()) { const got = m.memValue(m.memSlot('r'), i); if (got !== right[i]) return `in a loop, ${differs(o, got, right[i])}`; }
   return null;
 }
 

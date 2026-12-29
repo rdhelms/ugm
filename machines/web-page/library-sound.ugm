@@ -1,7 +1,7 @@
 // Of the part of a web page that is written in JavaScript: sounds and music.
 
 extend web_page {
-  const LIBRARY_SOUND_BYTES: u32 = 70255;
+  const LIBRARY_SOUND_BYTES: u32 = 70269;
   const LIBRARY_SOUND: u8[LIBRARY_SOUND_BYTES] = [
     10,
     "  // ----- sound: what is connected to what is known here; the samples are made by the machine (sound.ugm), 128 at a time", 10,
@@ -385,7 +385,7 @@ extend web_page {
     "    };", 10,
     "  }, AudioScheduledSourceNode);", 10,
     "  methods(AudioBufferSourceNode.prototype, {", 10,
-    "    get buffer() { return samplers.get(this).buffer; }, set buffer(b) { if (b !== null && !buffers.has(b)) wrong('Failed to set the \'buffer\' property on \'AudioBufferSourceNode\': Failed to convert value to \'AudioBuffer\'.'); samplers.get(this).buffer = b; },", 10,
+    "    get buffer() { return samplers.get(this).buffer; }, set buffer(b = null) { if (b !== null && !buffers.has(b)) wrong('Failed to set the \'buffer\' property on \'AudioBufferSourceNode\': Failed to convert value to \'AudioBuffer\'.'); samplers.get(this).buffer = b; },", 10,
     "    get loop() { return samplers.get(this).loop; }, set loop(v) { samplers.get(this).loop = !!v; },", 10,
     "    get loopStart() { return samplers.get(this).from; }, set loopStart(v) { samplers.get(this).from = +v; },", 10,
     "    get loopEnd() { return samplers.get(this).to; }, set loopEnd(v) { samplers.get(this).to = +v; },", 10,
@@ -630,7 +630,7 @@ extend web_page {
     "  const waysThrough = new WeakMap();", 10,
     "  // UGM leaves out what a room adds: the sound goes through as it is.", 10,
     "  const ConvolverNode = nodeClass('ConvolverNode', 1, 1, (o, n, options) => { waysThrough.set(o, { buffer: options.buffer || null, normalize: !options.disableNormalization }); return () => { const i = comesIn(n, 0); if (waysThrough.get(o).buffer) passThrough(n, i); else n.outs[0] = SILENCE(i.n); }; });", 10,
-    "  methods(ConvolverNode.prototype, { get buffer() { return waysThrough.get(this).buffer; }, set buffer(v) { waysThrough.get(this).buffer = v; }, get normalize() { return waysThrough.get(this).normalize; }, set normalize(v) { waysThrough.get(this).normalize = !!v; } });", 10,
+    "  methods(ConvolverNode.prototype, { get buffer() { return waysThrough.get(this).buffer; }, set buffer(v = null) { waysThrough.get(this).buffer = v; }, get normalize() { return waysThrough.get(this).normalize; }, set normalize(v) { waysThrough.get(this).normalize = !!v; } });", 10,
     "  const IIRFilterNode = nodeClass('IIRFilterNode', 1, 1, (o, n, options) => {", 10,
     "    const f = [...options.feedforward], b = [...options.feedback], a0 = b[0];", 10,
     "    n.tail = 0.3;", 10,

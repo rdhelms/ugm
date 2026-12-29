@@ -7,7 +7,8 @@ fn whole_nearest(a: u32) -> u32 same_as f32.nearest { return f32_whole(a, 3); }
 
 extend glsl {
   // a * b + c, rounded once (from 64 bits: in about one of 2^29 cases, a second rounding changes the last bit).
-  fn mad(a: u32, b: u32, c: u32) -> u32 { return f32_from_f64(f64_add(f64_mul(f64_from_f32(a), f64_from_f32(b)), f64_from_f32(c))); }
+  // GLSL ES has no example to follow to the last bit: there it is rounded twice, which takes a fraction of the time.
+  fn mad(a: u32, b: u32, c: u32) -> u32 { return ES == 1 ? apart(a, b, c) : f32_from_f64(f64_add(f64_mul(f64_from_f32(a), f64_from_f32(b)), f64_from_f32(c))); }
   fn apart(a: u32, b: u32, c: u32) -> u32 { return f32_add(f32_mul(a, b), c); }                 // the same, rounded twice
   fn f32_sub(a: u32, b: u32) -> u32 { return f32_add(a, f32_neg(b)); }
   fn f32_abs(a: u32) -> u32 { return cat(1'd0, a[30:0]); }

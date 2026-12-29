@@ -13,13 +13,15 @@
 // Mesa's compiler also rewrites calculations, such as a * b + a * c to a * (b + c); this one computes them as the program has them, so that the last bits of such a
 // result can differ from Mesa's. The remainder (%) of whole numbers below 0, which GLSL leaves open, has here the sign of the first; Mesa takes them for numbers above 0.
 //
-// Not described: textures other than of two dimensions (those of three, of a cube, and arrays), smaller copies of a texture (its levels), textureGrad, textureOffset, matrices of
-// doubles, blocks of uniforms, subroutines, and programs of other kinds than for dots and corners. Some faulty programs are taken: those that declare a name twice in the
-// same block or mix the letters of xyzw, rgba and stpq.
+// Not described: matrices of doubles, subroutines, and programs of other kinds than for dots and corners. Some faulty programs are taken: those in
+// GLSL (not GLSL ES) that declare a name twice in the same block, and those that a function reads a variable in that is declared after it.
 
-component glsl(TEXT: u32 = 65536, TOKENS: u32 = 32768, NAMES: u32 = 4096, CODE: u32 = 65536, FIXED_WORDS: u32 = 65536, REGISTERS: u32 = 4096, LANES: u32 = 256, UNITS: u32 = 32, TEXELS: u32 = 65536) {
-  const FIXED: u32 = 1024;       // registers of constants and uniforms
-  const MASKS: u32 = 256; 
+component glsl(TEXT: u32 = 65536, TOKENS: u32 = 32768, NAMES: u32 = 4096, CODE: u32 = 65536, FIXED_WORDS: u32 = 65536, REGISTERS: u32 = 4096, LANES: u32 = 256, UNITS: u32 = 32, TEXELS: u32 = 65536,
+  FIXED: u32 = 1024,             // registers of constants and uniforms
+  ES: u32 = 0,                   // 1 the texts are in GLSL ES, of version 1.00 unless they say otherwise, as WebGL has it
+  PACE: u32 = 1024,              // steps of a program in one tick
+  BANKS: u32 = 1) {              // sets of registers, so that a program finds its constants and uniforms where they were when another one has run
+  const MASKS: u32 = 256;
   mem text: u8[TEXT];
   reg text_n: u32;
   mem code: u64[CODE];           // 63..56 what is done, 55..42 the register of the result, 41..28, 27..14 and 13..0 those that it is made of
@@ -27,9 +29,11 @@ component glsl(TEXT: u32 = 65536, TOKENS: u32 = 32768, NAMES: u32 = 4096, CODE: 
   mem fixed: u32[FIXED_WORDS];
   reg fixed_at: u32;
   reg is_vertex: u1;             // the program places corners
-  mem r: u32[REGISTERS * LANES];
+  mem r: u32[BANKS * REGISTERS * LANES];
+  reg bank: u32;                 // where the set that is in use begins: a multiple of REGISTERS * LANES
   mem texels: u32[TEXELS];
-  reg fetch_n: u32;              // how many of a program's constants and uniforms FETCH copies: as many as fixed_n was after COMPILE
+  reg fetch_n: u32;              // FETCH copies the constants and uniforms of a program from number fetch_from to before number fetch_n: all when this is what fixed_n was after COMPILE
+  reg fetch_from: u32;
 
   // What is declared before every program has the same registers in all of them.
   const DOT_PLACE: u32 = FIXED;  // gl_FragCoord
@@ -39,12 +43,14 @@ component glsl(TEXT: u32 = 65536, TOKENS: u32 = 32768, NAMES: u32 = 4096, CODE: 
   reg error: u4;
   const TOO_LONG: u4 = 1; const UNFINISHED: u4 = 2; const OTHER_NUMBER: u4 = 3; const ITS_ERROR: u4 = 4; const UNKNOWN_NAME: u4 = 5; const OTHER_TYPE: u4 = 6;
   const NOT_A_VARIABLE: u4 = 7; const NO_FUNCTION: u4 = 8; const OUTSIDE: u4 = 9; const ENDLESS: u4 = 10;
+  const NO_PRECISION: u4 = 11; const RESERVED: u4 = 12; const WRONG_PLACE: u4 = 13; const DECLARED_TWICE: u4 = 14; const OTHER_VERSION: u4 = 15;
   reg wrong: u16;                // the name that is not known, or the one of the function that there is not for what it was given
   reg doing: u4;
   const IDLE: u4 = 0; const READING: u4 = 1; const DECLARING_ALL: u4 = 2; const DECLARING: u4 = 3; const STATEMENT: u4 = 4; const ENDING: u4 = 5; const OPERAND: u4 = 6;
-  const OPERATOR: u4 = 7; const SKIPPING: u4 = 8; const SKIPPING_LAYOUT: u4 = 9; const SKIPPING_BODY: u4 = 10; const RUNNING: u4 = 11;
+  const OPERATOR: u4 = 7; const SKIPPING: u4 = 8; const SKIPPING_BODY: u4 = 10; const RUNNING: u4 = 11; const TRYING: u4 = 12;
   proc fail(e: u4) {
     if error != 0 { return; }
+    if trying == 1 && e == TOO_LONG { try_next = 1; return; }
     error = e;
     if doing != READING && doing != RUNNING {
       line = token[token_at][55:40];
@@ -75,7 +81,7 @@ component glsl(TEXT: u32 = 65536, TOKENS: u32 = 32768, NAMES: u32 = 4096, CODE: 
 
   reg lanes: u32;                // how many dots there are: a number that 4 divides, up to LANES
   proc each(o: u8, d: u32, a: u32, b: u32, c: u32) {
-    let to: u32 = d * LANES; let x: u32 = a * LANES; let y: u32 = b * LANES; let z: u32 = c * LANES; let n: u32 = lanes;
+    let to: u32 = bank + d * LANES; let x: u32 = bank + a * LANES; let y: u32 = bank + b * LANES; let z: u32 = bank + c * LANES; let n: u32 = lanes;
     match o {
       O_ADD => { for i: u32 in 0..LANES { if i >= n { return; } r[to + i] = f32_add(r[x + i], r[y + i]); } }
       O_SUB => { for i: u32 in 0..LANES { if i >= n { return; } r[to + i] = f32_sub(r[x + i], r[y + i]); } }
@@ -183,16 +189,18 @@ component glsl(TEXT: u32 = 65536, TOKENS: u32 = 32768, NAMES: u32 = 4096, CODE: 
     living = 0;
     for i: u32 in 0..LANES { if i >= lanes { return; } if live[i] == 1 { living = living + 1; } }
   }
-  fn place_of(a: u32, by: u32, i: u32) -> u32 { let k: u32 = a + by; return (k < REGISTERS ? k * LANES : 0) + i; }
+  fn place_of(a: u32, by: u32, i: u32) -> u32 { let k: u32 = a + by; return bank + (k < REGISTERS ? k * LANES : 0) + i; }
   proc step() {
     let w: u64 = code[code_at + step_at];
     let o: u8 = w[63:56];
     let d: u32 = zext(w[55:42], 32);
     let a: u32 = zext(w[41:28], 32);
     let b: u32 = zext(w[27:14], 32);
-    let to: u32 = d * LANES;
-    let x: u32 = a * LANES;
-    let y: u32 = b * LANES;
+    let to: u32 = bank + d * LANES;
+    let x: u32 = bank + a * LANES;
+    let y: u32 = bank + b * LANES;
+    let m: u32 = d * LANES;      // in `masks`
+    let m2: u32 = a * LANES;
     let n: u32 = lanes;
     step_at = step_at + 1;
     if o >= O_ADD && o != O_CASE { each(o, d, a, b, zext(w[13:0], 32)); return; }
@@ -209,31 +217,31 @@ component glsl(TEXT: u32 = 65536, TOKENS: u32 = 32768, NAMES: u32 = 4096, CODE: 
           if i < n {
             let on: u1 = live[i];
             let go: u1 = on & (r[x + i] != 0) ^ (on & (o == O_UNLESS));
-            masks[to + i] = on;
-            masks[to + LANES + i] = on & !go;
+            masks[m + i] = on;
+            masks[m + LANES + i] = on & !go;
             live[i] = go;
           }
         }
         count_living();
       }
-      O_ELSE => { for i: u32 in 0..LANES { if i < n { live[i] = masks[to + LANES + i] & !gone[i]; } } count_living(); }
+      O_ELSE => { for i: u32 in 0..LANES { if i < n { live[i] = masks[m + LANES + i] & !gone[i]; } } count_living(); }
       O_JOIN => {
         for i: u32 in 0..LANES {
           if i < n {
-            if a != 0 { gone[i] = gone[i] & !masks[x + i] | given_up[i]; masks[x + i] = 0; }
-            live[i] = masks[to + i] & !gone[i];
+            if a != 0 { gone[i] = gone[i] & !masks[m2 + i] | given_up[i]; masks[m2 + i] = 0; }
+            live[i] = masks[m + i] & !gone[i];
           }
         }
         count_living();
       }
-      O_MARK => { for i: u32 in 0..LANES { if i >= n { return; } masks[to + i] = live[i]; masks[to + LANES + i] = 0; masks[to + 2 * LANES + i] = 0; } }
-      O_LEAVE => { for i: u32 in 0..LANES { if i < n { if live[i] == 1 { masks[to + i] = 1; gone[i] = 1; live[i] = 0; } } } living = 0; }
-      O_TEST => { for i: u32 in 0..LANES { if i < n { if live[i] == 1 && r[x + i] == 0 { masks[to + i] = 1; gone[i] = 1; live[i] = 0; } } } count_living(); }
-      O_CASE => { for i: u32 in 0..LANES { if i < n { if masks[to + i] == 1 && r[x + i] != 0 { masks[to + i] = 0; gone[i] = 0; live[i] = 1; } } } count_living(); }
+      O_MARK => { for i: u32 in 0..LANES { if i >= n { return; } masks[m + i] = live[i]; masks[m + LANES + i] = 0; masks[m + 2 * LANES + i] = 0; } }
+      O_LEAVE => { for i: u32 in 0..LANES { if i < n { if live[i] == 1 { masks[m + i] = 1; gone[i] = 1; live[i] = 0; } } } living = 0; }
+      O_TEST => { for i: u32 in 0..LANES { if i < n { if live[i] == 1 && r[x + i] == 0 { masks[m + i] = 1; gone[i] = 1; live[i] = 0; } } } count_living(); }
+      O_CASE => { for i: u32 in 0..LANES { if i < n { if masks[m + i] == 1 && r[x + i] != 0 { masks[m + i] = 0; gone[i] = 0; live[i] = 1; } } } count_living(); }
       O_DISCARD => { for i: u32 in 0..LANES { if i < n { if live[i] == 1 { given_up[i] = 1; gone[i] = 1; live[i] = 0; } } } living = 0; }
       O_JUMP => { step_at = w[31:0]; }
       O_NONE => { if living == 0 { step_at = w[31:0]; } }
-      O_TEXTURE => { look_up(to, x); }
+      O_TEXTURE => { look_together(to, x); if together == 0 { look_up(to, x); } }
       _ => { doing = IDLE; }
     }
   }
@@ -298,7 +306,10 @@ component glsl(TEXT: u32 = 65536, TOKENS: u32 = 32768, NAMES: u32 = 4096, CODE: 
       let v: u32 = r[x + 2 * LANES + i];
       var c: u32 = 0;
       var mixed: u1 = 0;
-      if how == ITS_SIZE {
+      if unit_whole[k] == 1 {
+        look_whole(k, x, i);
+        for n: u32 in 0..4 { r[to + n * LANES + i] = in_parts == 1 ? found[n] : part_of(found_dot, n[1:0]); }
+      } else if how == ITS_SIZE {
         r[to + i] = unit_wide[k]; r[to + LANES + i] = unit_high[k]; r[to + 2 * LANES + i] = 1;
       } else {
         if how == ONE_DOT { c = u < unit_wide[k] && v < unit_high[k] ? texels[unit_at[k] + v * unit_wide[k] + u] : 0; }
@@ -347,9 +358,9 @@ component glsl(TEXT: u32 = 65536, TOKENS: u32 = 32768, NAMES: u32 = 4096, CODE: 
 
   tick {
     if doing == RUNNING {
-      for i: u32 in 0..1024 { if doing == RUNNING { step(); } }
+      for i: u32 in 0..PACE { if doing == RUNNING { step(); } }
       steps = steps + 1;
-      if steps == 1 << 12 { fail(ENDLESS); }
+      if steps == 4194304 / PACE { fail(ENDLESS); }
       if doing == IDLE { task = 0; }
     } else if doing != IDLE {
       for i: u32 in 0..8 {
@@ -363,9 +374,10 @@ component glsl(TEXT: u32 = 65536, TOKENS: u32 = 32768, NAMES: u32 = 4096, CODE: 
           OPERAND => { operand(); }
           OPERATOR => { operator(); }
           SKIPPING => { skip(); }
-          SKIPPING_LAYOUT => { skip(); if doing == STATEMENT { doing = DECLARING; } }
+          TRYING => { try_function(); }
           _ => { skip_body(); }
         }
+        if try_next == 1 { try_next = 0; doing = TRYING; }
         if error != 0 { doing = IDLE; }
       }
       if doing == IDLE { task = 0; }
@@ -373,7 +385,7 @@ component glsl(TEXT: u32 = 65536, TOKENS: u32 = 32768, NAMES: u32 = 4096, CODE: 
       match task {
         COMPILE => { error = 0; doing = READING; begin_reading(); begin_program(); }
         FETCH => {
-          for i: u32 in 0..FIXED { if i < fetch_n { let v: u32 = fixed[fixed_at + i]; for k: u32 in 0..LANES { r[i * LANES + k] = v; } } }
+          for i: u32 in 0..FIXED { if i >= fetch_from && i < fetch_n { let v: u32 = fixed[fixed_at + i]; for k: u32 in 0..LANES { r[bank + i * LANES + k] = v; } } }
           task = 0;
         }
         _ => {

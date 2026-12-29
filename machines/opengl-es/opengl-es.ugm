@@ -1,0 +1,515 @@
+// OpenGL ES 2.0 and 3.0, as WebGL 1.0 and 2.0 have them: what a program asks of a graphics card. It keeps buffers of numbers, textures and programs in GLSL (machines/glsl), and
+// draws points, lines and triangles into pictures of colours, depths and stencil numbers.
+//
+// Whoever holds this component writes calls into `calls`, one behind the other, and how many words they are into `calls_n`. A call is a word with its number in 7..0 and how many
+// numbers go with it in 31..8, and then these. When `calls_n` is 0 again all of them are done, and what the last one that answers has answered is in `answer`. Objects (buffers,
+// textures, shaders and others) have numbers, which are never 0. Large things, such as the dots of a texture, go through `store`: a call gives the holder a place there to write
+// them to, or to read them from.
+//
+// objects.ugm has buffers and vertex arrays; pixels.ugm textures and the ways in which dots are written; frames.ugm renderbuffers and framebuffers; programs.ugm shaders, programs
+// and uniforms; draw.ugm draws; lay.ugm tests and mixes the dots. What the calls do follows the OpenGL ES 3.0.6 and WebGL specifications.
+//
+// Where the specifications leave a choice: a line is one dot wide; nothing is smoothed at its edges (a renderbuffer of several samples has one); a place on the screen is rounded
+// to 1/256 of a dot; numbers that a draw reads from beyond a buffer's end are 0.
+
+component opengl_es(
+  STORE: u32 = 262144,           // words of `store`
+  OBJECTS: u32 = 4096,
+  TEXT: u32 = 65536,             // bytes of a shader's text
+  CODE: u32 = 131072,            // steps of all programs
+  FIXED_WORDS: u32 = 65536,      // their constants and uniforms
+  PACE: u32 = 12                 // steps of a program that one tick does, for 256 dots at once
+) {
+  const LIST: u32 = 16400;
+  mem calls: u32[LIST];
+  reg calls_n: u32;
+  reg calls_at: u32;              // the next call
+  reg call: u8;                  // the one under way, and its numbers
+  mem given: u32[LIST];
+  mem answer: u32[64];           // its last word: whether the call has made an error
+  mem store: u32[STORE];
+  mem gl_text: u8[TEXT];         // a shader's text on its way in; also names
+  reg gl_text_n: u32;
+
+  // ----- the calls. Those of one line, from given[0] on, and what they answer after the colon
+
+  const CONTEXT: u8 = 1;         // wide, high, what it has (1 opacity, 2 depth, 4 stencil), 1 or 2 for the version of WebGL : its number
+  const USE: u8 = 2;             // context
+  const RESIZE: u8 = 3;          // wide, high : whether there was room; no error
+  const END_CONTEXT: u8 = 4;
+  const SHOWN: u8 = 5;           // : where the colours of the picture are, wide, high
+  const ERROR_NOW: u8 = 6;       // : the oldest kind of error, or 0
+  const FAULT: u8 = 7;           // an error that the holder found
+  const SET: u8 = 8;             // place in the state, how many, numbers: without any test
+  const GET: u8 = 9;             // place in the state, or 65536 and a place in the transform feedback object that is in use, how many : numbers
+  const OFFER: u8 = 10;          // bits of extensions that are in use from now on
+  const MAKE: u8 = 11;           // kind of object, what it is for : its number, and which one it is of all that were ever made
+  const DROP: u8 = 12;           // object
+  const IS: u8 = 13;             // object, kind, which one it is : whether it is one and was bound once, and whether it is still there
+  const SWITCH: u8 = 14;         // capability, on or off
+  const IS_ON: u8 = 15;          // capability
+  const BIND_BUFFER: u8 = 16;    // target, buffer
+  const BUFFER_SIZE: u8 = 17;    // target, bytes, usage : where its bytes go, or 0
+  const BUFFER_PART: u8 = 18;    // target, from, bytes : where they go (the word, and which byte of it), or 0
+  const BUFFER_ASK: u8 = 19;     // target, name
+  const COPY_BUFFER: u8 = 20;    // from which target, to which, from, to, bytes
+  const BIND_VERTICES: u8 = 21;  // vertex array, or 0
+  const ATTRIBUTE_ON: u8 = 22;   // index, on or off
+  const ATTRIBUTE_PLACE: u8 = 23;          // index, size, type, normalized, stride, offset, whether whole numbers
+  const ATTRIBUTE_STEP: u8 = 24; // index, divisor
+  const ATTRIBUTE_VALUE: u8 = 25;          // index, four numbers, their type
+  const ATTRIBUTE_ASK: u8 = 26;  // index, name
+  const BIND_TEXTURE: u8 = 27;   // target, texture
+  const TEXTURE_SET: u8 = 28;    // target, name, value as a whole number, value in binary32
+  const TEXTURE_ASK: u8 = 29;    // target, name
+  // Of the next two, given[13] is 1 when the numbers are in the buffer that is bound for them, from byte given[15] on; otherwise given[14] is how many bytes the holder has.
+  const PICTURE: u8 = 30;        // target, level, internal format, wide, high, deep, format, type, whether the numbers follow, kind of source, whether it is solid : where they go, or 0
+  const PICTURE_PART: u8 = 31;   // target, level, x, y, z, wide, high, deep, format, type, kind of source, whether it is solid : where they go, or 0
+  const PICTURE_DONE: u8 = 32;   // the numbers of the last two are there
+  const PICTURE_ROOM: u8 = 33;   // target, levels, internal format, wide, high, deep
+  const PICTURE_COPY: u8 = 34;   // target, level, internal format or 0 for a part, x, y, z, from x, from y, wide, high
+  const SMALLER: u8 = 35;        // target: its levels are made
+  const BIND_RENDERBUFFER: u8 = 36;
+  const RENDERBUFFER_ROOM: u8 = 37;        // samples, internal format, wide, high
+  const RENDERBUFFER_ASK: u8 = 38;         // name
+  const BIND_FRAMEBUFFER: u8 = 39;         // target, framebuffer or 0
+  const ATTACH: u8 = 40;         // target, attachment, kind (0 none, 1 texture, 2 renderbuffer), object, level, texture target, layer
+  const ATTACHED: u8 = 41;       // target, attachment, name
+  const STATUS: u8 = 42;         // target
+  const TARGETS: u8 = 43;        // how many, attachments
+  const READS: u8 = 44;          // attachment
+  const CLEAR: u8 = 45;          // bits
+  const CLEAR_ONE: u8 = 46;      // buffer, which, four numbers, their type
+  const READ: u8 = 47;           // x, y, wide, high, format, type : where the numbers are, or 0, how many bytes they are in a row, and whether they are in a buffer already
+  const FORGET: u8 = 48;         // the place that READ gave is no longer needed
+  const BLIT: u8 = 49;           // x0, y0, x1, y1 from, x0, y0, x1, y1 to, bits, filter
+  const SHADER_TEXT: u8 = 50;    // shader; its text is in gl_text
+  const COMPILE: u8 = 51;        // shader : whether it could, its error, the line, where the name that is wrong is in the text, how long that is
+  const JOIN: u8 = 52;           // program, shader
+  const PART: u8 = 53;           // program, shader
+  const NAME_PLACE: u8 = 54;     // program, index; the attribute's name is in gl_text
+  const LINK: u8 = 55;           // program : whether it could, why not
+  const USE_PROGRAM: u8 = 56;    // program, or 0
+  const PROGRAM_ASK: u8 = 57;    // program, name
+  const ACTIVE: u8 = 58;         // program, 0 an attribute or 1 a uniform, which : its type, size, and how long its name is, which is in gl_text; and more
+  const PLACE_OF: u8 = 59;       // program, 0 an attribute, 1 a uniform, 2 an output or 3 a block of uniforms; its name is in gl_text : its place, or all ones
+  const UNIFORM: u8 = 60;        // place, kind (0 floats, 1 whole numbers, 2 natural numbers, 3 a matrix), numbers in each (a matrix: columns * 8 + rows), how many, turned, numbers
+  const UNIFORM_ASK: u8 = 61;    // program, place : type, numbers
+  const DRAW: u8 = 62;           // mode, first, count, how many times
+  const DRAW_INDEXED: u8 = 63;   // mode, count, type, offset, how many times
+  const NEW_PICTURE: u8 = 64;    // the picture was shown: it is cleared, unless given[0] is 1
+  const BIND_PLACE: u8 = 65;     // target, index, buffer, offset, size or 0 for all
+  const BLOCK_PLACE: u8 = 66;    // program, block, index
+  const BLOCK_ASK: u8 = 67;      // program, block : ...
+  const BIND_SAMPLER: u8 = 68;   // unit, sampler
+  const SAMPLER_SET: u8 = 69;    // sampler, name, value as a whole number, value in binary32
+  const SAMPLER_ASK: u8 = 70;    // sampler, name
+  const BEGIN_QUERY: u8 = 71;    // target, query
+  const END_QUERY: u8 = 72;      // target
+  const QUERY_ASK: u8 = 73;      // query
+  const FEEDBACK_NAMES: u8 = 74; // program, how many, whether in one buffer; the names are in gl_text, each with a 0 after it
+  const BEGIN_FEEDBACK: u8 = 75; // mode
+  const END_FEEDBACK: u8 = 76;
+  const PAUSE_FEEDBACK: u8 = 77; // 1 it rests, 0 it goes on
+  const BIND_FEEDBACK: u8 = 78;  // object, or 0
+  const FEEDBACK_ASK: u8 = 79;   // program, which : type, size; its name is the one that the program asked for
+  const FORGET_PARTS: u8 = 80;   // target, how many, attachments: their dots need not be kept
+  const PACKED_PICTURE: u8 = 81; // target, level, internal format, wide, high, deep, bytes, whether they are in a buffer, from which byte, whether it is solid : where they go; PICTURE_DONE follows when there is such a place
+  const FRAME_ASK: u8 = 83;      // : bits of red, green, blue, opacity, depth and stencil of the framebuffer that is drawn into, the buffer of corners' numbers, the state of the transform feedback
+  const TARGET_ASK: u8 = 84;     // 0 what is drawn into as one of eight colours or 1 what is read, which of the eight : its name
+  const PACKED_PART: u8 = 82;    // target, level, x, y, z, wide, high, deep, format, bytes, whether they are in a buffer, from which byte, whether it is solid : likewise
+
+  // ----- errors
+
+  const INVALID_ENUM: u32 = 0x500; const INVALID_VALUE: u32 = 0x501; const INVALID_OPERATION: u32 = 0x502; const OUT_OF_MEMORY: u32 = 0x505; const INVALID_FRAMEBUFFER: u32 = 0x506;
+  reg faulty: u1;                // the call under way has made an error
+  proc fault(e: u32) {
+    faulty = 1;
+    if at_context != 0 { store[at_context] = store[at_context] | (32'd1 << e[4:0]); }
+  }
+  proc error_now() {
+    answer[0] = 0;
+    for i: u32 in 0..7 { if (st(S_ERRORS) >> i)[0] == 1 { answer[0] = 0x500 + i; set(S_ERRORS, st(S_ERRORS) & ~(32'd1 << i)); return; } }
+  }
+
+  // ----- the state of a context: numbers in `store`
+
+  reg at_context: u32;
+  reg the_context: u32;
+  fn st(i: u32) -> u32 { return store[at_context + i]; }
+  proc set(i: u32, v: u32) { store[at_context + i] = v; }
+  const S_ERRORS: u32 = 0;
+  const S_ON: u32 = 1;           // a bit for each capability, as capability() numbers them
+  const S_CLEAR: u32 = 2;        // four in binary32
+  const S_CLEAR_DEPTH: u32 = 6;
+  const S_CLEAR_STENCIL: u32 = 7;
+  const S_COLOURS: u32 = 8;      // which of red, green, blue and opacity can change: bits 0 to 3
+  const S_DEPTHS: u32 = 9;       // whether depths can change
+  const S_BLEND: u32 = 10;       // four in binary32
+  const S_EQUATION: u32 = 14;    // of the colours, of the opacity
+  const S_FACTORS: u32 = 16;     // of the colours: what is drawn, what is there; of the opacity
+  const S_CULL: u32 = 20;
+  const S_FRONT: u32 = 21;
+  const S_NEARER: u32 = 22;      // depthFunc
+  const S_NEAR: u32 = 23;        // depthRange
+  const S_LINE: u32 = 25;
+  const S_SLOPE: u32 = 26;       // polygonOffset
+  const S_COVERAGE: u32 = 28;    // sampleCoverage, and whether it is turned round
+  const S_SCISSOR: u32 = 30;
+  const S_VIEW: u32 = 34;
+  const S_STENCIL: u32 = 38;     // of the front: way to compare, number, its mask, mask of what can change, what is done when it fails, when the depth fails, and when none does;
+  const STENCILS: u32 = 7;       // then the back
+  const S_HINTS: u32 = 52;
+  const S_PACK: u32 = 54;        // alignment, row length, rows and dots left out
+  const S_UNPACK: u32 = 58;      // the same, then pictures left out, the height of a picture
+  const S_ACTIVE: u32 = 64;      // the texture unit
+  const S_BUFFERS: u32 = 65;     // those bound to: ARRAY_BUFFER, COPY_READ, COPY_WRITE, PIXEL_PACK, PIXEL_UNPACK, UNIFORM, TRANSFORM_FEEDBACK
+  const S_PROGRAM: u32 = 72;
+  const S_DRAWS_TO: u32 = 73;    // the framebuffer that is bound, or 0
+  const S_READS: u32 = 74;
+  const S_RENDERBUFFER: u32 = 75;
+  const S_VERTICES: u32 = 76;    // the vertex array in use
+  const S_FEEDBACK: u32 = 77;    // the transform feedback object in use
+  const S_QUERIES: u32 = 78;     // whether a dot is drawn; and how many shapes the transform feedback wrote
+  const S_SCREEN: u32 = 80;      // the framebuffer that is the picture
+  const S_OWN_VERTICES: u32 = 81;          // those of 0
+  const S_OWN_FEEDBACK: u32 = 82;
+  const S_VERSION: u32 = 83;
+  const S_OFFERS: u32 = 84;
+  const S_FLIP: u32 = 85;        // UNPACK_FLIP_Y_WEBGL
+  const S_MULTIPLY: u32 = 86;    // UNPACK_PREMULTIPLY_ALPHA_WEBGL
+  const S_TEXTURES: u32 = 96;    // for each unit: of two dimensions, a cube, three dimensions, an array; and the sampler
+  const UNITS: u32 = 32;
+  const S_BLOCKS: u32 = 256;     // for each index of uniform blocks: buffer, offset, size
+  const BLOCKS: u32 = 24;
+  const S_VALUES: u32 = 328;     // for each attribute without an array: four numbers, their type
+  const ATTRIBUTES: u32 = 16;
+  const S_SIZE: u32 = 408;
+
+  // What a context can use besides what WebGL 1 has.
+  const O_ELEMENT_UINT: u32 = 1; const O_VERTICES: u32 = 2; const O_INSTANCES: u32 = 4; const O_MIN_MAX: u32 = 8; const O_FLOATS: u32 = 16; const O_HALVES: u32 = 32;
+  const O_FLOATS_MIXED: u32 = 64; const O_HALVES_MIXED: u32 = 128; const O_DEPTH_TEXTURE: u32 = 256; const O_TARGETS: u32 = 512; const O_DERIVATIVES: u32 = 1024;
+  const O_LEVEL: u32 = 2048; const O_FRAGMENT_DEPTH: u32 = 4096; const O_SRGB: u32 = 8192; const O_SMOOTHER: u32 = 16384; const O_DRAW_FLOATS: u32 = 32768;
+  const O_DRAW_HALVES: u32 = 65536; const O_BLEND_FLOATS: u32 = 131072; const O_LEVEL_ZERO: u32 = 262144; const O_S3TC: u32 = 524288; const O_S3TC_SRGB: u32 = 1048576;
+  fn has(o: u32) -> u1 { return (st(S_OFFERS) & o) != 0; }
+  fn newer() -> u1 { return st(S_VERSION) == 2; }
+
+  proc new_context() {
+    let version: u32 = given[3];
+    make_object(K_CONTEXT, S_SIZE);
+    if made == 0 { answer[0] = 0; return; }
+    the_context = made;
+    at_context = ob_at[made];
+    set(S_VERSION, version);
+    set(S_ON, 8);                // DITHER
+    set(S_CLEAR_DEPTH, F_ONE); set(S_COLOURS, 15); set(S_DEPTHS, 1);
+    set(S_EQUATION, 0x8006); set(S_EQUATION + 1, 0x8006); set(S_FACTORS, 1); set(S_FACTORS + 2, 1);
+    set(S_CULL, 0x405); set(S_FRONT, 0x901); set(S_NEARER, 0x201); set(S_NEAR + 1, F_ONE); set(S_LINE, F_ONE);
+    set(S_COVERAGE, F_ONE);
+    set(S_SCISSOR + 2, given[0]); set(S_SCISSOR + 3, given[1]); set(S_VIEW + 2, given[0]); set(S_VIEW + 3, given[1]);
+    for i: u32 in 0..2 {
+      let s: u32 = S_STENCIL + i * STENCILS;
+      set(s, 0x207); set(s + 2, 0xFFFFFFFF); set(s + 3, 0xFFFFFFFF); set(s + 4, 0x1E00); set(s + 5, 0x1E00); set(s + 6, 0x1E00);
+    }
+    set(S_HINTS, 0x1100); set(S_HINTS + 1, 0x1100); set(S_PACK, 4); set(S_UNPACK, 4);
+    for i: u32 in 0..ATTRIBUTES { set(S_VALUES + i * 5 + 3, F_ONE); set(S_VALUES + i * 5 + 4, 0x1406); }
+    make_object(K_VERTICES, V_SIZE);
+    set(S_OWN_VERTICES, made); set(S_VERTICES, made);
+    make_object(K_FEEDBACK, X_SIZE);
+    set(S_OWN_FEEDBACK, made); set(S_FEEDBACK, made);
+    make_object(K_FRAMEBUFFER, FB_SIZE);
+    set(S_SCREEN, made);
+    let f: u32 = ob_at[made];
+    store[f + FB_READ] = 0; store[f + FB_DRAW] = 1; store[f + FB_SCREEN] = 1;
+    make_object(K_RENDERBUFFER, R_SIZE);
+    store[f] = 2; store[f + 1] = made;
+    store[ob_at[made] + R_FORMAT] = given[2][0] == 1 ? 0x8058 : 0x8051;
+    if given[2][2:1] != 0 {
+      make_object(K_RENDERBUFFER, R_SIZE);
+      store[ob_at[made] + R_FORMAT] = given[2][2:1] == 3 ? 0x88F0 : (given[2][1] == 1 ? 0x81A6 : 0x8D48);
+      if given[2][1] == 1 { store[f + 32] = 2; store[f + 33] = made; }
+      if given[2][2] == 1 { store[f + 36] = 2; store[f + 37] = made; }
+    }
+    resize(given[0], given[1]);
+    answer[0] = the_context;
+  }
+  proc use_context(c: u32) { the_context = c; at_context = c == 0 ? 0 : ob_at[c]; }
+  // The picture gets another size, and is cleared.
+  proc resize(w: u32, h: u32) {
+    let f: u32 = ob_at[st(S_SCREEN)];
+    let colours: u32 = ob_at[store[f + 1]];
+    renderbuffer_room(store[f + 1], store[colours + R_FORMAT], w, h, 0);
+    let d: u32 = store[f + 33] != 0 ? store[f + 33] : store[f + 37];
+    if d != 0 { renderbuffer_room(d, store[ob_at[d] + R_FORMAT], w, h, 0); }
+    new_picture();
+    answer[0] = store[colours + R_AT] != 0 && (d == 0 || store[ob_at[d] + R_AT] != 0) ? 1 : 0;
+  }
+  proc new_picture() {
+    let f: u32 = ob_at[st(S_SCREEN)];
+    let c: u32 = ob_at[store[f + 1]];
+    let n: u32 = store[c + R_WIDE] * store[c + R_HIGH];
+    if store[c + R_AT] != 0 { fill_words(store[c + R_AT], n, store[c + R_FORMAT] == 0x8051 ? 0xFF000000 : 0); }
+    let k: u32 = store[f + 33] != 0 ? store[f + 33] : store[f + 37];
+    if k == 0 { return; }
+    let d: u32 = ob_at[k];
+    if store[d + R_AT] == 0 { return; }
+    if store[f + 33] != 0 { fill_words(store[d + R_AT], n, 0xFFFFFF); }
+    if store[f + 37] != 0 { fill_words(store[d + R_AT] + (store[f + 33] != 0 ? n : 0), n, 0); }
+  }
+  proc fill_words(at: u32, n: u32, v: u32) { for i: u32 in 0..STORE { if i >= n { return; } store[at + i] = v; } }
+  proc shown() {
+    let c: u32 = ob_at[store[ob_at[st(S_SCREEN)] + 1]];
+    answer[0] = store[c + R_AT]; answer[1] = store[c + R_WIDE]; answer[2] = store[c + R_HIGH];
+  }
+  proc end_context() {
+    for i: u32 in 1..OBJECTS { if ob_kind[i] != 0 && ob_owner[i] == the_context && i != the_context { ob_refs[i] = 0; free_object(i); } }
+    let c: u32 = the_context;
+    use_context(0);
+    ob_refs[c] = 0;
+    free_object(c);
+  }
+
+  // Capabilities, by the bit that each has in S_ON; 31 for what is none.
+  fn capability(c: u32) -> u5 {
+    match c {
+      0x0BE2 => { return 0; } 0x0B44 => { return 1; } 0x0B71 => { return 2; } 0x0BD0 => { return 3; } 0x8037 => { return 4; } 0x809E => { return 5; } 0x80A0 => { return 6; }
+      0x0C11 => { return 7; } 0x0B90 => { return 8; } 0x8C89 => { return newer() == 1 ? 9 : 31; }
+      _ => { return 31; }
+    }
+    return 31;
+  }
+  fn on(c: u32) -> u1 { return (st(S_ON) >> c)[0]; }
+  const BLENDS: u32 = 0; const CULLS: u32 = 1; const TESTS_DEPTH: u32 = 2; const OFFSETS: u32 = 4; const SCISSORS: u32 = 7; const TESTS_STENCIL: u32 = 8; const DRAWS_NOTHING: u32 = 9;
+
+  // ----- `store`: a chain of blocks, each with a word before it that says how long it is, that word included, times 2, and whether it is in use
+
+  reg room: u32;                 // the block that was taken last, or 0
+  reg rover: u32;
+  proc take_room(n: u32) {       // n words, all 0
+    let want: u32 = n + 1;
+    var at: u32 = rover;
+    var again: u1 = 0;
+    room = 0;
+    if store[0] == 0 { store[0] = STORE << 1; at = 0; }
+    for i: u32 in 0..STORE {
+      if at >= STORE {
+        if again == 1 { rover = 0; return; }
+        again = 1;
+        at = 0;
+      }
+      let size: u32 = store[at] >> 1;
+      if store[at][0] == 1 { at = at + size; }
+      else if at + size < STORE && store[at + size][0] == 0 { store[at] = (size + (store[at + size] >> 1)) << 1; }       // two free blocks become one
+      else if size >= want {
+        if size > want { store[at + want] = (size - want) << 1; }
+        store[at] = want << 1 | 1;
+        room = at + 1;
+        rover = at + want;
+        fill_words(room, n, 0);
+        return;
+      }
+      else { at = at + size; }
+    }
+    rover = 0;
+  }
+  proc leave_room(at: u32) {
+    if at == 0 { return; }
+    store[at - 1] = store[at - 1] & 0xFFFFFFFE;
+    if at - 1 < rover { rover = at - 1; }
+  }
+  fn room_size(at: u32) -> u32 { return at == 0 ? 0 : (store[at - 1] >> 1) - 1; }
+
+  // ----- objects
+
+  const K_CONTEXT: u8 = 1; const K_BUFFER: u8 = 2; const K_TEXTURE: u8 = 3; const K_FRAMEBUFFER: u8 = 4; const K_RENDERBUFFER: u8 = 5; const K_SHADER: u8 = 6; const K_PROGRAM: u8 = 7;
+  const K_VERTICES: u8 = 8; const K_SAMPLER: u8 = 9; const K_QUERY: u8 = 10; const K_FEEDBACK: u8 = 11;
+  mem ob_kind: u8[OBJECTS];
+  mem ob_at: u32[OBJECTS];       // its numbers in `store`
+  mem ob_refs: u16[OBJECTS];     // how often other objects, and what is in use, name it
+  mem ob_dropped: u1[OBJECTS];   // it goes once nothing names it any more
+  mem ob_bound: u1[OBJECTS];     // it was in use once
+  mem ob_owner: u32[OBJECTS];    // its context
+  mem ob_which: u32[OBJECTS];
+  reg made_n: u32;               // how many were ever made
+  reg made: u32;                 // the object that was made last, or 0
+  reg next_object: u32;
+  proc make_object(kind: u8, n: u32) {
+    made = 0;
+    for i: u32 in 0..OBJECTS {
+      let k: u32 = next_object + 1 < OBJECTS ? next_object + 1 : 1;
+      next_object = k;
+      if ob_kind[k] == 0 {
+        take_room(n);
+        if room == 0 { fault(OUT_OF_MEMORY); return; }
+        ob_kind[k] = kind; ob_at[k] = room; ob_refs[k] = 0; ob_dropped[k] = 0; ob_bound[k] = 0; ob_owner[k] = the_context;
+        made_n = made_n + 1;
+        ob_which[k] = made_n;
+        made = k;
+        return;
+      }
+    }
+    fault(OUT_OF_MEMORY);
+  }
+  fn is_kind(o: u32, kind: u8) -> u1 { return o != 0 && o < OBJECTS && ob_kind[o] == kind; }
+  proc keep(o: u32) { if o != 0 { ob_refs[o] = ob_refs[o] + 1; } }
+  proc let_go(o: u32) {
+    if o != 0 {
+      if ob_refs[o] != 0 { ob_refs[o] = ob_refs[o] - 1; }
+      if ob_refs[o] == 0 && ob_dropped[o] == 1 {
+        // With a program go the shaders that only it kept.
+        let at: u32 = ob_at[o]; let is_program: u1 = ob_kind[o] == K_PROGRAM;
+        let v: u32 = is_program == 1 ? store[at + P_SHADERS] : 0; let f: u32 = is_program == 1 ? store[at + P_SHADERS + 1] : 0;
+        free_object(o);
+        let_go_shader(v);
+        let_go_shader(f);
+      }
+    }
+  }
+  proc let_go_shader(o: u32) { if o != 0 { ob_refs[o] = ob_refs[o] - 1; if ob_refs[o] == 0 && ob_dropped[o] == 1 { free_object(o); } } }
+  proc free_object(o: u32) {
+    let at: u32 = ob_at[o];
+    match ob_kind[o] {
+      K_BUFFER => { leave_room(store[at + B_AT]); }
+      K_TEXTURE => { free_levels(at); }
+      K_RENDERBUFFER => { leave_room(store[at + R_AT]); }
+      K_SHADER => { leave_room(store[at + H_TEXT]); forget_translation(at); }
+      K_PROGRAM => { unlink(at); leave_room(store[at + P_ASKED]); }
+      _ => { }
+    }
+    leave_room(at);
+    ob_kind[o] = 0;
+  }
+  // An object that a slot of the state or of another object names is replaced there by another one.
+  proc change(slot: u32, o: u32) {
+    let was: u32 = store[slot];
+    if was != o { keep(o); store[slot] = o; let_go(was); }
+  }
+
+  proc make() {
+    let kind: u8 = given[0][7:0];
+    match kind {
+      K_BUFFER => { make_object(kind, B_SIZE_ALL); }
+      K_TEXTURE => { make_object(kind, T_SIZE); if made != 0 { new_texture(ob_at[made]); } }
+      K_FRAMEBUFFER => { make_object(kind, FB_SIZE); if made != 0 { store[ob_at[made] + FB_DRAW] = 1; } }
+      K_RENDERBUFFER => { make_object(kind, R_SIZE); if made != 0 { store[ob_at[made] + R_FORMAT] = 0x8056; } }
+      K_SHADER => { make_object(kind, H_SIZE); if made != 0 { store[ob_at[made] + H_VERTEX] = given[1]; } }
+      K_PROGRAM => { make_object(kind, P_SIZE); if made != 0 { store[ob_at[made] + P_FEEDBACK_MODE] = 0x8C8C; } }
+      K_VERTICES => { make_object(kind, V_SIZE); }
+      K_SAMPLER => { make_object(kind, T_SIZE); if made != 0 { new_texture(ob_at[made]); } }
+      K_QUERY => { make_object(kind, 4); }
+      _ => { make_object(K_FEEDBACK, X_SIZE); }
+    }
+    answer[0] = made; answer[1] = made_n;
+  }
+  // An object goes: at once where nothing but the bindings of the context named it, or when the last that names it goes.
+  proc drop_object(o: u32) {
+    if o == 0 || o >= OBJECTS || ob_dropped[o] == 1 { return; }
+    let kind: u8 = ob_kind[o];
+    if kind == 0 || kind == K_CONTEXT { return; }
+    keep(o);
+    match kind {
+      K_BUFFER => {
+        for i: u32 in 0..7 { if st(S_BUFFERS + i) == o { change(at_context + S_BUFFERS + i, 0); } }
+        for i: u32 in 0..BLOCKS { if st(S_BLOCKS + i * 3) == o { change(at_context + S_BLOCKS + i * 3, 0); } }
+        let v: u32 = ob_at[st(S_VERTICES)];
+        if store[v] == o { change(v, 0); }
+        for i: u32 in 0..ATTRIBUTES { if store[v + V_FIRST + i * V_EACH + 1] == o { change(v + V_FIRST + i * V_EACH + 1, 0); } }
+        let x: u32 = ob_at[st(S_FEEDBACK)];
+        for i: u32 in 0..4 { if store[x + X_BUFFERS + i * 3] == o { change(x + X_BUFFERS + i * 3, 0); } }
+      }
+      K_TEXTURE => {
+        for i: u32 in 0..UNITS { for j: u32 in 0..4 { if st(S_TEXTURES + i * 5 + j) == o { change(at_context + S_TEXTURES + i * 5 + j, 0); } } }
+        detach(st(S_DRAWS_TO), o);
+        detach(st(S_READS), o);
+      }
+      K_SAMPLER => { for i: u32 in 0..UNITS { if st(S_TEXTURES + i * 5 + 4) == o { change(at_context + S_TEXTURES + i * 5 + 4, 0); } } }
+      K_RENDERBUFFER => {
+        if st(S_RENDERBUFFER) == o { change(at_context + S_RENDERBUFFER, 0); }
+        detach(st(S_DRAWS_TO), o);
+        detach(st(S_READS), o);
+      }
+      K_FRAMEBUFFER => {
+        if st(S_DRAWS_TO) == o { change(at_context + S_DRAWS_TO, 0); }
+        if st(S_READS) == o { change(at_context + S_READS, 0); }
+        for i: u32 in 0..11 { change(ob_at[o] + i * 4 + 1, 0); }
+      }
+      K_VERTICES => {
+        if st(S_VERTICES) == o { change(at_context + S_VERTICES, st(S_OWN_VERTICES)); }
+        change(ob_at[o], 0);
+        for i: u32 in 0..ATTRIBUTES { change(ob_at[o] + V_FIRST + i * V_EACH + 1, 0); }
+      }
+      K_FEEDBACK => {
+        if st(S_FEEDBACK) == o { change(at_context + S_FEEDBACK, st(S_OWN_FEEDBACK)); }
+        for i: u32 in 0..4 { change(ob_at[o] + X_BUFFERS + i * 3, 0); }
+      }
+      K_QUERY => { for i: u32 in 0..2 { if st(S_QUERIES + i) == o { set(S_QUERIES + i, 0); } } }
+      _ => { }
+    }
+    ob_dropped[o] = 1;
+    let_go(o);
+  }
+
+  // ----- a tick
+
+  reg waiting: u3;               // for machines/glsl, or for a draw's next step
+  const W_COMPILE: u3 = 1; const W_DRAW: u3 = 2;
+  tick {
+    if waiting != 0 || calls_n != 0 { go_on(); }
+  }
+  proc go_on() {
+    for i: u32 in 0..PACE {
+      if waiting != 0 {
+        if gl_task != 0 { return; }
+        if waiting == W_COMPILE { translated(); waiting = 0; } else { draw_step(); }
+        if waiting != 0 { return; }
+      } else if calls_at < calls_n {
+        let w: u32 = calls[calls_at];
+        call = w[7:0];
+        for k: u32 in 0..LIST { if k < w >> 8 { given[k] = calls[calls_at + 1 + k]; } }
+        calls_at = calls_at + 1 + (w >> 8);
+        faulty = 0;
+        if call < 27 { do_first(); } else if call < 50 { do_pictures(); } else if call < 65 { do_programs(); } else { do_newer(); }
+        answer[63] = zext(faulty, 32);
+      } else {
+        calls_at = 0;
+        calls_n = 0;
+        return;
+      }
+    }
+  }
+  proc do_first() {
+    let a: u32 = given[0]; let b: u32 = given[1]; let c: u32 = given[2];
+    match call {
+      CONTEXT => { new_context(); }
+      USE => { use_context(a); }
+      RESIZE => { let errors: u32 = st(S_ERRORS); resize(a, b); set(S_ERRORS, errors); }
+      END_CONTEXT => { end_context(); }
+      SHOWN => { shown(); }
+      ERROR_NOW => { error_now(); }
+      FAULT => { fault(a); }
+      SET => { for i: u32 in 0..16 { if i < b { set(a + i, given[2 + i]); } } }
+      GET => { for i: u32 in 0..16 { if i < b { answer[i] = a[16] == 1 ? store[ob_at[st(S_FEEDBACK)] + (a & 0xFFFF) + i] : st(a + i); } } }
+      OFFER => { set(S_OFFERS, st(S_OFFERS) | a); }
+      MAKE => { make(); }
+      DROP => { drop_object(a); }
+      IS => { answer[0] = zext(is_kind(a, b[7:0]) == 1 && ob_dropped[a] == 0 && (ob_bound[a] == 1 || b == zext(K_SHADER, 32) || b == zext(K_PROGRAM, 32)), 32); answer[1] = zext(is_kind(a, b[7:0]) == 1 && ob_which[a] == c, 32); }
+      SWITCH => {
+        let k: u5 = capability(a);
+        if k == 31 { fault(INVALID_ENUM); return; }
+        set(S_ON, b != 0 ? st(S_ON) | (32'd1 << k) : st(S_ON) & ~(32'd1 << k));
+      }
+      IS_ON => { let k: u5 = capability(a); if k == 31 { fault(INVALID_ENUM); answer[0] = 0; } else { answer[0] = zext(on(zext(k, 32)), 32); } }
+      BIND_BUFFER => { bind_buffer(a, b); }
+      BUFFER_SIZE => { buffer_size(a, b, c); }
+      BUFFER_PART => { buffer_part(a, b, c); }
+      BUFFER_ASK => { buffer_ask(a, b); }
+      COPY_BUFFER => { copy_buffer(a, b, c, given[3], given[4]); }
+      BIND_VERTICES => { let v: u32 = a == 0 ? st(S_OWN_VERTICES) : a; change(at_context + S_VERTICES, v); ob_bound[v] = 1; }
+      ATTRIBUTE_ON => { if a >= ATTRIBUTES { fault(INVALID_VALUE); } else { store[attribute(a)] = b; } }
+      ATTRIBUTE_PLACE => { attribute_place(); }
+      ATTRIBUTE_STEP => { if a >= ATTRIBUTES { fault(INVALID_VALUE); } else { store[attribute(a) + 7] = b; } }
+      ATTRIBUTE_VALUE => { if a >= ATTRIBUTES { fault(INVALID_VALUE); } else { for i: u32 in 0..5 { set(S_VALUES + a * 5 + i, given[1 + i]); } } }
+      _ => { attribute_ask(a, b); }
+    }
+  }
+}

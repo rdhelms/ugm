@@ -28,6 +28,7 @@ import { firstArm, mostly, oddsOf, worthAlways, worthBoth, worthSkipping, type O
 import { PASSING } from './trace.ts';
 import type { Saw } from './closure.ts';
 import { Analysis, fnWidth, forChildren, guards, hostReads, isLeaf, readBeforeWritten, type Literal } from './analysis.ts';
+import { writeLanes } from './lanes.ts';
 import { copyBytes, emptyPieces } from './zeros.ts';
 
 // ----- the operations on pairs that the host computes ----------------------------------------------------------
@@ -1002,6 +1003,7 @@ class Generator {
         const c = (v: bigint): void => (k === 'i32' ? b.i32(v) : b.i64(v));
         c(s.from);
         b.set(counter);
+        if (k === 'i32' && !s.samePath && !this.round && !this.raw) this.fours(s, counter);
         const comes = b.local(T_I32); // for a loop that has paths: whether the step comes first, or after a path
         if (s.samePath) { b.i32(1); b.set(comes); }
         const out = b.block();
@@ -1044,6 +1046,29 @@ class Generator {
         if (this.retTo) b.br(this.retTo); else b.op(0x0f);
         return;
     }
+  }
+
+  // Writes the steps of a loop that are done four at once (lanes.ts), when they can be.
+  private fours(s: I.Stmt & { k: 'for' }, counter: number): void {
+    const body = this.current?.body;
+    if (!body) return;
+    const { b, d } = this;
+    const outside = (local: number): boolean => {
+      let reads = false;
+      expressions([{ k: 'if', cond: { k: 'const', w: 1, v: 1n }, then: without(body, s), else: [] }], function visit(e): void {
+        if (e.k === 'local' && e.slot === local) reads = true;
+        forChildren(e, visit);
+      });
+      return reads;
+    };
+    const mask = (places: I.Place[]): bigint => places.reduce((m, p) => m | this.changes.of(p), 0n);
+    writeLanes({
+      b, d, memAt: this.memAt, writtenAt: this.writtenAt, tableAt: this.tabAt, mark: this.mark,
+      scalar: (e, bits) => this.exprAs(e, bits === 32 ? 'i32' : 'i64'),
+      localAt: (local) => this.localIdx[local][0],
+      pure: (fn) => this.a.pure[fn],
+      noted: (places) => { const m = mask(places); if (m) { b.gget(this.changed); b.i64(m); b.op(0x84); b.gset(this.changed); } },
+    }, s, this.localWidths, counter, outside);
   }
 
   // Whether a loop with "same_path" can have paths: what its steps start from is in registers, memories and signals
@@ -2003,6 +2028,17 @@ function callees(b: I.Stmt[]): Set<number> {
     forChildren(e, visit);
   });
   return out;
+}
+
+// A body without one of the loops in it.
+function without(b: I.Stmt[], loop: I.Stmt): I.Stmt[] {
+  return b.flatMap((s): I.Stmt[] => {
+    if (s === loop) return [];
+    if (s.k === 'if') return [{ ...s, then: without(s.then, loop), else: without(s.else, loop) }];
+    if (s.k === 'for') return [{ ...s, body: without(s.body, loop) }];
+    if (s.k === 'match') return [{ ...s, arms: s.arms.map((a) => ({ ...a, body: without(a.body, loop) })) }];
+    return [s];
+  });
 }
 
 // Whether a statement holds a return, at any depth.

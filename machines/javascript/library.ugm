@@ -1,7 +1,7 @@
 // The part of the standard library that is written in JavaScript.
 
 extend javascript {
-  const OWN_LIBRARY_BYTES: u32 = 283597;
+  const OWN_LIBRARY_BYTES: u32 = 283669;
   const OWN_LIBRARY: u8[OWN_LIBRARY_BYTES] = [
     "(function () {", 10,
     "  // What a value is, as %kind says.", 10,
@@ -730,7 +730,7 @@ extend javascript {
     "  // (What stands further down is looked up when it is needed.)", 10,
     "  %helpers(machineError, e => { uncaught(e); runJobs(); }, () => { wakeUp(); }, arithmetic, comparison, unary, text, toKey, get, putAny, callAny, newAny, removeAny, isIn, instanceOf, giveFields, heritage,", 10,
     "    s => bigFromText(s), runAsync, (text, marks) => initRegexp(%make(REGEXP, regexpProto), text, marks), pieces, inWith, removeName, () => { throw new ReferenceError('Unsupported reference to \'super\''); },", 10,
-    "    pushAll, copyAll, toObject, restOf, namesIn, stillIn, begin, beginLater, nextOf, (it, next) => nextLater(it, next), closeOf, closeLater, isDone, passOn, (what, how, meta) => importLater(what, how, meta));", 10,
+    "    pushAll, copyAll, toObject, restOf, namesIn, stillIn, begin, beginLater, nextOf, (it, next) => nextLater(it, next), closeOf, closeLater, isDone, passOn, (what, how, meta) => importLater(what, how, meta), x => typeof x === 'string' ? %apply(compiled(x, 5), undefined, []) : x);", 10,
     10,
     10,
     "  // ----- Object", 10,

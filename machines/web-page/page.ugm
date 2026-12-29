@@ -25,7 +25,7 @@ const PAGE_SHIFTED: u8[PAGE_KEYS] = [
 ];
 
 component web_page(
-  WINDOW: u32 = 0,               // that the page is in, 0: 1280 x 720 dots, 1: 960 x 960, 2: 480 x 800
+  WINDOW: u32 = 0,               // that the page is in, 0: 1280 x 720 dots, 1: 960 x 960, 2: 480 x 800, 3: 640 x 360
   STEPS: u32 = 64,               // of JavaScript in a tick, at most
   MIB: u32 = 4                   // the most that the page and its files have, in units of 1,048,576 bytes; 64 is enough for nearly every game
 ) {
@@ -38,9 +38,9 @@ component web_page(
   in now: u64;                   // the local time, in seconds since 1970
 
   const FILE: u32 = MIB * 1048576;
-  const HEAP: u32 = MIB * 262144;
-  const WIDE: u32 = WINDOW == 0 ? 1280 : (WINDOW == 1 ? 960 : 480);
-  const HIGH: u32 = WINDOW == 0 ? 720 : (WINDOW == 1 ? 960 : 800);
+  const HEAP: u32 = MIB * 393216;
+  const WIDE: u32 = WINDOW == 0 ? 1280 : (WINDOW == 1 ? 960 : (WINDOW == 2 ? 480 : 640));
+  const HIGH: u32 = WINDOW == 0 ? 720 : (WINDOW == 1 ? 960 : (WINDOW == 2 ? 800 : 360));
   const SAMPLES: u32 = 48000;    // of sound in a second
   const FINE: u32 = 8;           // ticks for each
   const RATE: u32 = SAMPLES * FINE;
@@ -219,7 +219,8 @@ component web_page(
   const TO_FILES: u32 = TO_PAINTING + LIBRARY_PAINTING_BYTES;
   const TO_SHAPES: u32 = TO_FILES + LIBRARY_FILES_BYTES;
   const TO_PAGE: u32 = TO_SHAPES + LIBRARY_SHAPES_BYTES;
-  const TO_SOUND: u32 = TO_PAGE + LIBRARY_PAGE_BYTES;
+  const TO_GL: u32 = TO_PAGE + LIBRARY_PAGE_BYTES;
+  const TO_SOUND: u32 = TO_GL + LIBRARY_GL_BYTES;
   const TO_START: u32 = TO_SOUND + LIBRARY_SOUND_BYTES;
   const TO_END: u32 = TO_START + LIBRARY_START_BYTES;
   proc ask_page() {
@@ -236,6 +237,7 @@ component web_page(
           for i: u32 in 0..LIBRARY_FILES_BYTES { given[TO_FILES + i] = LIBRARY_FILES[i]; }
           for i: u32 in 0..LIBRARY_SHAPES_BYTES { given[TO_SHAPES + i] = LIBRARY_SHAPES[i]; }
           for i: u32 in 0..LIBRARY_PAGE_BYTES { given[TO_PAGE + i] = LIBRARY_PAGE[i]; }
+          for i: u32 in 0..LIBRARY_GL_BYTES { given[TO_GL + i] = LIBRARY_GL[i]; }
           for i: u32 in 0..LIBRARY_SOUND_BYTES { given[TO_SOUND + i] = LIBRARY_SOUND[i]; }
           for i: u32 in 0..LIBRARY_START_BYTES { given[TO_START + i] = LIBRARY_START[i]; }
           return;
@@ -283,9 +285,18 @@ component web_page(
         }
         done(int_value(got_high == 0 ? 0 : got_wide));
       }
-      13 => {                    // (dots): the picture goes there; how high it is
-        if row_in(0) != 0 { for i: u32 in 0..DOTS { if i < got_wide * got_high { let c: u32 = dots[i]; put_dot(row_in(0) + ROW_HEAD, i, multiplied(cat(c[31:24], c[7:0], c[15:8], c[23:16]))); } } }
-        done(int_value(got_high));
+      13 => {                    // (nothing): how high the picture is; (dots, straight): the picture goes there, its colours multiplied by the opacity unless `straight` is 1; 1 when that changes any of them
+        if row_in(0) == 0 { done(int_value(got_high)); return; }
+        var soft: u1 = 0;
+        for i: u32 in 0..DOTS {
+          if i < got_wide * got_high {
+            let c: u32 = dots[i];
+            let turned: u32 = cat(c[31:24], c[7:0], c[15:8], c[23:16]);
+            if multiplied(turned) != turned { soft = 1; }
+            put_dot(row_in(0) + ROW_HEAD, i, count_in(1) == 1 ? turned : multiplied(turned));
+          }
+        }
+        done(int_value(zext(soft, 32)));
       }
       14 => {                    // what was kept goes to `given`; how long it is
         let n: u32 = cat(saved[3], saved[2], saved[1], saved[0]);
@@ -325,6 +336,7 @@ component web_page(
         for i: u32 in 0..BYTES { if i < n { file[file_n + i] = bytes[i]; } }
         done(int_value(file_n));
       }
+      60 | 61 | 62 | 63 | 64 => { ask_graphics(); }
       _ => { if asked >= 100 { ask_sound(); } else { ask_canvas(); } }
     }
   }
@@ -332,6 +344,76 @@ component web_page(
     if n > SAVED - 4 { return; }
     saved[0] = n[7:0]; saved[1] = n[15:8]; saved[2] = n[23:16]; saved[3] = n[31:24];
     for i: u32 in 0..SAVED - 4 { if i < n { saved[4 + i] = byte_at(p + ROW_HEAD, i)[7:0]; } }
+  }
+
+  // ----- WebGL: machines/opengl-es draws
+
+  const GL_STORE: u32 = MIB * 1048576;
+  const GL_TEXT: u32 = MIB >= 64 ? 262144 : 16384;
+  const GL_CALLS: u32 = 16400;
+  mem gl_calls: u32[GL_CALLS];
+  reg gl_calls_n: u32;
+  mem gl_answer: u32[64];
+  mem gl_store: u32[GL_STORE];
+  mem gl_text: u8[GL_TEXT];
+  reg gl_text_n: u32;
+  inst graphics: opengl_es(STORE = GL_STORE, OBJECTS = MIB >= 64 ? 65536 : 1024, TEXT = GL_TEXT, CODE = MIB >= 64 ? 1048576 : 65536, FIXED_WORDS = MIB >= 64 ? 1048576 : 65536, calls = gl_calls,
+    calls_n = gl_calls_n, answer = gl_answer, store = gl_store, gl_text = gl_text, gl_text_n = gl_text_n);
+  fn heap_word(p: u32, i: u32) -> u32 { return i[0] == 1 ? heap[p + (i >> 1)][63:32] : heap[p + (i >> 1)][31:0]; }
+  proc ask_graphics() {
+    if gl_calls_n != 0 { return; }         // it still draws
+    match asked {
+      60 => {                    // (calls, how many words, where what is answered goes, or 0): the first number of the answer
+        let to: u32 = row_in(2);
+        if second == 0 {
+          for i: u32 in 0..GL_CALLS { if i < count_in(1) { gl_calls[i] = heap_word(row_in(0) + ROW_HEAD, i); } }
+          gl_calls_n = count_in(1);
+          if to == 0 { done(javascript.UNDEFINED); } else { second = 1; }
+          return;
+        }
+        for i: u32 in 0..32 { heap[to + ROW_HEAD + i] = cat(gl_answer[2 * i + 1], gl_answer[2 * i]); }
+        done(real_of(gl_answer[0]));
+      }
+      61 => { gl_bytes(count_in(0) == 1, row_in(1) + ROW_HEAD, count_in(2), count_in(3), count_in(4), count_in(5), count_in(6), count_in(7)); done(javascript.UNDEFINED); }
+      62 => { for i: u32 in 0..GL_TEXT { if i < gl_text_n { given[i] = gl_text[i]; } } done(int_value(gl_text_n)); }
+      63 => {                    // (text)
+        let p: u32 = flat_text(row_in(0));
+        gl_text_n = text_n(p) < GL_TEXT ? text_n(p) : GL_TEXT;
+        for i: u32 in 0..GL_TEXT { if i < text_n(p) { let c: u32 = zext(text_unit(p, i), 32); gl_text[i] = c < 128 ? c[7:0] : 63; } }
+        done(javascript.UNDEFINED);
+      }
+      _ => {                     // (bitmap, from, wide, high, how): what was drawn, whose lowest row is the first, goes to a bitmap; how 1: its colours are not multiplied by their opacity yet
+        let to: u32 = row_in(0) + ROW_HEAD; let columns: u32 = count_in(2); let lines: u32 = count_in(3);
+        for y: u32 in 0..4096 {
+          if y < lines {
+            let from: u32 = count_in(1) + (lines - 1 - y) * columns;
+            for x: u32 in 0..4096 {
+              if x < columns { let c: u32 = gl_store[from + x]; let d: u32 = cat(c[31:24], c[7:0], c[15:8], c[23:16]); put_dot(to, y * columns + x, count_in(4) == 1 ? multiplied(d) : d); }
+            }
+          }
+        }
+        done(javascript.UNDEFINED);
+      }
+    }
+  }
+  // Rows of n bytes go from byte `at` of an array in the heap to byte `byte` of a word of the graphics' store, or back; `step` bytes are from a row to the next there.
+  proc gl_bytes(back: u1, array: u32, at: u32, word: u32, byte: u32, n: u32, step: u32, rows: u32) {
+    for r: u32 in 0..4096 {
+      if r >= rows { return; }
+      let a: u32 = at + r * step; let b: u32 = byte + r * step;
+      let even: u1 = (a | b)[1:0] == 0;
+      let quick: u32 = even == 1 ? n >> 2 : 0;
+      if back == 1 { for i: u32 in 0..GL_STORE { if i < quick { put_dot(array, (a >> 2) + i, gl_store[word + (b >> 2) + i]); } } }
+      else { for i: u32 in 0..GL_STORE { if i < quick { gl_store[word + (b >> 2) + i] = heap_word(array, (a >> 2) + i); } } }
+      for i: u32 in 0..GL_STORE {
+        if i < n - quick * 4 {
+          let p: u32 = a + quick * 4 + i; let q: u32 = b + quick * 4 + i;
+          let k: u5 = cat(q[1:0], 3'd0);
+          let w: u32 = gl_store[word + (q >> 2)];
+          if back == 1 { put_byte(array, p, (w >> k)[7:0]); } else { gl_store[word + (q >> 2)] = w & ~(32'd255 << k) | (byte_at(array, p) << k); }
+        }
+      }
+    }
   }
 
   // The first argument of what draws is the state's row.

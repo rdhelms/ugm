@@ -311,6 +311,7 @@
  "compiled.test.ts": {
   "tests": {
    "every construct that every root of every machine uses, at every width class, is one that the generated descriptions use": 36,
+   "every root of machines/android gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 25,
    "every root of machines/capcom-8bit gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 14,
    "every root of machines/cave-68000 gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 45,
    "every root of machines/cgb gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 5,
@@ -320,7 +321,6 @@
    "every root of machines/flash gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 18,
    "every root of machines/gba gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 5,
    "every root of machines/ibmpc gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 29,
-   "every root of machines/android gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 25,
    "every root of machines/java-phone gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 7,
    "every root of machines/konami-053251 gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 7,
    "every root of machines/konami-tmnt gives the same frames and samples on the WebAssembly tier when its visits settle only the host's signals": 9,
@@ -346,6 +346,7 @@
    "machines/amiga500 amiga500, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 9,
    "machines/amiga500 amiga_board, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 6,
    "machines/amstrad-cpc amstrad_cpc, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 6,
+   "machines/android android, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 150,
    "machines/ata ata_disk, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 9,
    "machines/ata ata_disk, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 11 to 15": 10,
    "machines/ata ata_disk, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 16 to 20": 7,
@@ -413,7 +414,6 @@
    "machines/jaguar jaguar, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 7,
    "machines/jaguar-jerry jaguar_jerry, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 7,
    "machines/jaguar-tom jaguar_blitter, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 5,
-   "machines/android android, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 150,
    "machines/java java, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 27,
    "machines/java java_bench, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 25,
    "machines/java-phone java_phone, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 173,
@@ -485,6 +485,7 @@
    "machines/neo-geo-pocket ngp_flash, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 16 to 20": 5,
    "machines/neo-geo-pocket ngp_flash, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 21 to 25": 7,
    "machines/neo-geo-pocket ngp_flash, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 6 to 10": 5,
+   "machines/opengl-es opengl_es, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 13,
    "machines/outrun-board outrun_board, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 8,
    "machines/pc-engine pc_engine, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 5,
    "machines/pc-engine pc_engine_cd, as the root, agrees with the reference interpreter on the fast tiers from random states and inputs 1 to 5": 5,
@@ -637,9 +638,9 @@
  },
  "dreamcast.test.ts": {
   "tests": {
-   "what a program keeps on the memory card is there at another start": 12,
+   "a program is told that the person has changed the disc, and reads the new one": 28,
    "the sound of a disc's own track comes on both sides, and ends with the track": 15,
-   "a program is told that the person has changed the disc, and reads the new one": 28
+   "what a program keeps on the memory card is there at another start": 12
   },
   "others": 0
  },
@@ -696,6 +697,7 @@
    "the check amiga500-vamiga, rerun now on share 9 of 12 of their units, gives the result its claims state": 38,
    "the check amiga500-vamiga-differs, rerun now, gives the result their claims state": 42,
    "the check amstrad-cpc-chips, rerun now, gives the result their claims state": 6,
+   "the check android-recorded, rerun now, gives the result their claims state": 15,
    "the check antic-acid800, rerun now on share 1 of 2 of their units, gives the result its claims state": 14,
    "the check antic-acid800, rerun now on share 2 of 2 of their units, gives the result its claims state": 20,
    "the check apple2-a2audit, rerun now, gives the result their claims state": 5,
@@ -988,10 +990,10 @@
    "the check wdc65c02-singlesteptests, rerun now on share 7 of 8 of their units, gives the result its claims state": 6,
    "the check wdc65c02-singlesteptests, rerun now on share 8 of 8 of their units, gives the result its claims state": 7,
    "the check web-page-canvas, rerun now, gives the result their claims state": 483,
+   "the check web-page-webgl, rerun now, gives the result their claims state": 1700,
    "the check webassembly-testsuite, rerun now, gives the result their claims state": 21,
    "the check williams-6809-mame, rerun now, gives the result their claims state": 12,
    "the check windows-direct3d, rerun now, gives the result their claims state": 16,
-   "the check android-recorded, rerun now, gives the result their claims state": 15,
    "the check windows-recorded, rerun now, gives the result their claims state": 24,
    "the check wonderswan-ares, rerun now, gives the result their claims state": 8,
    "the check wonderswan-cpu-test, rerun now, gives the result their claims state": 264,
@@ -1019,7 +1021,7 @@
    "the check zx48-z80test-full, rerun now, gives the result their claims state": 144,
    "the check zx48-z80test-memptr, rerun now, gives the result their claims state": 64,
    "the check zx81-wiring, rerun now, gives the result their claims state": 6,
-   "the checks adlib-tiers, adpcm-tiers, adventure-vision-tiers, agi-tiers, agnus-tiers, aica-tiers, amiga1200-tiers, amiga500-tiers, amstrad-cpc-tiers, android-tiers, antic-tiers, apf-mp1000-tiers, apple2-tiers, arcadia-2001-tiers, arm7tdmi-tiers, arm946e-s-tiers, asteroids-board-tiers, astrocade-tiers, astrocade-arcade-tiers, ata-tiers, atapi-tiers, atari-st-tiers, atari2600-tiers, atari5200-tiers, atari7800-tiers, atari8bit-tiers, ay38910-tiers, ay38914-tiers, b6000-tiers, bbc-micro-tiers, c1541-tiers, c64-tiers, cabinet-tiers, capcom-1984-tiers, capcom-8bit-tiers, cave-68000-tiers, cdp1802-tiers, cdp1861-tiers, centipede-board-tiers, cga-tiers, cgb-tiers, channel-f-tiers, chip8-tiers, coco-tiers, colecovision-tiers, compact-disc-tiers, cop400-tiers, cp1610-tiers, cps1-tiers, creativision-tiers, deflate-tiers, denise-tiers, disk-ii-tiers, dkong-board-tiers, dmg-tiers, dos-pc-tiers, downtown-tiers, dpc-tiers, dreamcast-tiers, dvg-tiers, eeprom93c46-tiers, ega-tiers, electron-tiers, epoch-tv1-tiers, er2055-tiers, exidy-1977-tiers, exidy-440-tiers, exidy-6502-tiers, f8-tiers, flash-tiers, fourier-tiers, galaga-board-tiers, galaxian-board-tiers, game-com-tiers, game-gear-tiers, game-pocket-tiers, gba-tiers, genesis-tiers, glass-tiers, glsl-tiers, gp9001-tiers, gridlee-tiers, gsu-tiers, gtia-tiers, gx4000-tiers, hang-on-board-tiers, hc55516-tiers, hd44102-tiers, hd63450-tiers, hmcs40-tiers, huc6202-tiers, huc6260-tiers, huc6270-tiers, huc6280-tiers, i386-tiers, i387-tiers, i486-tiers, i8042-tiers, i8048-tiers, i8051-tiers, i8080-tiers, i8088-tiers, i8237-tiers, i8244-tiers, i8251-tiers, i8253-tiers, i8255-tiers, i8257-tiers, i8259-tiers, i8271-tiers, ibmpc-tiers, intellivision-tiers, irem-m52-tiers, irem-m62-tiers, irem-m72-tiers, iwm-tiers, jaguar-tiers, jaguar-jerry-tiers, jaguar-tom-tiers, java-tiers, java-phone-tiers, javascript-tiers, jpeg-tiers, k005289-tiers, k007232-tiers, k051649-tiers, k051960-tiers, k052001-tiers, k052109-tiers, k053245-tiers, k053251-tiers, k053260-tiers, k054000-tiers, konami-052001-tiers, konami-053251-tiers, konami-tmnt-tiers, lady-bug-tiers, lc8670-tiers, lc8951-tiers, lcd-games-tiers, light-games-tiers, lisa-tiers, love-tiers, lspc2-tiers, lua-tiers, lynx-tiers, lzma-tiers, m6800-tiers, m68000-tiers, m68020-tiers, m6809-tiers, mac-tiers, maria-tiers, master-system-tiers, max-machine-tiers, mb88xx-tiers, mc146818-tiers, mc6840-tiers, mc6845-tiers, mc6847-tiers, mc6850-tiers, mc68901-tiers, mcr-tiers, mcr3-tiers, mega-duck-tiers, microvision-tiers, midi-module-tiers, midway-8080-tiers, midway-sounds-good-tiers, midway-ssio-tiers, mikey-tiers, mos6502-tiers, mos6510-tiers, mos6520-tiers, mos6522-tiers, mos6526-tiers, mos6532-tiers, mp3-tiers, msm5205-tiers, msm6258-tiers, msx-tiers, msx2-tiers, my-vision-tiers, n64-tiers, namco-06xx-tiers, namco-15xx-tiers, namco-63701x-tiers, namco-8bit-tiers, namco-c30-tiers, namco-io-tiers, namco-mappy-tiers, namco-system1-tiers, namco-wsg-tiers, ncr5380-tiers, nds-tiers, nemesis-tiers, neo-geo-tiers, neo-geo-pocket-tiers, nes-tiers, ns16450-tiers, odyssey2-tiers, okim6295-tiers, outrun-board-tiers, pacman-board-tiers, paula-tiers, pc-engine-tiers, pc98-tiers, pic1650-tiers, pico8-tiers, playstation-tiers, png-tiers, pocketstation-tiers, pokemon-mini-tiers, pokey-tiers, postbot-tiers, powervr2-tiers, pps41-tiers, psx-gpu-tiers, psx-spu-tiers, pv-1000-tiers, ql-tiers, r3000-tiers, rcp-tiers, rf5c164-tiers, rp5c01-tiers, rp5c15-tiers, rx-78-tiers, s1c88-tiers, s2636-tiers, s2637-tiers, s2650-tiers, sa1-tiers, saa5050-tiers, saturn-tiers, saturn-cd-tiers, saturn-scu-tiers, saturn-vdp1-tiers, saturn-vdp2-tiers, sb16-tiers, scratch-tiers, scsp-tiers, sdsp-tiers, sega-16bit-tiers, sega-32x-tiers, sega-cd-tiers, sega-pico-tiers, sega-system16-tiers, sega-x-board-tiers, sega-y-board-tiers, sega315-5124-tiers, sega315-5313-tiers, sega315-5641-tiers, segapcm-tiers, serialmouse-tiers, seta-tiers, sg1000-tiers, sh2-tiers, sh4-tiers, sid-tiers, sm510-tiers, sm83-tiers, sm8521-tiers, sn76489-tiers, snes-tiers, snes-ppu-tiers, snk-z80-tiers, snk68-tiers, socrates-tiers, sound-bank-tiers, sound-circuit-tiers, soundblaster-tiers, spc700-tiers, spg200-tiers, starfire-tiers, stic-tiers, studio2-tiers, super-cassette-vision-tiers, super-vision-8000-tiers, supergrafx-tiers, supervision-tiers, suzy-tiers, svg-tiers, tabletennis-tiers, taito-f2-tiers, taito-sound-tiers, taito-x-tiers, tape-deck-tiers, tecmo-board-tiers, tia-tiers, tic80-tiers, tlcs900h-tiers, tms1000-tiers, tms5220-tiers, tms9918-tiers, tnzs-tiers, toaplan1-tiers, toaplan2-tiers, truetype-tiers, turbo-cheap-squeak-tiers, ucom4-tiers, ucom87-tiers, unsp-tiers, upd1771-tiers, upd4701-tiers, upd4990a-tiers, upd7220-tiers, upd765-tiers, upd7725-tiers, upd7759-tiers, uxn-tiers, v30-tiers, v30mz-tiers, v810-tiers, v9938-tiers, vc4000-tiers, vector-monitor-tiers, vectrex-tiers, vertigo-tiers, vfd-games-tiers, vga-tiers, vic-ii-tiers, vic20-tiers, vic6560-tiers, victory-tiers, videobrain-tiers, virtual-boy-tiers, vlm5030-tiers, vmu-tiers, vorbis-tiers, vr4300-tiers, vsmile-tiers, wasm4-tiers, wd1772-tiers, wdc65816-tiers, wdc65c02-tiers, web-page-tiers, webassembly-tiers, williams-6809-tiers, windows-pc-tiers, wonderswan-tiers, x1-001-tiers, x1-010-tiers, x68000-tiers, x86-tiers, y8950-tiers, ym2149-tiers, ym2151-tiers, ym2203-tiers, ym2608-tiers, ym2610-tiers, ym2612-tiers, ym3812-tiers, ymf262-tiers, ymz280b-tiers, z80-tiers, z80ctc-tiers, z8530-tiers, zmachine-tiers, zx128-tiers, zx48-tiers, zx81-tiers, rerun now, give the results their claims state": 530,
+   "the checks adlib-tiers, adpcm-tiers, adventure-vision-tiers, agi-tiers, agnus-tiers, aica-tiers, amiga1200-tiers, amiga500-tiers, amstrad-cpc-tiers, android-tiers, antic-tiers, apf-mp1000-tiers, apple2-tiers, arcadia-2001-tiers, arm7tdmi-tiers, arm946e-s-tiers, asteroids-board-tiers, astrocade-tiers, astrocade-arcade-tiers, ata-tiers, atapi-tiers, atari-st-tiers, atari2600-tiers, atari5200-tiers, atari7800-tiers, atari8bit-tiers, ay38910-tiers, ay38914-tiers, b6000-tiers, bbc-micro-tiers, c1541-tiers, c64-tiers, cabinet-tiers, capcom-1984-tiers, capcom-8bit-tiers, cave-68000-tiers, cdp1802-tiers, cdp1861-tiers, centipede-board-tiers, cga-tiers, cgb-tiers, channel-f-tiers, chip8-tiers, coco-tiers, colecovision-tiers, compact-disc-tiers, cop400-tiers, cp1610-tiers, cps1-tiers, creativision-tiers, deflate-tiers, denise-tiers, disk-ii-tiers, dkong-board-tiers, dmg-tiers, dos-pc-tiers, downtown-tiers, dpc-tiers, dreamcast-tiers, dvg-tiers, eeprom93c46-tiers, ega-tiers, electron-tiers, epoch-tv1-tiers, er2055-tiers, exidy-1977-tiers, exidy-440-tiers, exidy-6502-tiers, f8-tiers, flash-tiers, fourier-tiers, galaga-board-tiers, galaxian-board-tiers, game-com-tiers, game-gear-tiers, game-pocket-tiers, gba-tiers, genesis-tiers, glass-tiers, glsl-tiers, gp9001-tiers, gridlee-tiers, gsu-tiers, gtia-tiers, gx4000-tiers, hang-on-board-tiers, hc55516-tiers, hd44102-tiers, hd63450-tiers, hmcs40-tiers, huc6202-tiers, huc6260-tiers, huc6270-tiers, huc6280-tiers, i386-tiers, i387-tiers, i486-tiers, i8042-tiers, i8048-tiers, i8051-tiers, i8080-tiers, i8088-tiers, i8237-tiers, i8244-tiers, i8251-tiers, i8253-tiers, i8255-tiers, i8257-tiers, i8259-tiers, i8271-tiers, ibmpc-tiers, intellivision-tiers, irem-m52-tiers, irem-m62-tiers, irem-m72-tiers, iwm-tiers, jaguar-tiers, jaguar-jerry-tiers, jaguar-tom-tiers, java-tiers, java-phone-tiers, javascript-tiers, jpeg-tiers, k005289-tiers, k007232-tiers, k051649-tiers, k051960-tiers, k052001-tiers, k052109-tiers, k053245-tiers, k053251-tiers, k053260-tiers, k054000-tiers, konami-052001-tiers, konami-053251-tiers, konami-tmnt-tiers, lady-bug-tiers, lc8670-tiers, lc8951-tiers, lcd-games-tiers, light-games-tiers, lisa-tiers, love-tiers, lspc2-tiers, lua-tiers, lynx-tiers, lzma-tiers, m6800-tiers, m68000-tiers, m68020-tiers, m6809-tiers, mac-tiers, maria-tiers, master-system-tiers, max-machine-tiers, mb88xx-tiers, mc146818-tiers, mc6840-tiers, mc6845-tiers, mc6847-tiers, mc6850-tiers, mc68901-tiers, mcr-tiers, mcr3-tiers, mega-duck-tiers, microvision-tiers, midi-module-tiers, midway-8080-tiers, midway-sounds-good-tiers, midway-ssio-tiers, mikey-tiers, mos6502-tiers, mos6510-tiers, mos6520-tiers, mos6522-tiers, mos6526-tiers, mos6532-tiers, mp3-tiers, msm5205-tiers, msm6258-tiers, msx-tiers, msx2-tiers, my-vision-tiers, n64-tiers, namco-06xx-tiers, namco-15xx-tiers, namco-63701x-tiers, namco-8bit-tiers, namco-c30-tiers, namco-io-tiers, namco-mappy-tiers, namco-system1-tiers, namco-wsg-tiers, ncr5380-tiers, nds-tiers, nemesis-tiers, neo-geo-tiers, neo-geo-pocket-tiers, nes-tiers, ns16450-tiers, odyssey2-tiers, okim6295-tiers, opengl-es-tiers, outrun-board-tiers, pacman-board-tiers, paula-tiers, pc-engine-tiers, pc98-tiers, pic1650-tiers, pico8-tiers, playstation-tiers, png-tiers, pocketstation-tiers, pokemon-mini-tiers, pokey-tiers, postbot-tiers, powervr2-tiers, pps41-tiers, psx-gpu-tiers, psx-spu-tiers, pv-1000-tiers, ql-tiers, r3000-tiers, rcp-tiers, rf5c164-tiers, rp5c01-tiers, rp5c15-tiers, rx-78-tiers, s1c88-tiers, s2636-tiers, s2637-tiers, s2650-tiers, sa1-tiers, saa5050-tiers, saturn-tiers, saturn-cd-tiers, saturn-scu-tiers, saturn-vdp1-tiers, saturn-vdp2-tiers, sb16-tiers, scratch-tiers, scsp-tiers, sdsp-tiers, sega-16bit-tiers, sega-32x-tiers, sega-cd-tiers, sega-pico-tiers, sega-system16-tiers, sega-x-board-tiers, sega-y-board-tiers, sega315-5124-tiers, sega315-5313-tiers, sega315-5641-tiers, segapcm-tiers, serialmouse-tiers, seta-tiers, sg1000-tiers, sh2-tiers, sh4-tiers, sid-tiers, sm510-tiers, sm83-tiers, sm8521-tiers, sn76489-tiers, snes-tiers, snes-ppu-tiers, snk-z80-tiers, snk68-tiers, socrates-tiers, sound-bank-tiers, sound-circuit-tiers, soundblaster-tiers, spc700-tiers, spg200-tiers, starfire-tiers, stic-tiers, studio2-tiers, super-cassette-vision-tiers, super-vision-8000-tiers, supergrafx-tiers, supervision-tiers, suzy-tiers, svg-tiers, tabletennis-tiers, taito-f2-tiers, taito-sound-tiers, taito-x-tiers, tape-deck-tiers, tecmo-board-tiers, tia-tiers, tic80-tiers, tlcs900h-tiers, tms1000-tiers, tms5220-tiers, tms9918-tiers, tnzs-tiers, toaplan1-tiers, toaplan2-tiers, truetype-tiers, turbo-cheap-squeak-tiers, ucom4-tiers, ucom87-tiers, unsp-tiers, upd1771-tiers, upd4701-tiers, upd4990a-tiers, upd7220-tiers, upd765-tiers, upd7725-tiers, upd7759-tiers, uxn-tiers, v30-tiers, v30mz-tiers, v810-tiers, v9938-tiers, vc4000-tiers, vector-monitor-tiers, vectrex-tiers, vertigo-tiers, vfd-games-tiers, vga-tiers, vic-ii-tiers, vic20-tiers, vic6560-tiers, victory-tiers, videobrain-tiers, virtual-boy-tiers, vlm5030-tiers, vmu-tiers, vorbis-tiers, vr4300-tiers, vsmile-tiers, wasm4-tiers, wd1772-tiers, wdc65816-tiers, wdc65c02-tiers, web-page-tiers, webassembly-tiers, williams-6809-tiers, windows-pc-tiers, wonderswan-tiers, x1-001-tiers, x1-010-tiers, x68000-tiers, x86-tiers, y8950-tiers, ym2149-tiers, ym2151-tiers, ym2203-tiers, ym2608-tiers, ym2610-tiers, ym2612-tiers, ym3812-tiers, ymf262-tiers, ymz280b-tiers, z80-tiers, z80ctc-tiers, z8530-tiers, zmachine-tiers, zx128-tiers, zx48-tiers, zx81-tiers, rerun now, give the results their claims state": 530,
    "the checks i386-singlesteptests, i386-singlesteptests-bus, i386-singlesteptests-clocks, i386-singlesteptests-cycle-clocks, rerun now, give the results their claims state": 648,
    "the checks mos6502-singlesteptests, mos6502-isa-singlesteptests, rerun now on share 1 of 8 of their units, give the results their claims state": 26,
    "the checks mos6502-singlesteptests, mos6502-isa-singlesteptests, rerun now on share 2 of 8 of their units, give the results their claims state": 12,
@@ -1193,6 +1195,12 @@
    "every check's code can be hashed, and reads the world only through its CheckEnv": 9
   },
   "others": 1
+ },
+ "lanes.test.ts": {
+  "tests": {
+   "loops with numbers of IEEE 754 give what the reference interpreter gives": 33
+  },
+  "others": 0
  },
  "layout.test.ts": {
   "tests": {},
@@ -1574,10 +1582,13 @@
    "Gravity Wars (love) starts as the page starts it, and shows the picture that the library has of it": 9,
    "Grimlight (gba) starts as the page starts it, and shows the picture that the library has of it": 8,
    "Heddlemere (nds) starts as the page starts it, and shows the picture that the library has of it": 6,
+   "HexGL (web-page) starts as the page starts it, and shows the picture that the library has of it": 11,
    "Hushwell (nds) starts as the page starts it, and shows the picture that the library has of it": 7,
    "Libbet and the Magic Floor (cgb) starts as the page starts it, and shows the picture that the library has of it": 13,
    "Libbet and the Magic Floor (dmg) starts as the page starts it, and shows the picture that the library has of it": 7,
    "Lightenette (nds) starts as the page starts it, and shows the picture that the library has of it": 18,
+   "LittleJS Platformer (web-page) starts as the page starts it, and shows the picture that the library has of it": 27,
+   "LittleJS Puzzle (web-page) starts as the page starts it, and shows the picture that the library has of it": 15,
    "Mr. Rescue (love) starts as the page starts it, and shows the picture that the library has of it": 19,
    "Neon Phase (love) starts as the page starts it, and shows the picture that the library has of it": 29,
    "ONOFF (web-page) starts as the page starts it, and shows the picture that the library has of it": 22,
@@ -1680,6 +1691,7 @@
    "every root of machines/agi runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 5,
    "every root of machines/amiga1200 runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 7,
    "every root of machines/amiga500 runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 10,
+   "every root of machines/android runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 50,
    "every root of machines/atari-st runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 18,
    "every root of machines/c64 runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 19,
    "every root of machines/capcom-8bit runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 21,
@@ -1704,7 +1716,6 @@
    "every root of machines/n64 runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 5,
    "every root of machines/namco-8bit runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 5,
    "every root of machines/namco-system1 runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 30,
-   "every root of machines/android runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 50,
    "every root of machines/nds runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 7,
    "every root of machines/nemesis runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 6,
    "every root of machines/neo-geo runs 2000 ticks from power-on on every fast tier as on the reference interpreter": 16,

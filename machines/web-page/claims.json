@@ -5,7 +5,7 @@
     {
       "id": "passes-canvas-tests",
       "subject": "web_page",
-      "statement": "On the WebAssembly tier (src/wasm.ts), web_page passes all tests of 1,017 of the 1,143 pages of the web platform tests about drawing on a canvas (html/canvas/element) that test themselves. A page draws, reads back what was drawn, and says whether it is right. Most of the 126 other pages are about what web_page does not have: colours outside of sRGB and those given by color(), color-mix() and other newer functions, filters, layers, text taken apart into shapes, and small capitals. Not run: pages that a person or a picture beside them must judge. Not compared: how elements are laid out, sound, WebGL, which web_page does not have, and how fast a browser is.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), web_page passes all tests of 1,017 of the 1,143 pages of the web platform tests about drawing on a canvas (html/canvas/element) that test themselves. A page draws, reads back what was drawn, and says whether it is right. Most of the 126 other pages are about what web_page does not have: colours outside of sRGB and those given by color(), color-mix() and other newer functions, filters, layers, text taken apart into shapes, and small capitals. Not run: pages that a person or a picture beside them must judge. Not compared: how elements are laid out, sound, and how fast a browser is.",
       "evidence": "corpus",
       "source": {
         "name": "web-platform-tests, the tests that the makers of web browsers share (html/canvas/element)",
@@ -23,6 +23,29 @@
         "unit": "page",
         "total": 1143,
         "passing": 1017
+      }
+    },
+    {
+      "id": "passes-webgl-tests",
+      "subject": "web_page",
+      "statement": "On the WebAssembly tier (src/wasm.ts), web_page, which draws with machines/opengl-es and machines/glsl, passes all tests of 1,286 of 1,326 pages of the conformance tests of WebGL 1 and 2, which the makers of web browsers keep together. (This is no claim of conformance by the rules of the Khronos Group, which ask for all tests.) A page calls WebGL, looks at what it answers and at the dots that it drew, and says whether they are right. Most of the 40 other pages are about what web_page does not have: programs that run beside a page (Worker), WebAssembly in a page, and pictures from other places on the internet. Not run, because of the time that they take: the pages below deqp/, 7 of each 8 of those below conformance/ogles/, 3 of each 4 of those that try each format of a texture of WebGL 2 with each kind of picture, the 3 that the tests' own lists call slow, and the 9 that try one word after another as a name in a shader. Not compared: how fast WebGL draws.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The WebGL conformance tests, which the makers of web browsers share (sdk/tests)",
+        "url": "https://github.com/KhronosGroup/WebGL/tree/2b9666b8a8d14939e0f3133b6b1e74f0e41b8d4b/sdk/tests",
+        "revision": "2b9666b8a8d14939e0f3133b6b1e74f0e41b8d4b",
+        "licence": "MIT",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the WebGL specifications of the Khronos Group and the OpenGL ES specifications that they rest on",
+          "url": "https://github.com/KhronosGroup/WebGL/blob/2b9666b8a8d14939e0f3133b6b1e74f0e41b8d4b/sdk/tests/README.md"
+        }
+      },
+      "check": "web-page-webgl",
+      "expect": {
+        "unit": "page",
+        "total": 1326,
+        "passing": 1286
       }
     },
     {

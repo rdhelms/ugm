@@ -38,7 +38,7 @@
 
 component javascript(
   STEPS: u32 = 256,
-  HEAP: u32 = 4194304,       // words, at most 2^24
+  HEAP: u32 = 4194304,       // words, at most 2^28
   STACK: u32 = 262144,       // values of the functions that run
   CODE: u32 = 1048576,       // words of instructions
   SOURCE: u32 = 2097152,     // units of all the programs' texts
@@ -157,15 +157,25 @@ component javascript(
   // Rows of LARGE words and more go into the heap's upper half, and the others into the lower one, so that small rows which stay
   // do not lie strewn between large ones that come and go. A half that is full borrows from the other.
   const LARGE: u32 = 32768;
-  const UPPER: u32 = HEAP >> 1 & 0xFFFFFFFE;
+  const UPPER: u32 = (HEAP > 16777216 ? 8388608 : HEAP >> 1) & 0xFFFFFFFE;
+  // Small rows and those of property names lie below REACH, because other rows name them with 24 bits.
+  const REACH: u32 = 16777216;
   reg upper: u1;                  // the half in which free_at is,
   reg elsewhere: u32;             // and the free_end of the other one
   reg used: u32;                  // words of the rows in use at the last marking
   reg made: u32;
   reg short: u1;                  // there is no room, though all garbage was collected
 
+  // The words from `from` to `end` are free. A row has less than 2^24 words, so they may need several.
+  proc make_free(from: u32, end: u32) {
+    for i: u32 in 0..32 {
+      let at: u32 = from + i * 8388608;
+      if at >= end { return; }
+      heap[at] = head(FREE, 0, end - at > 8388608 ? 8388608 : end - at, 0);
+    }
+  }
   proc close_run() {
-    if free_end != free_at { heap[free_at] = head(FREE, 0, free_end - free_at, 0); }
+    make_free(free_at, free_end);
     free_at = free_end;
   }
   proc start_sweep() {
@@ -214,13 +224,14 @@ component javascript(
       if free_end - free_at < n {
         turn();
         sweep(n);
-        if free_end - free_at < n { short = 1; return; }
+        if free_end - free_at < n || !large && free_at + n > REACH { short = 1; return; }
+        if !large && free_end > REACH { make_free(REACH, free_end); free_end = REACH; }
       }
     }
     // What a large row leaves free is not for the small ones that come after it.
     if large && free_end - free_at > n + 1 {
       let rest: u32 = free_at + (n + 1 & 0xFFFFFFFE);
-      heap[rest] = head(FREE, 0, free_end - rest, 0);
+      make_free(rest, free_end);
       free_end = rest;
     }
   }

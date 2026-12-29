@@ -751,6 +751,150 @@ export function randomExpression(seed: number): Generated {
   return new Generator(seed).expression();
 }
 
+// A description whose tick runs loops that do much the same to one element of a memory after another, as the ones do that the
+// WebAssembly tier computes four steps at once (src/lanes.ts), or nearly so: elements that overlap by a few places, ends that a
+// register holds or that lie past a memory, conditions, sums, elements at computed places, and values that one step leaves to the
+// next. `numbers`: the text of machines/webassembly/float.ugm, whose fns the loops then call.
+export function randomLoops(seed: number, numbers = ''): Generated {
+  const r = new Random(seed);
+  const mems = Array.from({ length: 5 }, (_, i) => ({ name: `m${i}`, w: i === 0 ? 32 : r.pick([1, 5, 8, 8, 16, 24, 31, 32, 32, 32, 33, 48, 64, 64]), size: r.pick([40, 64, 100, 256]) }));
+  const regs = [8, 16, 32, 32, 64].map((w, i) => ({ name: `r${i}`, w }));
+  type Known = { code: string; w: number }[];
+  const fit = (code: string, from: number, w: number): string => (from === w ? code : from > w ? `(${code})[${w - 1}:0]` : `${r.pick(['zext', 'sext'])}(${code}, ${w})`);
+  const place = (size: number, step: string): string => r.pick([
+    step, step, `${step} + ${r.int(6)}`, `${step} + ${r.int(size)}`, `${step} + at`, `at + ${step}`, `at + ${r.int(5)} + ${step}`, `at + (${step} + from)`,
+  ]);
+  const expr = (known: Known, w: number, depth: number, step: string): string => {
+    const sub = (ww: number): string => expr(known, ww, depth - 1, step);
+    if (depth <= 0 || r.chance(0.15)) {
+      const k = r.int(5);
+      if (k === 0) return `${w}'d${r.value(w)}`;
+      if (k === 1) { const x = r.pick(regs); return fit(x.name, x.w, w); }
+      if (k === 2 && known.length) { const x = r.pick(known); return fit(x.code, x.w, w); }
+      if (r.chance(0.1)) return fit(`T[${depth > 0 ? sub(8) : 'i[6:0]'}]`, 24, w);
+      const m = r.pick(mems);
+      return fit(`${m.name}[${r.chance(0.8) ? place(m.size, step) : `zext(${depth > 0 ? sub(8) : 'r0'}, 32)`}]`, m.w, w);
+    }
+    if (numbers && (w === 32 || w === 64) && r.chance(0.5)) {
+      const f = `f${w}`;
+      return r.pick([
+        () => `${f}_${r.pick(['add', 'mul', 'min', 'max'])}(${sub(w)}, ${sub(w)})`,
+        () => `${f}_sqrt(${sub(w)})`,
+        () => `zext(clz32(${sub(32)}), ${w})`,
+        () => (w === 64 ? `f64_from_f32(${sub(32)})` : `f32_from_f64(${sub(64)})`),
+      ])();
+    }
+    const options: (() => string)[] = [
+      () => `(${sub(w)} ${r.pick(['+', '-', '*', '&', '|', '^'])} ${sub(w)})`,
+      () => `(${sub(w)} ${r.pick(['+', '^'])} ${sub(w)})`,
+      () => `(${sub(w)} ${r.pick(['<<', '>>'])} ${r.int(w + 2)})`,
+      () => `(${sub(w)} ${r.pick(['<<', '>>'])} ${sub(5)})`,
+      () => `sar(${sub(w)}, ${r.chance(0.5) ? r.int(w + 2) : sub(6)})`,
+      () => `(${sub(w)} ${r.pick(['/', '%'])} ${sub(w)})`,
+      () => `(~${sub(w)})`,
+      () => `(-${sub(w)})`,
+      () => `(${cond(known, depth - 1, step)} ? ${sub(w)} : ${sub(w)})`,
+      () => (w > 1 ? `cat(${sub(w >> 1)}, ${sub(w - (w >> 1))})` : cond(known, depth - 1, step)),
+      () => { const from = r.pick([8, 16, 32, 33, 64].filter((x) => x >= w)); const lo = r.int(from - w + 1); return `(${sub(from)})[${lo + w - 1}:${lo}]`; },
+      () => `${r.pick(['zext', 'sext'])}(${sub(r.range(1, w))}, ${w})`,
+    ];
+    if (w === 32) options.push(() => `least(${sub(32)}, ${sub(32)})`, () => `stairs(${sub(32)}, ${sub(8)})`);
+    return r.pick(options)();
+  };
+  const cond = (known: Known, depth: number, step: string): string => {
+    const w = r.pick([1, 8, 16, 32, 32, 64]);
+    const two = (): string => `${expr(known, w, depth - 1, step)}, ${expr(known, w, depth - 1, step)}`;
+    if (numbers && r.chance(0.4)) { const x = r.pick([32, 64]); return `(${r.pick([`f${x}_lt`, `f${x}_eq`])}(${expr(known, x, depth - 1, step)}, ${expr(known, x, depth - 1, step)}) == 1)`; }
+    return r.pick([
+      () => { const [a, b] = [expr(known, w, depth - 1, step), expr(known, w, depth - 1, step)]; return `(${a} ${r.pick(['==', '!=', '<', '<=', '>', '>='])} ${b})`; },
+      () => `(${r.pick(['slt', 'sle', 'sgt', 'sge'])}(${two()}))`,
+      () => (depth > 0 ? `(${cond(known, depth - 1, step)} ${r.pick(['&&', '||'])} ${cond(known, depth - 1, step)})` : `(${step} < limit)`),
+      () => (depth > 0 ? `!(${cond(known, depth - 1, step)})` : `(${step} > from)`),
+    ])();
+  };
+  let n = 0;
+  const stmts = (known: Known, vars: Known, step: string, depth: number, targets: typeof mems): string[] => {
+    const own = [...known];
+    const mine = [...vars];
+    return Array.from({ length: r.range(1, 3) }, (): string => {
+      const store = (): string => {
+        const m = r.pick(targets);
+        const to = r.chance(0.9) ? place(m.size, step) : `zext(${expr(own, 8, 1, step)}, 32)`;
+        const e = expr(own, m.w, 3, step);
+        return `${m.name}[${to}] = ${e};`;
+      };
+      const options: (() => string)[] = [store, store, store, () => {
+        const v = { code: `v${n++}`, w: r.pick([1, 8, 16, 32, 32, 32, 64]) };
+        const s = `${r.chance(0.5) ? 'let' : 'var'} ${v.code}: u${v.w} = ${expr(own, v.w, 3, step)};`;
+        own.push(v);
+        if (s.startsWith('var')) mine.push(v);
+        return s;
+      }];
+      if (mine.length) options.push(() => { const v = r.pick(mine); return `${v.code} = ${expr(own, v.w, 2, step)};`; });
+      if (depth > 0) {
+        const inner = (): string => stmts(own, mine, step, depth - 1, targets).join('\n');
+        options.push(
+          () => `if ${cond(own, 2, step)} {\n${inner()}\n}${r.chance(0.5) ? ` else {\n${inner()}\n}` : ''}`,
+          () => { const k = `k${n++}`; own.push({ code: k, w: 32 }); const s = `for ${k}: u32 in 0..${r.range(1, 5)} {\n${inner()}\n}`; own.pop(); return s; },
+          () => { const w = r.pick([2, 8, 32]); return `match ${expr(own, w, 2, step)} {\n${r.int(4)} => {\n${inner()}\n}\n${r.range(4, 9) % 2 ** w} | ${w}'b${'?'.repeat(w - 1)}1 => {\n${inner()}\n}\n_ => {\n${inner()}\n}\n}`; },
+        );
+      }
+      return r.pick(options)();
+    });
+  };
+  const loops = Array.from({ length: 4 }, (_, i) => {
+    const first = r.pick([0, 0, 0, 1, 3]);
+    const to = first + r.pick([16, 17, 23, 32, 40, 64, 100, 256]);
+    const [before, after] = r.pick([['', ''], ['if i >= n { return; }\n', ''], ['if i < n {\n', '\n}'], ['if n <= i { return; }\n', '']]);
+    const targets = r.shuffle([...mems]).slice(0, r.range(1, 2));
+    const sum = r.chance(0.4) ? { code: `s${i}`, w: r.pick([8, 16, 32, 32]), op: r.pick(['+', '|', '^']) } : null;
+    const body = stmts([{ code: 'i', w: 32 }, { code: 'limit', w: 32 }], [], 'i', 2, targets);
+    if (sum) body.push(r.pick([(x: string) => x, (x: string) => `if ${cond([], 1, 'i')} { ${x} }`])(`${sum.code} = ${sum.code} ${sum.op} ${expr([], sum.w, 2, 'i')};`));
+    if (r.chance(0.1)) body.push('at = at + 1;');
+    const loop = `for i: u32 in ${first}..${to} {\n${before}${body.join('\n')}${after}\n}`;
+    return `proc p${i}(n: u32, start: u32, from: u32, limit: u32) {\nvar at: u32 = start;\n${sum ? `var ${sum.code}: u${sum.w} = r0[${Math.min(sum.w, 8) - 1}:0]${sum.w > 8 ? ' == 0 ? 1 : 0' : ''};\n` : ''}${loop}\n${sum ? `r3 = r3 + zext(${sum.code}, 32);\n` : ''}}`;
+  });
+  const calls = loops.map((_, i) => {
+    const few = (): string => r.pick(['0', '1', '3', 'zext(r0[3:0], 32)', `${r.int(40)}`]);
+    return `p${i}(${r.pick(['0', '15', '16', '19', '38', 'zext(r0[5:0], 32)', 'zext(r0, 32)', 'r2', '300'])}, ${r.pick([few(), few(), few(), 'r2'])}, ${few()}, ${few()});`;
+  });
+  const fills = mems.map((m) => `${m.name}[i] = ${numbers && m.w === 32 && r.chance(0.7) ? 'x & 0xC1FFFFFF | (x[31:29] == 0 ? 0x7F800000 : 0x3C000000)' : fit('x', 32, m.w)};`);
+  const text = `${numbers}
+const T: u24[100] = [${Array.from({ length: 100 }, () => r.value(24)).join(', ')}];
+fn least(a: u32, b: u32) -> u32 { return a < b ? a : b; }
+fn stairs(a: u32, b: u8) -> u32 {
+if b == 0 { return a; }
+var x: u32 = a;
+if b[0] == 1 { if a > 1000 { return a / zext(b, 32); } x = a * 3; }
+for k: u32 in 0..3 { if (x >> k[4:0])[0] == 1 { return x + k; } }
+return x ^ zext(b, 32);
+}
+component loops {
+${regs.map((x) => `reg ${x.name}: u${x.w} = ${r.value(x.w)};`).join('\n')}
+reg seed: u32 = ${r.bits(32)};
+reg again: u3;
+${mems.map((m) => `mem ${m.name}: u${m.w}[${m.size}];`).join('\n')}
+${loops.join('\n')}
+tick {
+again = again + 1;
+if again == 1 {
+for i: u32 in 0..256 {
+let x: u32 = ((i + seed) * 0x9E3779B1 ^ (i + seed) >> 7) * 0x85EBCA77;
+${fills.join('\n')}
+}
+}
+seed = seed * 0x5851F42D + 0x14057B7F;
+r0 = seed[31:24];
+r1 = r1 ^ seed[23:8];
+r2 = r2 + zext(seed[31:28], 32);
+r4 = r4 + zext(seed, 64);
+${calls.join('\n')}
+}
+}
+`;
+  return { text, root: 'loops', log: [], ticks: 24 };
+}
+
 // A tally of `tests` tests (src/tally.ts) that no machine need have counted: tests never made, tests that always go one way,
 // and tests that go both. A module made for any tally computes the same.
 export function randomTally(seed: number, tests: number): Tally {

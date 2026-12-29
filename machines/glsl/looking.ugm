@@ -1,0 +1,351 @@
+// Looking into textures of every kind that OpenGL ES 3.0 has: of two and three dimensions, of a cube, and arrays, with smaller copies of themselves (levels), of numbers that are
+// bytes, floats, whole numbers or depths. Whoever holds this component says with unit_whole that a texture is of this kind, and what it is like; glsl.ugm looks into the others.
+//
+// Not described: mixing over the edge from one side of a cube to the next, and textures that are looked at from the side being smoothed more (anisotropy).
+
+// What a byte of a colour in sRGB is as a part of the light, in binary32.
+const FROM_SRGB: u32[256] = [
+  0x00000000, 0x399F22B4, 0x3A1F22B4, 0x3A6EB40E, 0x3A9F22B4, 0x3AC6EB61, 0x3AEEB40E, 0x3B0B3E5D, 0x3B1F22B4, 0x3B33070A, 0x3B46EB61, 0x3B5B518E,
+  0x3B70F18F, 0x3B83E1C6, 0x3B8FE616, 0x3B9C87FD, 0x3BA9C9B6, 0x3BB7AD6F, 0x3BC6354A, 0x3BD56360, 0x3BE539C1, 0x3BF5BA71, 0x3C0373B6, 0x3C0C6153,
+  0x3C15A705, 0x3C1F45BE, 0x3C293E6B, 0x3C3391F7, 0x3C3E4149, 0x3C494D44, 0x3C54B6C9, 0x3C607EB4, 0x3C6CA5DF, 0x3C792D22, 0x3C830AA9, 0x3C89AF9F,
+  0x3C9085DC, 0x3C978DC6, 0x3C9EC7C2, 0x3CA63433, 0x3CADD37D, 0x3CB5A602, 0x3CBDAC21, 0x3CC5E63A, 0x3CCE54AC, 0x3CD6F7D5, 0x3CDFD010, 0x3CE8DDBA,
+  0x3CF2212D, 0x3CFB9AC3, 0x3D02A56A, 0x3D0798DD, 0x3D0CA7E6, 0x3D11D2AF, 0x3D171964, 0x3D1C7C30, 0x3D21FB3C, 0x3D2796B2, 0x3D2D4EBB, 0x3D332381,
+  0x3D39152B, 0x3D3F23E4, 0x3D454FD2, 0x3D4B991D, 0x3D51FFEC, 0x3D588468, 0x3D5F26B6, 0x3D65E6FD, 0x3D6CC563, 0x3D73C20E, 0x3D7ADD24, 0x3D810B65,
+  0x3D84B793, 0x3D88732E, 0x3D8C3E48, 0x3D9018F4, 0x3D940344, 0x3D97FD49, 0x3D9C0715, 0x3DA020BA, 0x3DA44A4A, 0x3DA883D6, 0x3DACCD6F, 0x3DB12727,
+  0x3DB5910F, 0x3DBA0B38, 0x3DBE95B3, 0x3DC33090, 0x3DC7DBE0, 0x3DCC97B4, 0x3DD1641D, 0x3DD6412B, 0x3DDB2EEE, 0x3DE02D76, 0x3DE53CD4, 0x3DEA5D18,
+  0x3DEF8E51, 0x3DF4D090, 0x3DFA23E5, 0x3DFF885E, 0x3E027F06, 0x3E05427F, 0x3E080EA2, 0x3E0AE377, 0x3E0DC104, 0x3E10A753, 0x3E13966A, 0x3E168E51,
+  0x3E198F0F, 0x3E1C98AC, 0x3E1FAB30, 0x3E22C6A1, 0x3E25EB07, 0x3E29186A, 0x3E2C4ED0, 0x3E2F8E42, 0x3E32D6C5, 0x3E362862, 0x3E39831F, 0x3E3CE703,
+  0x3E405417, 0x3E43CA60, 0x3E4749E6, 0x3E4AD2AF, 0x3E4E64C3, 0x3E520029, 0x3E55A4E7, 0x3E595305, 0x3E5D0A89, 0x3E60CB7A, 0x3E6495DF, 0x3E6869BE,
+  0x3E6C471F, 0x3E702E07, 0x3E741E7E, 0x3E78188B, 0x3E7C1C33, 0x3E8014BF, 0x3E822039, 0x3E84308B, 0x3E8645B8, 0x3E885FC3, 0x3E8A7EB0, 0x3E8CA281,
+  0x3E8ECB3B, 0x3E90F8DF, 0x3E932B72, 0x3E9562F6, 0x3E979F6F, 0x3E99E0E0, 0x3E9C274C, 0x3E9E72B6, 0x3EA0C321, 0x3EA31890, 0x3EA57307, 0x3EA7D288,
+  0x3EAA3716, 0x3EACA0B6, 0x3EAF0F68, 0x3EB18332, 0x3EB3FC15, 0x3EB67A14, 0x3EB8FD34, 0x3EBB8576, 0x3EBE12DE, 0x3EC0A56E, 0x3EC33D2A, 0x3EC5DA14,
+  0x3EC87C30, 0x3ECB2380, 0x3ECDD008, 0x3ED081CA, 0x3ED338C9, 0x3ED5F508, 0x3ED8B68A, 0x3EDB7D52, 0x3EDE4963, 0x3EE11ABF, 0x3EE3F169, 0x3EE6CD65,
+  0x3EE9AEB5, 0x3EEC955B, 0x3EEF815C, 0x3EF272B8, 0x3EF56974, 0x3EF86593, 0x3EFB6716, 0x3EFE6E00, 0x3F00BD2B, 0x3F02460C, 0x3F03D1A5, 0x3F055FF7,
+  0x3F06F104, 0x3F0884CD, 0x3F0A1B54, 0x3F0BB499, 0x3F0D509F, 0x3F0EEF65, 0x3F1090EF, 0x3F12353D, 0x3F13DC50, 0x3F15862A, 0x3F1732CC, 0x3F18E237,
+  0x3F1A946E, 0x3F1C4970, 0x3F1E0140, 0x3F1FBBDE, 0x3F21794D, 0x3F23398C, 0x3F24FC9F, 0x3F26C285, 0x3F288B41, 0x3F2A56D2, 0x3F2C253C, 0x3F2DF67F,
+  0x3F2FCA9C, 0x3F31A194, 0x3F337B6A, 0x3F35581D, 0x3F3737B0, 0x3F391A24, 0x3F3AFF7A, 0x3F3CE7B2, 0x3F3ED2CF, 0x3F40C0D2, 0x3F42B1BC, 0x3F44A58E,
+  0x3F469C49, 0x3F4895EF, 0x3F4A9280, 0x3F4C91FF, 0x3F4E946C, 0x3F5099C9, 0x3F52A216, 0x3F54AD56, 0x3F56BB88, 0x3F58CCAF, 0x3F5AE0CC, 0x3F5CF7DF,
+  0x3F5F11EA, 0x3F612EEF, 0x3F634EEE, 0x3F6571E9, 0x3F6797E0, 0x3F69C0D5, 0x3F6BECCA, 0x3F6E1BBF, 0x3F704DB5, 0x3F7282AE, 0x3F74BAAB, 0x3F76F5AE,
+  0x3F7933B6, 0x3F7B74C6, 0x3F7DB8DE, 0x3F800000
+];
+
+extend glsl {
+  mem unit_whole: u1[UNITS];     // the numbers below hold for sampler k, and not unit_at to unit_ways
+  mem unit_shape: u2[UNITS];     // 0 two dimensions, 1 three, 2 a cube, 3 an array
+  mem unit_kind: u3[UNITS];
+  const BYTES: u3 = 0;           // one word for each dot, as glsl.ugm has it
+  const SRGB: u3 = 1;            // the same, its red, green and blue in sRGB
+  const FLOATS: u3 = 2;          // four words, binary32
+  const WHOLES: u3 = 3;          // four words, whole numbers
+  const DEPTHS: u3 = 4;          // one word, binary32
+  const DEPTHS_16: u3 = 5;       // one word, 0 to 65535
+  const DEPTHS_24: u3 = 6;       // one word, 0 to 16777215
+  mem unit_near: u1[UNITS];      // it is smooth when larger
+  mem unit_far: u1[UNITS];       // it is smooth when smaller
+  mem unit_between: u2[UNITS];   // the smaller copies: 0 not looked at, 1 the nearest one, 2 two of them are mixed
+  mem unit_wraps: u6[UNITS];     // what is beyond its left and right, above and below, before and behind: 2 bits each as in unit_ways, the first the lowest
+  mem unit_compares: u4[UNITS];  // 0 not, or 1 more than which way: never, <, =, <=, >, not =, >=, always
+  mem unit_first: u4[UNITS];     // its first and last level
+  mem unit_last: u4[UNITS];
+  mem unit_least: u32[UNITS];    // the least and the most level number that is looked at, binary32
+  mem unit_most: u32[UNITS];
+  mem level_at: u32[UNITS * 96];           // where level l of side s is: at 16 * s + l
+  mem level_wide: u32[UNITS * 16];
+  mem level_high: u32[UNITS * 16];
+  mem level_deep: u32[UNITS * 16];
+
+  mem found: u32[4];              // what the dot sees, in binary32 or as whole numbers
+  reg against: u32;              // what depths are compared with
+  reg level_now: u32;            // the level's number of the square of two by two dots, binary32
+  mem cube_x: u32[4];
+  mem cube_y: u32[4];
+
+  // The side of a cube that a direction meets, and where on it.
+  fn side_of(x: u32, y: u32, z: u32) -> u32 {
+    let a: u32 = f32_abs(x); let b: u32 = f32_abs(y); let c: u32 = f32_abs(z);
+    if f32_lt(a, b) == 0 && f32_lt(a, c) == 0 { return zext(x[31], 32); }
+    return f32_lt(b, c) == 0 ? 2 + zext(y[31], 32) : 4 + zext(z[31], 32);
+  }
+  fn on_side(s: u32, across: u32, far: u32) -> u32 {       // from -far .. far to 0 .. 1
+    return f32_mul(f32_add(f32_div(across, f32_abs(far)), 0x3F800000), ONE_HALF);
+  }
+  fn side_x(s: u32, x: u32, y: u32, z: u32) -> u32 {
+    match s {
+      0 => { return on_side(s, f32_neg(z), x); }
+      1 => { return on_side(s, z, x); }
+      2 | 3 => { return on_side(s, x, y); }
+      4 => { return on_side(s, x, z); }
+      _ => { return on_side(s, f32_neg(x), z); }
+    }
+    return 0;
+  }
+  fn side_y(s: u32, x: u32, y: u32, z: u32) -> u32 {
+    match s {
+      0 | 1 => { return on_side(s, f32_neg(y), x); }
+      2 => { return on_side(s, z, y); }
+      3 => { return on_side(s, f32_neg(z), y); }
+      _ => { return on_side(s, f32_neg(y), z); }
+    }
+    return 0;
+  }
+
+  fn passes(d: u32) -> u32 {
+    let lt: u1 = f32_lt(against, d);
+    let eq: u1 = f32_eq(against, d);
+    match unit_compares[looked_unit] {
+      1 => { return 0; } 2 => { return lt == 1 ? 0x3F800000 : 0; } 3 => { return eq == 1 ? 0x3F800000 : 0; } 4 => { return (lt | eq) == 1 ? 0x3F800000 : 0; }
+      5 => { return (lt | eq) == 1 ? 0 : 0x3F800000; } 6 => { return eq == 1 ? 0 : 0x3F800000; } 7 => { return lt == 1 ? 0 : 0x3F800000; } 8 => { return 0x3F800000; }
+      _ => { return d; }
+    }
+    return d;
+  }
+  reg looked_unit: u32;
+  // Number c of dot i of the level whose dots begin at `at`.
+  fn number_at(k: u32, at: u32, i: u32, c: u2) -> u32 {
+    match unit_kind[k] {
+      BYTES => { return part_of(texels[at + i], c); }
+      SRGB => { return c == 3 ? part_of(texels[at + i], 3) : FROM_SRGB[(texels[at + i] >> (c == 0 ? 5'd16 : (c == 1 ? 5'd8 : 5'd0))) & 255]; }
+      FLOATS | WHOLES => { return texels[at + (i << 2) + zext(c, 32)]; }
+      _ => {
+        if c != 0 { return c == 3 ? 0x3F800000 : 0; }
+        let w: u32 = texels[at + i];
+        return passes(unit_kind[k] == DEPTHS ? w : f32_mul(from_whole(w), unit_kind[k] == DEPTHS_16 ? 0x37800080 : 0x33800001));
+      }
+    }
+    return 0;
+  }
+  // The dots of one level around a place, in 256ths of a dot, from its middles.
+  fn mixed_bytes(across: u2, upright: u2, at: u32, w: u32, h: u32, p: u32, q: u32) -> u32 {
+    let x0: u32 = beyond(sar(p, 8), w, across); let x1: u32 = beyond(sar(p, 8) + 1, w, across);
+    let y0: u32 = at + beyond(sar(q, 8), h, upright) * w; let y1: u32 = at + beyond(sar(q, 8) + 1, h, upright) * w;
+    return amid(amid(texels[y0 + x0], texels[y0 + x1], p & 255), amid(texels[y1 + x0], texels[y1 + x1], p & 255), q & 255);
+  }
+  fn finely(c: u32, n: u32) -> u32 { return to_whole(whole_below(apart(f32_mul(c, from_whole(n)), 0x43800000, 0xC2FF0000))); }
+  fn dot_of(c: u32, n: u32, moved: u32, way: u2) -> u32 { return beyond(to_whole(whole_below(f32_mul(c, from_whole(n)))) + moved, n, way); }
+  // What level l shows at (u, v, w), its red, green, blue and opacity as bytes; for BYTES that are not of three dimensions, or looked at without smoothing.
+  fn bytes_at(k: u32, l: u32, side: u32, u: u32, v: u32, w: u32, smooth: u1, mu: u32, mv: u32, mw: u32) -> u32 {
+    let j: u32 = k * 16 + l;
+    let wide: u32 = level_wide[j]; let high: u32 = level_high[j];
+    let at: u32 = level_at[k * 96 + side * 16 + l] + (unit_shape[k][0] == 1 ? layer_of(k, j, w, mw) * wide * high : 0);
+    if smooth == 1 { return mixed_bytes(unit_wraps[k][1:0], unit_wraps[k][3:2], at, wide, high, finely(u, wide) + (mu << 8), finely(v, high) + (mv << 8)); }
+    return texels[at + dot_of(v, high, mv, unit_wraps[k][3:2]) * wide + dot_of(u, wide, mu, unit_wraps[k][1:0])];
+  }
+  fn layer_of(k: u32, j: u32, w: u32, moved: u32) -> u32 {
+    if unit_shape[k] == 1 { return dot_of(w, level_deep[j], moved, unit_wraps[k][5:4]); }
+    let n: u32 = to_whole(whole_nearest(w));
+    return n[31] == 1 ? 0 : (n >= level_deep[j] ? level_deep[j] - 1 : n);
+  }
+  // Adds `much` times what level l shows to `found`. Whole numbers are not added but put there.
+  proc see(k: u32, l: u32, side: u32, u: u32, v: u32, w: u32, smooth: u1, mu: u32, mv: u32, mw: u32, much: u32) {
+    let j: u32 = k * 16 + l;
+    let wide: u32 = level_wide[j]; let high: u32 = level_high[j];
+    let from: u32 = level_at[k * 96 + side * 16 + l];
+    let size: u32 = wide * high * (unit_kind[k] == FLOATS || unit_kind[k] == WHOLES ? 4 : 1);
+    if smooth == 0 {
+      let at: u32 = from + (unit_shape[k][0] == 1 ? layer_of(k, j, w, mw) * size : 0);
+      let i: u32 = dot_of(v, high, mv, unit_wraps[k][3:2]) * wide + dot_of(u, wide, mu, unit_wraps[k][1:0]);
+      for c: u32 in 0..4 {
+        let n: u32 = number_at(k, at, i, c[1:0]);
+        found[c] = unit_kind[k] == WHOLES ? n : f32_add(found[c], f32_mul(much, n));
+      }
+      return;
+    }
+    let p: u32 = f32_sub(f32_mul(u, from_whole(wide)), ONE_HALF); let q: u32 = f32_sub(f32_mul(v, from_whole(high)), ONE_HALF);
+    let col: u32 = to_whole(whole_below(p)); let row: u32 = to_whole(whole_below(q));
+    let a: u32 = f32_sub(p, whole_below(p)); let b: u32 = f32_sub(q, whole_below(q));
+    let x0: u32 = beyond(col + mu, wide, unit_wraps[k][1:0]); let x1: u32 = beyond(col + mu + 1, wide, unit_wraps[k][1:0]);
+    let y0: u32 = beyond(row + mv, high, unit_wraps[k][3:2]) * wide; let y1: u32 = beyond(row + mv + 1, high, unit_wraps[k][3:2]) * wide;
+    var z0: u32 = from; var z1: u32 = from; var d: u32 = 0;
+    if unit_shape[k] == 3 { z0 = from + layer_of(k, j, w, 0) * size; }
+    if unit_shape[k] == 1 {
+      let s: u32 = f32_sub(f32_mul(w, from_whole(level_deep[j])), ONE_HALF);
+      let slice: u32 = to_whole(whole_below(s));
+      d = f32_sub(s, whole_below(s));
+      z0 = from + beyond(slice + mw, level_deep[j], unit_wraps[k][5:4]) * size; z1 = from + beyond(slice + mw + 1, level_deep[j], unit_wraps[k][5:4]) * size;
+    }
+    for c: u32 in 0..4 {
+      let i: u2 = c[1:0];
+      var n: u32 = nearer(nearer(number_at(k, z0, y0 + x0, i), number_at(k, z0, y0 + x1, i), a), nearer(number_at(k, z0, y1 + x0, i), number_at(k, z0, y1 + x1, i), a), b);
+      if d != 0 { n = nearer(n, nearer(nearer(number_at(k, z1, y0 + x0, i), number_at(k, z1, y0 + x1, i), a), nearer(number_at(k, z1, y1 + x0, i), number_at(k, z1, y1 + x1, i), a), b), d); }
+      found[c] = f32_add(found[c], f32_mul(much, n));
+    }
+  }
+
+  fn asked(x: u32, n: u32, i: u32) -> u32 { return r[x + n * LANES + i]; }
+  fn square(x: u32, y: u32, z: u32) -> u32 { return mad(x, x, mad(y, y, f32_mul(z, z))); }
+  // The level's number: half the logarithm of the greater of the two ways that the place moves from dot to dot, squared, in dots of the texture.
+  proc find_level(k: u32, x: u32, i: u32, how: u32) {
+    let j: u32 = k * 16 + zext(unit_first[k], 32);
+    let w: u32 = from_whole(level_wide[j]); let h: u32 = from_whole(level_high[j]); let d: u32 = unit_shape[k] == 1 ? from_whole(level_deep[j]) : 0;
+    var a: u32 = 0;
+    var b: u32 = 0;
+    if unit_shape[k] == 2 {
+      let u: u32 = asked(x, 1, i); let v: u32 = asked(x, 2, i); let t: u32 = asked(x, 3, i);
+      let s: u32 = side_of(u, v, t);
+      for n: u32 in 0..3 {
+        let e: u32 = how == CHANGES_GIVEN ? 7 + 3 * (n - 1) : 0;
+        let u1: u32 = how == CHANGES_GIVEN ? (n == 0 ? u : f32_add(u, asked(x, e, i))) : asked(x, 1, i + n);
+        let v1: u32 = how == CHANGES_GIVEN ? (n == 0 ? v : f32_add(v, asked(x, e + 1, i))) : asked(x, 2, i + n);
+        let t1: u32 = how == CHANGES_GIVEN ? (n == 0 ? t : f32_add(t, asked(x, e + 2, i))) : asked(x, 3, i + n);
+        cube_x[n] = side_x(s, u1, v1, t1);
+        cube_y[n] = side_y(s, u1, v1, t1);
+      }
+      a = square(f32_mul(f32_sub(cube_x[1], cube_x[0]), w), f32_mul(f32_sub(cube_y[1], cube_y[0]), h), 0);
+      b = square(f32_mul(f32_sub(cube_x[2], cube_x[0]), w), f32_mul(f32_sub(cube_y[2], cube_y[0]), h), 0);
+    } else if how == CHANGES_GIVEN {
+      a = square(f32_mul(asked(x, 7, i), w), f32_mul(asked(x, 8, i), h), d == 0 ? 0 : f32_mul(asked(x, 9, i), d));
+      b = square(f32_mul(asked(x, 10, i), w), f32_mul(asked(x, 11, i), h), d == 0 ? 0 : f32_mul(asked(x, 12, i), d));
+    } else {
+      a = square(f32_mul(f32_sub(asked(x, 1, i + 1), asked(x, 1, i)), w), f32_mul(f32_sub(asked(x, 2, i + 1), asked(x, 2, i)), h), d == 0 ? 0 : f32_mul(f32_sub(asked(x, 3, i + 1), asked(x, 3, i)), d));
+      b = square(f32_mul(f32_sub(asked(x, 1, i + 2), asked(x, 1, i)), w), f32_mul(f32_sub(asked(x, 2, i + 2), asked(x, 2, i)), h), d == 0 ? 0 : f32_mul(f32_sub(asked(x, 3, i + 2), asked(x, 3, i)), d));
+    }
+    level_now = f32_mul(log_2(greater(a, b)), ONE_HALF);
+  }
+  // The most common case: every dot looks into the same texture, which has two dimensions and one word for each dot of it, at a place that it gives. Each part of looking is done
+  // for all dots before the next one. `together` is then 1; otherwise it is 0, and nothing is done.
+  reg together: u1;
+  mem spot_level: u32[LANES];    // the level that a dot looks into
+  mem spot_more: u32[LANES];     // how much of the next level is mixed in, binary32
+  mem spot: u32[LANES];          // what is found, as bytes
+  proc look_together(to: u32, x: u32) {
+    let k: u32 = r[x] & (UNITS - 1);
+    let how: u32 = r[x + 5 * LANES];
+    let n: u32 = lanes;
+    together = 0;
+    if how > LEVEL_GIVEN || unit_whole[k] == 0 || unit_kind[k] != BYTES || unit_shape[k] != 0 { return; }
+    var other: u32 = 0;
+    for i: u32 in 0..LANES { if i < n { other = other | ((r[x + i] & (UNITS - 1)) ^ k) | (r[x + 5 * LANES + i] ^ how); } }
+    if other != 0 { return; }
+    together = 1;
+    let largest: u32 = zext(unit_first[k], 32);
+    let near: u1 = unit_near[k]; let far: u1 = unit_far[k];
+    let between: u2 = unit_between[k];
+    let at: u32 = level_at[k * 96 + largest]; let wide: u32 = level_wide[k * 16 + largest]; let high: u32 = level_high[k * 16 + largest];
+    let across: u2 = unit_wraps[k][1:0]; let upright: u2 = unit_wraps[k][3:2];
+    if between == 0 && near == far {
+      if near == 1 { for i: u32 in 0..LANES { if i < n { spot[i] = mixed_bytes(across, upright, at, wide, high, finely(r[x + LANES + i], wide), finely(r[x + 2 * LANES + i], high)); } } }
+      else { for i: u32 in 0..LANES { if i < n { spot[i] = texels[at + dot_of(r[x + 2 * LANES + i], high, 0, upright) * wide + dot_of(r[x + LANES + i], wide, 0, across)]; } } }
+    } else {
+      let w: u32 = from_whole(wide); let h: u32 = from_whole(high);
+      let lowest: u32 = unit_least[k]; let highest: u32 = unit_most[k];
+      let levels: u32 = zext(unit_last[k], 32) - largest;
+      let top: u32 = from_whole(levels);
+      if how == LEVEL_GIVEN { for i: u32 in 0..LANES { if i < n { spot_level[i] = r[x + 4 * LANES + i]; } } }
+      else {
+        for i: u32 in 0..LANES {
+          if i < n {
+            let s: u32 = x + (i & 0xFFFFFFFC);
+            let u: u32 = r[s + LANES]; let v: u32 = r[s + 2 * LANES];
+            let a: u32 = square(f32_mul(f32_sub(r[s + LANES + 1], u), w), f32_mul(f32_sub(r[s + 2 * LANES + 1], v), h), 0);
+            let b: u32 = square(f32_mul(f32_sub(r[s + LANES + 2], u), w), f32_mul(f32_sub(r[s + 2 * LANES + 2], v), h), 0);
+            spot_level[i] = f32_mul(log_2(greater(a, b)), ONE_HALF);
+          }
+        }
+        if how == LEVEL_MORE { for i: u32 in 0..LANES { if i < n { spot_level[i] = f32_add(spot_level[i], r[x + 4 * LANES + i]); } } }
+      }
+      for i: u32 in 0..LANES {
+        if i < n {
+          let level: u32 = f32_max(lowest, f32_min(spot_level[i], highest));
+          let small: u1 = f32_lt(0, level);
+          let c: u32 = f32_min(level, top);
+          let under: u32 = between == 1 ? whole_above(f32_sub(c, ONE_HALF)) : whole_below(c);
+          let moves: u1 = small == 1 && between != 0 && levels != 0;
+          spot_more[i] = moves == 1 && between == 2 ? f32_sub(c, under) : 0;
+          spot_level[i] = (moves == 1 ? to_whole(under) : 0) + (k * 16 + largest) + ((small == 1 ? far : near) == 1 ? 0x80000000 : 0);
+        }
+      }
+      for i: u32 in 0..LANES {
+        if i < n {
+          let j: u32 = zext(spot_level[i][30:0], 32);
+          let here: u32 = level_at[k * 80 + j]; let wide_here: u32 = level_wide[j]; let high_here: u32 = level_high[j];
+          if spot_level[i][31] == 1 { spot[i] = mixed_bytes(across, upright, here, wide_here, high_here, finely(r[x + LANES + i], wide_here), finely(r[x + 2 * LANES + i], high_here)); }
+          else { spot[i] = texels[here + dot_of(r[x + 2 * LANES + i], high_here, 0, upright) * wide_here + dot_of(r[x + LANES + i], wide_here, 0, across)]; }
+        }
+      }
+      if between == 2 {
+        for i: u32 in 0..LANES {
+          if i < n {
+            let much: u32 = to_whole(f32_mul(spot_more[i], 0x43800000));
+            if spot_more[i] != 0 {
+              let j: u32 = zext(spot_level[i][30:0], 32) + 1;
+              let here: u32 = level_at[k * 80 + j]; let wide_here: u32 = level_wide[j]; let high_here: u32 = level_high[j];
+              if spot_level[i][31] == 1 { spot[i] = amid(spot[i], mixed_bytes(across, upright, here, wide_here, high_here, finely(r[x + LANES + i], wide_here), finely(r[x + 2 * LANES + i], high_here)), much); }
+              else { spot[i] = amid(spot[i], texels[here + dot_of(r[x + 2 * LANES + i], high_here, 0, upright) * wide_here + dot_of(r[x + LANES + i], wide_here, 0, across)], much); }
+            }
+          }
+        }
+      }
+    }
+    for i: u32 in 0..LANES {
+      if i < n {
+        let c: u32 = spot[i];
+        r[to + i] = part_of(c, 0); r[to + LANES + i] = part_of(c, 1); r[to + 2 * LANES + i] = part_of(c, 2); r[to + 3 * LANES + i] = part_of(c, 3);
+      }
+    }
+  }
+  // Dot i looks into texture k of the whole kind. What was found is in found_dot, or, when in_parts is 1, in `found`.
+  reg found_dot: u32;
+  reg in_parts: u1;
+  proc look_whole(k: u32, x: u32, i: u32) {
+    let how: u32 = asked(x, 5, i) & 7;
+    let moved: u1 = asked(x, 5, i)[3];
+    let mu: u32 = moved == 1 ? asked(x, 13, i) : 0; let mv: u32 = moved == 1 ? asked(x, 14, i) : 0; let mw: u32 = moved == 1 ? asked(x, 15, i) : 0;
+    let largest: u32 = zext(unit_first[k], 32);
+    let smallest: u32 = zext(unit_last[k], 32);
+    in_parts = 1;
+    looked_unit = k;
+    for c: u32 in 0..4 { found[c] = 0; }
+    if how == ITS_SIZE || how == ONE_DOT {
+      let l: u32 = largest + asked(x, 4, i);
+      if l > 15 || (l > smallest && how == ONE_DOT) { return; }
+      let j: u32 = k * 16 + l;
+      let slices: u32 = unit_shape[k][0] == 1 ? level_deep[j] : 1;
+      if how == ITS_SIZE { found[0] = level_wide[j]; found[1] = level_high[j]; found[2] = slices; return; }
+      let p: u32 = asked(x, 1, i) + mu; let q: u32 = asked(x, 2, i) + mv; let s: u32 = unit_shape[k][0] == 1 ? asked(x, 3, i) + mw : 0;
+      if p >= level_wide[j] || q >= level_high[j] || s >= slices { return; }
+      let n: u32 = (s * level_high[j] + q) * level_wide[j] + p;
+      for c: u32 in 0..4 { found[c] = number_at(k, level_at[k * 96 + l], n, c[1:0]); }
+      return;
+    }
+    var u: u32 = asked(x, 1, i); var v: u32 = asked(x, 2, i); var w: u32 = asked(x, 3, i);
+    var side: u32 = 0;
+    if unit_compares[k] != 0 { against = unit_kind[k] == DEPTHS ? asked(x, 6, i) : f32_max(0, f32_min(asked(x, 6, i), 0x3F800000)); }
+    var small: u1 = 0;
+    var level: u32 = 0;
+    if unit_between[k] != 0 || unit_near[k] != unit_far[k] {
+      if how == LEVEL_GIVEN { level = asked(x, 4, i); }
+      else {
+        if how == CHANGES_GIVEN || i[1:0] == 0 { find_level(k, x, i, how); }
+        level = how == LEVEL_MORE ? f32_add(level_now, asked(x, 4, i)) : level_now;
+      }
+      level = f32_max(unit_least[k], f32_min(level, unit_most[k]));
+      small = f32_lt(0, level);
+    }
+    if unit_shape[k] == 2 {
+      side = side_of(u, v, w);
+      let a: u32 = side_x(side, u, v, w);
+      v = side_y(side, u, v, w);
+      u = a;
+    }
+    let smooth: u1 = small == 1 ? unit_far[k] : unit_near[k];
+    var l: u32 = largest;
+    var more: u32 = 0;           // how much of the next level is mixed in, binary32
+    if small == 1 && unit_between[k] != 0 && smallest > largest {
+      let top: u32 = from_whole(smallest - largest);
+      if unit_between[k] == 1 { l = largest + to_whole(whole_above(f32_sub(f32_min(level, top), ONE_HALF))); }
+      else {
+        let c: u32 = f32_min(level, top);
+        l = largest + to_whole(whole_below(c));
+        more = f32_sub(c, whole_below(c));
+      }
+    }
+    if unit_kind[k] == BYTES && !(smooth == 1 && unit_shape[k] == 1) {
+      in_parts = 0;
+      let c: u32 = bytes_at(k, l, side, u, v, w, smooth, mu, mv, mw);
+      found_dot = more == 0 ? c : amid(c, bytes_at(k, l + 1, side, u, v, w, smooth, mu, mv, mw), to_whole(f32_mul(more, 0x43800000)));
+      return;
+    }
+    see(k, l, side, u, v, w, smooth, mu, mv, mw, more == 0 ? 0x3F800000 : f32_sub(0x3F800000, more));
+    if more != 0 { see(k, l + 1, side, u, v, w, smooth, mu, mv, mw, more); }
+  }
+}

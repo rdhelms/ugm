@@ -1,7 +1,7 @@
 // Of the part of a web page that is written in JavaScript: painting the page, and which element is at a point of the screen.
 
 extend web_page {
-  const LIBRARY_PAINTING_BYTES: u32 = 45317;
+  const LIBRARY_PAINTING_BYTES: u32 = 45370;
   const LIBRARY_PAINTING: u8[LIBRARY_PAINTING_BYTES] = [
     10,
     "  // ----- painting the page", 10,
@@ -496,7 +496,7 @@ extend web_page {
     "    if (d.name === 'canvas') shown_.set(d, d.bitmap ? d.bitmap.changed : -1);", 10,
     "    if (d.name === 'svg') { if (w > 0 && h > 0) paintSvg(d, x0, y0, w, h); return; }", 10,
     "    if (d.picture && d.picture.shapes && S.fit === 'fill') { if (w > 0 && h > 0) drawShapes(page, d.picture.shapes, x0, y0, w, h, '#000'); return; }", 10,
-    "    const p = d.picture ? d.picture.bitmap : bitmapFor(d.node);", 10,
+    "    const p = d.picture ? d.picture.bitmap : d.gl ? d.bitmap : bitmapFor(d.node);", 10,
     "    if (!p || typeof p === 'string') { if (d.name === 'img') paintMissing(d, x0, y0, w, h); return; }", 10,
     "    if (!(w > 0 && h > 0)) return;", 10,
     "    let sx = 0, sy = 0, sw = p.w, sh = p.h, tx = x0, ty = y0, tw = w, th = h;", 10,
@@ -568,6 +568,7 @@ extend web_page {
     "  // Paints the page, or the part of it that changed. Whether anything is new.", 10,
     "  function paintPage() {", 10,
     "    look();", 10,
+    "    if (drawnGl.size) presentGl();", 10,
     "    const parts = whatChanged();", 10,
     "    if (paintOld) { shown_.clear(); paintPart(null); return true; }", 10,
     "    for (const [d, was] of shown_) {", 10,

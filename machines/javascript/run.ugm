@@ -57,6 +57,7 @@ extend javascript {
   const H_IMPORT: u32 = 38;     // (what, how, the own object of the module that asks): a promise
   const H_CLOSE_LATER: u32 = 35;
   const H_IS_DONE: u32 = 36;      // (result of next)
+  const H_EVAL: u32 = 39;         // what a call by the name `eval` calls
   const H_PASS_ON: u32 = 37;      // (iterator, how, value), for yield*
 
   // Errors that the machine finds: numbers for the library.
@@ -194,6 +195,12 @@ extend javascript {
       if is_callable(p) == 1 { call_strange(base, n, how); return; }
     }
     fault(F_CALL, v);
+  }
+  // Whether v is the library's function `eval`.
+  fn is_eval(v: u64) -> u1 {
+    if v[63:48] != OBJ || kind_of(v[31:0]) != FUNCTION { return 0; }
+    let f: u32 = heap[v[31:0] + 4][31:0];
+    return fn_name[f] == A_eval && fn_marks[f] & LIBRARY_ONE != 0;
   }
   fn is_callable(p: u32) -> u1 { return kind_of(p) == FUNCTION || kind_of(p) == BOUND || (kind_of(p) == PROXY && heap[p + 5] != UNDEFINED); }
   fn is_maker(v: u64) -> u1 { // whether `new` can call it
@@ -1299,6 +1306,18 @@ extend javascript {
       I_TYPEOF => { set(a, str(type_name(y))); }
       I_STEP => { if y[63:48] <= INT { do_op(ta, d == 0 ? O_ADD : O_SUB, y, int_of(1)); } else { unary(ta, d == 0 ? 8 : 9, y); } }
       I_CALL => { call_value(fp + tb, tc, back_to(TO_VALUE, ta, 0)); }
+      I_EVAL => {
+        let told: u64 = code[pc];
+        if is_eval(stack[fp + tb]) == 1 {
+          eval_at = pc + 1;
+          eval_n = told[31:0];
+          eval_row = told[63:32] == 0 ? UNDEFINED : stack[fp + told[63:32]];
+          eval_strict = d[0];
+          stack[fp + tb] = obj(helpers[H_EVAL]);
+        }
+        pc = pc + 1 + told[31:0];
+        call_value(fp + tb, tc, back_to(TO_VALUE, ta, 0));
+      }
       I_NEW => { construct(fp + tb, tc, y[31:0], ta); }
       I_CALL_ALL => { spread_call(fp + tb, stack[fp + tb + 4], 0, 0, ta); }
       I_NEW_ALL => { spread_call(fp + tb, stack[fp + tb + 4], 1, y[31:0], ta); }
@@ -1454,7 +1473,8 @@ extend javascript {
     for i: u32 in 0..64 { kept[i] = 0; }
     for i: u32 in 0..HELPERS { helpers[i] = 0; }
     for i: u32 in 0..PROTOS { protos[i] = 0; }
-    shape_info[0] = 0; shape_prop[0] = 0; shape_first[0] = 0;
+    for i: u32 in 0..SHAPES { shape_first[i] = 0; }
+    shape_info[0] = 0; shape_prop[0] = 0;
     answer = 0; once_a = 0; once_b = 0; once_c = 0;
     extra = 0; above = 0; caught = 0; resumed = 0; compiling = 0; stage = 0; bad = 0; buf_n = 0; changes = 0;
     node_n = 0; calls = 0; scope_n = 0; var_n = 0; ref_n = 0; label_n = 0; jump_n = 0; catch_n = 0; way_n = 0; exit_n = 0; pushed = 0;
@@ -1463,8 +1483,8 @@ extend javascript {
     clean();
     start_sweep();
     heap[0] = head(FREE, 0, 2, 0);
-    heap[2] = head(FREE, 0, UPPER - 2, 0);
-    heap[UPPER] = head(FREE, 0, HEAP - UPPER, 0);
+    make_free(2, UPPER);
+    make_free(UPPER, HEAP);
     room(CHARS - 2 + 1024 + 6 * NAMES_N);
     make(VALUES, STAYS, CHARS - 2, 0);
     for i: u32 in 0..256 {

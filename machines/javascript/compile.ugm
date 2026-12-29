@@ -100,14 +100,69 @@ extend javascript {
   const I_IMPORTED: u8 = 92;      // a = the value that another module keeps where a says
   const I_PROTO: u8 = 89;         // the object a inherits from b, if that is an object or null
   const I_THIS_ONCE: u8 = 87;     // a has no value yet, or there is an error
+  const I_EVAL: u8 = 93;          // a = b called with c arguments; d: the code is strict. If b is `eval`, what it compiles uses the variables that
+                                  // can be seen here. The words after it tell them (tell_scopes)
 
   // What a compilation was asked for, and how far it is.
   reg compiling: u1;
   reg stage: u4;
   reg stage_at: u32;
   reg compile_to: u32;            // the place in `stack` for the function
-  reg compile_kind: u3;           // 0 a program, 1 what eval got, 2 the library, 3 the parameters and body of a new Function, 4 a module
+  reg compile_kind: u3;           // 0 a program, 1 what eval got, 2 the library, 3 the parameters and body of a new Function, 4 a module, 5 what I_EVAL got
   reg first_fn: u32;
+  // For kind 5: where the words that tell the variables are in `code`, how many, the innermost row, and whether the call is in strict code.
+  reg eval_at: u32;
+  reg eval_n: u32;
+  reg eval_row: u64;
+  reg eval_strict: u1;
+  reg eval_scope: u32;            // the scope of the program itself, which stands inside those of the call; 0 for the other kinds
+  reg eval_block: u32;            // the scope of what a program for eval declares for itself alone, or 0
+  reg given_vars: u32;            // the variables with lower numbers already have their places in rows
+  // Whether a `var` that scope s does not have belongs further out: such a program declares it for the function around it. (Where that has none
+  // of the name, it becomes a property of the global object.)
+  fn lets_out(s: u32) -> u1 { return eval_scope != 0 && s != 0 && s <= eval_scope && fn_marks[first_fn] & STRICT == 0; }
+  // Behind I_EVAL: a word with the value that holds the innermost row (63..32) and how many words follow (31..0). They tell the scopes around the
+  // call, the innermost first: for each variable its name (63..32), place in the row (31..16), kind (15..8) and v_hole (0), and then for the
+  // scope how many variables its row has (31..16), its kind (15..8), 255, and (47..32) the marks of its function if it is that function's own.
+  proc tell_scopes(from: u32) {
+    let at: u32 = code_n;
+    emit(0);
+    var s: u32 = from;
+    for i: u32 in 0..SCOPES {
+      if sc_kind[s] == S_PROGRAM || bad != 0 {
+        code[at] = cat(inner_row(), code_n - at - 1);
+        return;
+      }
+      tell_vars(sc_vars[s]);
+      emit(cat(16'd0, sc_kind[s] == S_FUNCTION ? fn_marks[sc_fn[s]] : 0, sc_held[s], sc_kind[s], 8'd255));
+      s = sc_parent[s];
+    }
+  }
+  proc tell_vars(newest: u32) {
+    var v: u32 = newest;
+    for i: u32 in 0..VARS {
+      if v == 0 { return; }
+      if v_held[v - 1] == 1 { emit(cat(v_name[v - 1], v_place[v - 1], v_kind[v - 1], 7'd0, v_hole[v - 1])); }
+      v = v_next[v - 1];
+    }
+  }
+  proc open_given() {
+    for i: u32 in 0..CODE {
+      if i >= eval_n || bad != 0 { return; }
+      let w: u64 = code[eval_at + eval_n - 1 - i];
+      if w[7:0] == 255 {
+        open_scope(w[15:8]);
+        sc_held[scope] = w[31:16];
+        if w[15:8] == S_FUNCTION && w[47:32] & ARROW == 0 { fn_marks[0] = w[47:32] & (METHOD | DERIVED | OF_CLASS); }
+      }
+      else {
+        add_var(scope, w[63:32], w[15:8]);
+        v_held[var_n - 1] = 1;
+        v_hole[var_n - 1] = w[0];
+        v_place[var_n - 1] = w[31:16];
+      }
+    }
+  }
 
   // Compiles the string p; stack[to] becomes a function that runs it.
   proc begin_compile(p: u32, to: u32, kind: u3, strict: u1) {
@@ -147,11 +202,16 @@ extend javascript {
     exports_default = 0;
     fn_marks[0] = 0;
     first_fn = fn_n;
-    new_function(OF_PROGRAM | (kind == 2 ? LIBRARY_ONE : 0) | (strict == 1 ? STRICT : 0));
+    eval_scope = 0;
+    eval_block = 0;
     scope = 0;
-    open_scope(kind == 1 && strict == 1 ? S_FUNCTION : S_PROGRAM);
-    fn_scope[fn_now] = 0;
-    if kind == 1 && strict == 0 { open_scope(S_BLOCK); }
+    if kind == 5 { fn_marks[0] = OF_PROGRAM; open_scope(S_PROGRAM); open_given(); }
+    given_vars = var_n;
+    new_function(OF_PROGRAM | (kind == 2 ? LIBRARY_ONE : 0) | (strict == 1 ? STRICT : 0) | (kind == 5 ? ARROW : 0));
+    open_scope(kind == 5 || (kind == 1 && strict == 1) ? S_FUNCTION : S_PROGRAM);
+    fn_scope[fn_now] = scope;
+    if kind == 5 { eval_scope = scope; }
+    if (kind == 1 || kind == 5) && strict == 0 { open_scope(S_BLOCK); eval_block = scope; }
     calls = 0;
     call_rule[0] = 0;
     rule(R_PROGRAM, 0);
@@ -172,8 +232,8 @@ extend javascript {
         else { if odd_object != 0 { mistake(M_TOKEN); } stage = 1; stage_at = 0; }
       }
       1 => {
-        if stage_at < ref_n { resolve(refs[stage_at]); stage_at = stage_at + 1; }
-        else { stage = 2; stage_at = 0; }
+        if stage_at < ref_n { resolve(refs[stage_at]); show_to_eval(refs[stage_at]); stage_at = stage_at + 1; }
+        else { stage = 2; stage_at = given_vars; }
       }
       2 => { // the variables that rows hold get their places in them
         if stage_at < var_n {
@@ -195,7 +255,7 @@ extend javascript {
         } else {
           compiling = 0;
           room(16);
-          make_function(first_fn, 0);
+          make_function(first_fn, compile_kind == 5 ? env_of(eval_row) : 0);
           stack[compile_to] = obj(made);
           doing = RUN;
         }
@@ -477,7 +537,7 @@ extend javascript {
       }
       2 => {
         if fn_how[f] & HOW_VALUE != 0 { gen(fn_body[f], ANY, 3); return; }
-        if fn_marks[f] & OF_PROGRAM != 0 && compile_kind == 1 && fn_marks[f] & STRICT == 0 && scope_n > 1 && sc_kind[1] == S_BLOCK && sc_parent[1] == 0 { begin_scope(1); }
+        if fn_marks[f] & OF_PROGRAM != 0 && eval_block != 0 { begin_scope(eval_block); }
         gen_list(fn_body[f], 4);
       }
       3 => { emit_4(I_RETURN, res, 0, 0, 0); phase(5); }
@@ -1669,7 +1729,8 @@ extend javascript {
         let c: u32 = res;
         target();
         if n_kind[n_a[n]] == N_NAME && n_a[n_a[n]] == A_eval && n_b[n_a[n]] == 0 && c != 0xFFFF {
-          emit_4(I_CALL, into, call_z[calls], c, fn_marks[fn_now] & STRICT != 0 ? 3 : 2);
+          emit_4(I_EVAL, into, call_z[calls], c, fn_marks[fn_now] & STRICT != 0 ? 1 : 0);
+          tell_scopes(n_c[n_a[n]]);
         }
         else { emit_4(c == 0xFFFF ? I_CALL_ALL : I_CALL, into, call_z[calls], c == 0xFFFF ? 0 : c, 0); }
         give(into);
