@@ -21,6 +21,7 @@ import { judge, parseClaims, parseRuns, recordedResult, runBasis, type Claim } f
 import { sourcesFor } from '../src/sources.ts';
 import { programModule } from '../src/compile.ts';
 import { cataloguedFor, labelsFor, listingFor, parseAbout, shelfOf, type About, type Listing, type Shelf } from './listing.ts';
+import { bunzip2 } from './bzip2.ts';
 import { cArray, optionRom, parseSetups, pinnedFiles, servedModule, servedProblems, type Pinned, type Setups, type Step, type Upstream } from './setup.ts';
 import { parseSets } from './sets.ts';
 import { readFile } from './fat.ts';
@@ -395,6 +396,7 @@ function exported(module: string, name: string): (...given: Uint8Array[]) => Uin
 async function takeStep(bytes: Uint8Array, st: Step, upstream: (id: string) => Promise<Uint8Array>): Promise<Uint8Array> {
   if ('zip' in st) return zipEntry(bytes, st.zip);
   if ('gzip' in st) return new Uint8Array(gunzipSync(bytes));
+  if ('bzip2' in st) return bunzip2(bytes);
   if ('iso' in st) return isoFile(bytes, st.iso);
   if ('fat' in st) {
     const f = readFile(bytes, st.fat);

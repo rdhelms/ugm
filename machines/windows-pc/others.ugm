@@ -35,7 +35,7 @@ extend windows_pc {
         let dir: u1 = is_folder();
         give(dir == 1 ? 16 : (f != FILES_N && call == PathFileExists ? 1 : 0));
       }
-      PathFindExtension => { load_text(0, p, wide); give(p + last_dot(0) * char_n()); }
+      PathFindExtension => { load_text(0, p, wide); give(p + given_part(0, last_dot(0)) * char_n()); }
       PathRemoveExtension => { load_text(0, p, wide); tn[0] = last_dot(0); path_back(p); give(0); }
       PathRenameExtension => {
         load_text(0, p, wide);
@@ -45,7 +45,7 @@ extend windows_pc {
         path_back(p);
         give(1);
       }
-      PathFindFileName => { load_text(0, p, wide); give(p + last_part(0) * char_n()); }
+      PathFindFileName => { load_text(0, p, wide); give(p + given_part(0, last_part(0)) * char_n()); }
       PathStripPath => {
         load_text(0, p, wide);
         let a: u32 = last_part(0);
@@ -70,7 +70,7 @@ extend windows_pc {
         load_text(0, p, wide);
         if tn[0] != 0 && t[tn[0] - 1] != 92 { add_char(0, 92); }
         path_back(p);
-        give(p + tn[0] * char_n());
+        give(p + given_n(0) * char_n());
       }
       PathIsRelative => { load_text(0, p, wide); give(t[0] == 92 || t[1] == 58 ? 0 : 1); }
       GetFileVersionInfoSize => {
@@ -143,7 +143,10 @@ extend windows_pc {
       ShellExecuteEx => { fail(0, ERR_NO_FILE); }
       DragAcceptFiles | DragQueryPoint | DragFinish | DragQueryFile => { give(0); }
       CommandLineToArgvW => { p32(arg(1), 0); give(0); }
-      ImmGetCompositionString | ImmGetContext | ImmGetDefaultIMEWnd | ImmGetOpenStatus | ImmIsIME | ImmAssociateContext => { give(0); }
+      // There is no editor that makes letters of Japanese from several keys.
+      ImmGetCompositionString | ImmGetContext | ImmGetDefaultIMEWnd | ImmGetOpenStatus | ImmIsIME | ImmAssociateContext | ImmGetCompositionFont | ImmGetCompositionWindow | ImmGetCandidateWindow
+        | ImmGetCandidateList | ImmGetCandidateListCount | ImmGetProperty | ImmGetDescription | ImmCreateContext | ImmDestroyContext | ImmAssociateContextEx | ImmSetCompositionString | ImmGetIMEFileName
+        | ImmEscape | ImmIsUIMessage | ImmSimulateHotKey | ImmSetCompositionFont | ImmSetCandidateWindow | ImmSetStatusWindowPos => { give(0); }
       ImmGetVirtualKey => { give(0xE5); }
       ImmReleaseContext | ImmSetOpenStatus | ImmDisableIME | ImmSetCompositionWindow | ImmNotifyIME | ImmGetConversionStatus | ImmSetConversionStatus => { give(1); }
       GetOpenFileName | GetSaveFileName | ChooseColor | ChooseFont => { cd_error = 0; give(0); }
@@ -204,26 +207,34 @@ extend windows_pc {
     rv_kind[i] = kind;
     let text_n: u1 = kind == 1 || kind == 2 || kind == 7;
     let twice: u1 = text_n == 1 && wide == 0;
-    rv_n[i] = min(twice == 1 ? n * 2 : n, 65536);
-    take_block(rv_n[i] + 2);
+    take_block(min(twice == 1 ? n * 2 : n, 65536) + 2);
     rv_at[i] = got;
+    var q: u32 = 0;
     for l: u32 in 0..65536 {
-      if l < n {
-        if twice == 1 { p16(got + (l << 1), zext(ansi_at(p + l), 32)); } else { p8(got + l, g8(p + l)); }
+      if q < n && l < 32768 {
+        if twice == 1 { p16(got + (l << 1), zext(char_at(p, q), 32)); q = q + units_at(p, q); rv_n[i] = (l + 1) << 1; }
       }
+      if l < n && twice == 0 { p8(got + l, g8(p + l)); }
     }
+    if twice == 0 || n == 0 { rv_n[i] = min(n, 65536); }
   }
   proc give_value(i: u32, kind_to: u32, p: u32, n_at: u32) {
     if i == VALUES_N { give(ERR_NO_FILE); return; }
     let text_n: u1 = rv_kind[i] == 1 || rv_kind[i] == 2 || rv_kind[i] == 7;
     let half_n: u1 = text_n == 1 && wide == 0;
-    let n: u32 = half_n == 1 ? rv_n[i] >> 1 : rv_n[i];
+    var n: u32 = half_n == 1 ? 0 : rv_n[i];
+    if half_n == 1 { for l: u32 in 0..32768 { if (l << 1) + 1 < rv_n[i] { n = n + units_of(g16(rv_at[i] + (l << 1))[15:0]); } } }
     p32_if(kind_to, rv_kind[i]);
     let room: u32 = n_at == 0 ? 0 : g32(n_at);
     p32_if(n_at, n);
     if p == 0 { give(0); return; }
     if room < n { give(234); return; }
-    for l: u32 in 0..65536 { if l < n { if half_n == 1 { p8(p + l, zext(to_ansi(g16(rv_at[i] + (l << 1))[15:0]), 32)); } else { p8(p + l, g8(rv_at[i] + l)); } } }
+    var q: u32 = 0;
+    for l: u32 in 0..65536 {
+      if q < n {
+        if half_n == 1 { let c: u16 = g16(rv_at[i] + (l << 1))[15:0]; store_char(p, q, c); q = q + units_of(c); } else { p8(p + l, g8(rv_at[i] + l)); q = l + 1; }
+      }
+    }
     give(0);
   }
   proc name_text(p: u32) { tn[0] = 0; if p != 0 { load_text(0, p, wide); } }
@@ -255,7 +266,7 @@ extend windows_pc {
       RegDeleteValue => { tn[0] = 0; let v: u32 = key_sum(h); name_text(arg(1)); let i: u32 = value_at(v, text_sum(0)); if i != VALUES_N { rv_key[i] = 0; } give(i == VALUES_N ? ERR_NO_FILE : 0); }
       RegEnumKey | RegEnumKeyEx | RegEnumValue => { give(259); }
       RegQueryInfoKey => { for i: u32 in 4..12 { p32_if(arg(i), 0); } give(0); }
-      GetUserName => { words(0, W_PERSON); store_text(0, h, g32(arg(1)), wide); p32(arg(1), tn[0] + 1); give(1); }
+      GetUserName => { words(0, W_PERSON); store_text(0, h, g32(arg(1)), wide); p32(arg(1), given_n(0) + 1); give(1); }
       CryptAcquireContext => { p32(h, 1); give(1); }
       CryptGenRandom => { for i: u32 in 0..65536 { if i < arg(1) { chance = chance * 0x41C64E6D + 0x3039 + ms; p8(arg(2) + i, chance >> 16); } } give(1); }
       _ => { give(1); }

@@ -5,7 +5,7 @@
     {
       "id": "answers-as-windows",
       "subject": "windows_pc",
-      "statement": "On the WebAssembly tier (src/wasm.ts), windows_pc gives for 1143 of 1212 cases what Microsoft's Windows Server 2022 (version 10.0.20348) gives. The cases are calls that 34 programs of UGM's own make of the functions of Windows, or instructions that they run which the Pentium Pro brought, most of them with numbers chosen at random: drawing lines, shapes and pictures, regions, palettes and icons, what a drawing context holds, texts, files, memory, time and threads, windows, messages, menus and controls, functions that Windows asks before something happens, the language's forms of numbers and dates, lists of pictures, DirectDraw, sound packed as ADPCM of Microsoft's and of the IMA, files of sound read in parts, the words by which a program asks for music, a graph of DirectShow without a file, and the C library msvcrt: its texts, numbers, printf and scanf, memory, mathematics to 12 digits, files and time. Of each case the check compares what the functions give, what they write to memory, the messages that reach the program and every dot of the picture. 42 of the 69 cases that differ draw an ellipse, a rectangle with round corners or a raised edge: single dots of the curves lie elsewhere, and the colours of a raised edge are those of older versions of Windows. 3 more draw thick lines, whose ends differ by single dots. Not compared: what is heard, since the computer that answered has nothing that plays sound, letters drawn on the screen, and the speed of anything. machines/windows-pc/windows-pc.ugm says what is left out of Windows.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), windows_pc gives for 1536 of 1605 cases what Microsoft's Windows Server 2022 (version 10.0.20348) gives. The cases are calls that 39 programs of UGM's own make of the functions of Windows, or instructions that they run which the Pentium Pro and the Pentium II brought, most of them with numbers chosen at random: drawing lines, shapes and pictures, regions, palettes and icons, what a drawing context holds, texts, files, memory, time and threads, windows, messages, menus and controls, functions that Windows asks before something happens, the forms of numbers and dates of the United States and of Japan, texts in code page 932 (the Shift JIS of Japan), lists of pictures, DirectDraw, sound packed as ADPCM of Microsoft's and of the IMA, files of sound read in parts, the words by which a program asks for music, a graph of DirectShow without a file, files of 3D models (.x), and the C library msvcrt: its texts, numbers, printf and scanf, memory, mathematics to 12 digits, files and time. Of each case the check compares what the functions give, what they write to memory, the messages that reach the program and every dot of the picture. 42 of the 69 cases that differ draw an ellipse, a rectangle with round corners or a raised edge: single dots of the curves lie elsewhere, and the colours of a raised edge are those of older versions of Windows. 3 more draw thick lines, whose ends differ by single dots. Not compared: what is heard, since the computer that answered has nothing that plays sound, letters drawn on the screen, and the speed of anything. machines/windows-pc/windows-pc.ugm says what is left out of Windows.",
       "evidence": "trace",
       "source": {
         "name": "What Microsoft's Windows Server 2022 gives for UGM's programs (checks/windows-cases.ts), recorded by test/windows-original.ts on GitHub's windows-2022 computer",
@@ -20,8 +20,8 @@
       "check": "windows-recorded",
       "expect": {
         "unit": "case",
-        "total": 1212,
-        "passing": 1143
+        "total": 1605,
+        "passing": 1536
       }
     },
     {
@@ -49,10 +49,10 @@
     {
       "id": "direct3d-draws-as-windows",
       "subject": "windows_pc",
-      "statement": "On the WebAssembly tier (src/wasm.ts), windows_pc does for 222 of 233 cases what Microsoft's own renderer of Direct3D 8 does on Windows Server 2022 (version 10.0.20348), a computer without a graphics card. The cases are calls that 7 programs of UGM's own make, most of them with numbers chosen at random: points, lines, triangles and their other forms, depth, stencil, blending, tests of alpha, fog, the operations of texture stages, 13 forms of texels, smaller levels of a texture, light, matrices, blocks of states, surfaces that are read, written and copied, and what a program is told. A case passes when no more than 1 in 100 of the dots drawn differ by more than 2 of 255 in their red, green or blue, and everything else that the program is told is the same (checks/windows-pictures.ts). Of the 11 cases that differ, 5 use a block of states that was recorded (BeginStateBlock): Windows' answer to ApplyStateBlock is that it was done, yet this renderer goes on with the states of before, while UGM puts back what was recorded, as Microsoft's documentation says. In 6 some dots differ: in 2 a texture seen at an angle, and in 1 each an outline, a test of alpha, a texture whose texels are mixed and one with smaller levels. Not compared: what is left out of Direct3D (machines/windows-pc/direct3d.ugm and direct3d-draw.ugm say what), what a graphics card's own renderer draws, and the speed of anything.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), windows_pc does for 334 of 352 cases what Microsoft's own renderers of Direct3D 7 and Direct3D 8 do on Windows Server 2022 (version 10.0.20348), a computer without a graphics card. The cases are calls that 14 programs of UGM's own make, 7 of each version (119 cases of Direct3D 7 and 233 of Direct3D 8), most of them with numbers chosen at random: points, lines, triangles and their other forms, depth, stencil, blending, tests of alpha, fog, the operations of texture stages, 13 forms of texels, smaller levels of a texture, light, matrices, blocks of states, surfaces that are read, written and copied, and what a program is told. A case passes when no more than 1 in 100 of the dots drawn differ by more than 2 of 255 in their red, green or blue, and everything else that the program is told is the same (checks/windows-pictures.ts). Of the 18 cases that differ, 7 use a block of states that was recorded (BeginStateBlock): Windows' answer to ApplyStateBlock is that it was done, yet these renderers go on with the states of before, while UGM puts back what was recorded, as Microsoft's documentation says. 3 draw with a texture of Direct3D 7 of which one colour is to be left out: UGM leaves it out, as Microsoft's documentation says, and this renderer draws it. In 8 some dots differ: in 2 a texture seen at an angle, in 2 an outline, and in 1 each a line, a test of alpha, a texture whose texels are mixed and one with smaller levels. Not compared: what is left out of Direct3D (machines/windows-pc/direct3d.ugm, direct3d-draw.ugm and direct3d7.ugm say what), what a graphics card's own renderer draws, and the speed of anything.",
       "evidence": "trace",
       "source": {
-        "name": "What Microsoft's Windows Server 2022 gives for UGM's programs (checks/windows-d3d-cases.ts), recorded by test/windows-original.ts on GitHub's windows-2022 computer",
+        "name": "What Microsoft's Windows Server 2022 gives for UGM's programs (checks/windows-d3d-cases.ts and windows-d3d7-cases.ts), recorded by test/windows-original.ts on GitHub's windows-2022 computer",
         "url": "test/windows-original.ts",
         "revision": "the revision of this repository that holds this file",
         "licence": "Windows: Microsoft's own terms; it runs on GitHub's computer and no file of it is stored here. UGM's programs and what they told: MIT OR Apache-2.0",
@@ -64,8 +64,8 @@
       "check": "windows-direct3d",
       "expect": {
         "unit": "case",
-        "total": 233,
-        "passing": 222
+        "total": 352,
+        "passing": 334
       }
     },
     {

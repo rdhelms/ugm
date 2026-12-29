@@ -1475,6 +1475,29 @@ describe('a game of the person\'s own, opened from the library', () => {
     await context.close();
   });
 
+  test('a Windows game in an LHA archive, with pages about it beside it, starts as the .zip of its files does, on the PC of Japan when the program has Japanese text', async () => {
+    const context = await browser.newContext();
+    const { page, errors } = await library(context);
+    const word = (v: number, n: number): number[] => Array.from({ length: n }, (_, i) => Math.floor(v / 256 ** i) & 255);
+    const crc = (b: Uint8Array): number => b.reduce((sum, x) => { sum ^= x; for (let i = 0; i < 8; i++) sum = (sum >> 1) ^ (sum & 1 ? 0xa001 : 0); return sum; }, 0);
+    const stored = (name: string, bytes: Uint8Array): number[] => {
+      const rest = [...Buffer.from('-lh0-'), ...word(bytes.length, 4), ...word(bytes.length, 4), 0, 0, 0, 0, 0x20, 0, name.length, ...Buffer.from(name), ...word(crc(bytes), 2)];
+      return [rest.length, rest.reduce((a, b) => a + b, 0) & 255, ...rest, ...bytes];
+    };
+    const program = new Uint8Array(1024);
+    program.set(Buffer.from('MZ'));
+    program[0x3c] = 0x80;
+    program.set([0x50, 0x45, 0, 0, 0x4c, 1], 0x80);
+    program.set([0x82, 0xdc, 0x82, 0xb9, 0x82, 0xf1], 0x200); // \u307e\u305b\u3093 in code page 932
+    const page1 = Buffer.from('<!DOCTYPE html><title>How to play</title>');
+    await opens(page, () => page.setInputFiles('#file', upload('Game.lzh', Uint8Array.from([...stored('GAME.EXE', program), ...stored('index.html', page1), ...stored('rules.html', page1), 0]))));
+    assert.match((await page.textContent('#tested'))!, /^On the Windows PC/);
+    assert.equal(await page.textContent('#name'), 'Game');
+    assert.match((await page.textContent('#setup'))!, /Sazanami Gothic/);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
   // A PC's CD: a disc of files (ISO 9660) beside music, as a sheet and the files that it names. Its program, in a
   // directory of the disc, fills the picture with the colour that another file of the disc holds.
   test('a DOS game\'s CD opens on the DOS PC as its drive D, the person presses the program of the disc that starts it, and the game opened again has its disc', async () => {

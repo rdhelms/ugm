@@ -1,6 +1,6 @@
 // OpenGL and Direct3D on the PC with Windows (machines/windows-pc) against Microsoft's Windows, whose own renderers draw the pictures
-// of the programs of windows-gl-cases.ts and windows-d3d-cases.ts. windows-gl-results.ts and windows-d3d-results.ts have everything
-// that they told on Microsoft's Windows Server 2022, where test/windows-original.ts runs them and requires the same bytes. Renderers
+// of the programs of windows-gl-cases.ts, windows-d3d-cases.ts and windows-d3d7-cases.ts. The files of results with the same names have
+// everything that they told on Microsoft's Windows Server 2022, where test/windows-original.ts runs them and requires the same bytes. Renderers
 // may differ in the last bits of a colour and in single dots along an edge, so a case passes here when
 // - of the dots of its picture that Microsoft's renderer drew (that are not of the picture's commonest colour), or that UGM drew
 //   and Microsoft's did not, no more than 1 in 100 differ by more than 2 of 255 in their red, green or blue;
@@ -12,6 +12,8 @@
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { inflate } from './formats.ts';
 import { program } from './windows-cases.ts';
+import { DIRECT3D7 } from './windows-d3d7-cases.ts';
+import { TOLD as DIRECT3D7_TOLD } from './windows-d3d7-results.ts';
 import { DIRECT3D } from './windows-d3d-cases.ts';
 import { TOLD as DIRECT3D_TOLD } from './windows-d3d-results.ts';
 import { OPENGL } from './windows-gl-cases.ts';
@@ -101,4 +103,4 @@ const pictures = (id: string, sheets: Sheet[], kept: Record<string, string[]>): 
 });
 
 export const windowsOpengl = pictures('windows-opengl', OPENGL, OPENGL_TOLD);
-export const windowsDirect3d = pictures('windows-direct3d', DIRECT3D, DIRECT3D_TOLD);
+export const windowsDirect3d = pictures('windows-direct3d', [...DIRECT3D, ...DIRECT3D7], { ...DIRECT3D_TOLD, ...DIRECT3D7_TOLD });

@@ -4,7 +4,8 @@
 // its selector times 16), EIP and flags, from a fixed seed. In most programs HLT (F4h) is replaced in the initial
 // memory, so that runs are long; in every eighth program it is kept, so that halting is checked too. A program runs
 // to its 3000th instruction boundary, or to the last boundary within the clock-level processor's first 2^18 clocks
-// (a repeated string instruction may take millions). The unit of the result is the program: it passes when the
+// (a repeated string instruction may take millions), or to the last boundary before the clock-level processor runs an
+// instruction from its queue whose bytes in memory the program has changed since they were fetched. The unit of the result is the program: it passes when the
 // mapped states agree at every instruction boundary that it reaches. Its counts are the instruction boundaries
 // compared.
 
@@ -23,6 +24,8 @@ const NOP = 0x90;
 // two instruction boundaries.
 const LIMIT = 1 << 18;
 const BUDGET = 1 << 18;
+// The most bytes that an instruction has.
+const LONGEST = 15;
 
 // xorshift32: the same sequence on every host.
 function generator(seed: number): () => number {
@@ -37,13 +40,24 @@ function generator(seed: number): () => number {
   };
 }
 
+// Whether the queue of the clock-level processor holds, among the bytes of the instruction at CS:IP, one that memory no
+// longer holds there (in real mode).
+function changedSinceFetched(m: Machine): boolean {
+  const reg = (name: string): number => Number(m.regValue(m.regSlot(`cpu.${name}`)));
+  const mem = (path: string, i: number): number => Number(m.memValue(m.memSlot(path), i));
+  for (let i = 0; i < Math.min(reg('qn'), LONGEST); i++) {
+    if (mem('cpu.q', (reg('qh') + i) % 32) !== mem('ram', (mem('cpu.sbase', 1) + ((reg('ip') + i) & 0xffff)) % RAM)) return true;
+  }
+  return false;
+}
+
 export const i486Link: Check = {
   id: 'i486-link-instructions',
   machine: 'i486',
   async run(env: CheckEnv): Promise<CheckResult> {
     const link = elaborateLink(await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) }))), 'i486_instructions');
     const items: ItemResult[] = [];
-    for (let k = 0; k < PROGRAMS; k++) {
+    const start = (k: number): [Machine, Machine] => {
       const next = generator(0x486_0000 + k);
       const lower = new Machine(link.lower);
       const higher = new Machine(link.higher);
@@ -71,7 +85,15 @@ export const i486Link: Check = {
       both('cpu.ip', null, ip);
       both('cpu.pf', null, ip); // at an instruction boundary with an empty queue the next byte fetched is at CS:IP
       both('cpu.flags', null, (next() & 0x0cd5) | 2); // CF PF AF ZF SF DF OF; TF and IF clear; bit 1 set
-      const run = new LinkChecker(link, lower, higher).run(INSTRUCTIONS, BUDGET, undefined, LIMIT);
+      return [lower, higher];
+    };
+    for (let k = 0; k < PROGRAMS; k++) {
+      let run = new LinkChecker(link, ...start(k)).run(INSTRUCTIONS, BUDGET, undefined, LIMIT);
+      if (run.divergence) {
+        const [lower, higher] = start(k);
+        const before = new LinkChecker(link, lower, higher).run(run.divergence.point - 1, BUDGET, undefined, LIMIT);
+        if (!before.divergence && changedSinceFetched(lower)) run = before;
+      }
       const failures: string[] = [];
       if (run.divergence) {
         const d = run.divergence;

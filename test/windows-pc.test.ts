@@ -8,8 +8,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { wav } from '../checks/scratch-projects.ts';
+import { program } from '../checks/windows-cases.ts';
 import { On } from '../checks/windows-d3d-cases.ts';
+import { On7 } from '../checks/windows-d3d7-cases.ts';
+import { FONTS } from '../checks/windows-japanese-cases.ts';
+import { Files } from '../checks/windows-model-cases.ts';
 import { libraries, Program, words, type There } from '../checks/windows-program.ts';
+import { resultsOf, windows } from '../checks/windows-recorded.ts';
+import { RESULTS } from '../checks/windows-results.ts';
 import { form, IMA, wav as wavFile } from '../checks/windows-sound-cases.ts';
 import { Session, type RunOutput } from '../src/index.ts';
 import { wasm } from '../src/wasm.ts';
@@ -22,10 +28,11 @@ const SECOND = 3200 * 1000;
 const design = machineDesign('windows_pc', 'windows-pc');
 const known = libraries(readFileSync(join(root, 'machines/windows-pc/api.ugm'), 'utf8'));
 const setups = parseSetups(JSON.parse(readFileSync(join(root, 'machines/windows-pc/setups.json'), 'utf8')), 'machines/windows-pc/setups.json', () => new Uint8Array(0));
-let fonts: Promise<Uint8Array> | null = null;
+let served: ReturnType<typeof servedBytes> | null = null;
+const fonts = async (name: string): Promise<Uint8Array> => { await (served ??= servedBytes(setups)); return servedMedium(setups, name); };
 async function running(file: Uint8Array): Promise<Session> {
   const s = new Session(design, wasm);
-  s.load('fonts', await (fonts ??= servedBytes(setups).then(() => servedMedium(setups, 'liberation_fonts'))));
+  s.load('fonts', await fonts('liberation_fonts'));
   s.load('program', file);
   return s;
 }
@@ -196,6 +203,54 @@ test('Windows PC: what Direct3D draws comes to a window, as large as that is, wh
   assert.deepEqual([colour(after, 2, 62), colour(after, 2, 2), colour(after, 62, 62), colour(after, 30, 34), colour(after, 34, 34)], ['ff0000', '0000ff', '0000ff', 'ff0000', '0000ff']);
 });
 
+test('Windows PC: what Direct3D 7 draws comes to the screen that DirectDraw has, in the colour that a file of models tells', async () => {
+  const p = new Program(known);
+  const on = new On7(p);
+  const [list, colours] = [p.space(4), p.space(4)];
+  const files = new Files(p);
+  files.templates('template Colours { <00000001-1234-5678-9abc-def012345678> DWORD n; array DWORD v[n]; }');
+  files.tells(files.reader, 'XFile_CreateEnumObject', 'models/two.x', 0, list);
+  files.tells(files.next({ at: list }), 'XData_GetData', 'v', 0, colours);
+  const [first, second] = [p.space(4), p.space(4)];
+  p.call('RtlMoveMemory', first, { at: colours }, 4);
+  p.call('InterlockedExchangeAdd', colours, 4);
+  p.call('RtlMoveMemory', second, { at: colours }, 4);
+  on.do('Clear', 0, 0, 1, { at: first }, 0, 0);
+  on.do('Clear', 1, words(0, 24, 24, 48), 1, { at: second }, 0, 0); // the lower left quarter of a picture of 48 by 48 dots
+  const screen = on.surface(0, 0, 22, 0x200);
+  on.of('Surface', screen, 'Blt', words(0, 0, 48, 48), on.target, 0, 0x1000000, 0);
+  p.call('Sleep', 60_000);
+  const text = 'xof 0302txt 0032\n// two colours\nColours { 2; 255, 16711680; }';
+  const f = last((await running(zip([{ name: 'a.exe', bytes: p.build() }, { name: 'models/two.x', bytes: new TextEncoder().encode(text) }]))).run(SECOND));
+  assert.deepEqual([colour(f, 2, 2), colour(f, 46, 46), colour(f, 2, 46), colour(f, 22, 26), colour(f, 26, 26)], ['0000ff', '0000ff', 'ff0000', 'ff0000', '0000ff']);
+});
+
+test('Windows PC: the computer rests while a program only looks at a place in memory, and not while its loop also writes', async () => {
+  const s = await running(windowed((p, paint) => {
+    const [first, second, passes] = [p.space(4), p.space(4), p.space(4)];
+    const comes = p.routine(0x8B, 0x44, 0x24, 0x0C, 0xC6, 0x00, 1, 0xC2, 0x14, 0);                 // writes 1 to where its third argument says
+    const looks = p.routine(0x8B, 0x44, 0x24, 4, 0x8A, 0x08, 0x84, 0xC9, 0x74, 0xFA, 0xC2, 4, 0);  // reads that place until it is not 0
+    const counts = p.routine(0x8B, 0x44, 0x24, 4, 0x8B, 0x54, 0x24, 8, 0xFF, 0x02, 0x8A, 0x08, 0x84, 0xC9, 0x74, 0xF8, 0xC2, 8, 0); // counts its readings
+    for (const [colour, routine, place] of [[0x0000FF, looks, first], [0x00FF00, counts, second]]) {
+      paint(colour);
+      p.call('timeSetEvent', 200, 0, { at: comes }, place, 0);
+      p.call(routine, place, ...(routine === counts ? [passes] : []));
+    }
+    paint({ at: passes });
+  }));
+  // Of the ticks in which the window has this colour, how many in 100 the computer rests.
+  const rests = (of: string): number => {
+    let [n, resting, seen] = [0, 0, ''];
+    for (let i = 0; i < 1000 && seen !== of; i++) seen = colour(last(s.run(SECOND / 100)) ?? { rgba: new Uint8Array(4), width: 1 }, 0, 0);
+    for (; n < 100; n++) { s.run(3203); if (s.machine.reg('rest_n') !== 0n) resting++; }
+    return resting;
+  };
+  assert.ok(rests('ff0000') > 90);
+  assert.equal(rests('00ff00'), 0);
+  const f = last(s.run(SECOND / 2));
+  assert.ok(Number.parseInt(colour(f, 0, 0).slice(4), 16) >= 4, colour(f, 0, 0)); // 4 * 65536 readings or more in 200 ms
+});
+
 test('Windows PC: a program that cannot go on says why, and one that ended says so', async () => {
   const said = async (more: (p: Program) => void): Promise<string> => {
     const p = new Program(new Map([...known, ['Anything', 'NOWHERE']]));
@@ -210,4 +265,35 @@ test('Windows PC: a program that cannot go on says why, and one that ended says 
   assert.equal(await said((p) => p.call('Sleep', 10)), ended);
   const lacks = await said((p) => p.call('Anything'));
   assert.notEqual(lacks, ended);
+});
+
+const JAPAN = 'windows_pc(LANGUAGE = 0x411)';
+test('Windows PC of Japan: letters are as wide as those of the fonts of Microsoft', async () => {
+  const { run } = await windows({ text: async (file) => readFileSync(join(root, file), 'utf8') }, JAPAN, await fonts('japanese_fonts'));
+  const p = program(FONTS, known);
+  const [got, right] = [resultsOf(p, run(p)), RESULTS[FONTS.name]];
+  // In letters of 13 dots, one of Microsoft's goes on by a dot less.
+  assert.deepEqual(p.cases.filter((_, i) => got[i] === null || got[i] !== right[i]).map((c) => c.name),
+    ['MS PGothic -13 400: how wide texts are', 'MS PGothic -13 400: how much of a text has room', 'no name -13 400: how wide texts are', 'no name -13 400: how much of a text has room']);
+});
+
+test('Windows PC of Japan: a program finds files by their names in Japanese, and shows Japanese text', async () => {
+  const p = new Program(known);
+  const [name, text] = [Uint8Array.of(0x93, 0xfa, 0x96, 0x7b, 0x5c, 0x95, 0x5c, 0x2e, 0x74, 0x78, 0x74, 0), Uint8Array.of(0x93, 0xfa, 0x96, 0x7b)]; // in code page 932, where the last byte of the letter before .txt is a \\
+  const dc = p.call('GetDC', p.call('CreateWindowExA', 0, 'STATIC', 'UGM', POPUP_VISIBLE_NOTIFY, 0, 0, 320, 200, 0, 0, 0, 0));
+  p.call('FillRect', dc, words(0, 0, 320, 200), p.call('GetStockObject', 0));
+  const file = p.call('CreateFileA', name, 0x80000000, 1, 0, 3, 0, 0);
+  const at = p.space(8);
+  p.call('ReadFile', file, at, 4, p.space(4), 0);
+  p.call('SelectObject', dc, p.call('CreateFontA', 64, 0, 0, 0, 400, 0, 0, 0, 128, 0, 0, 0, 0, 'MS Gothic'));
+  p.call('TextOutA', dc, 0, 0, at, 4);
+  p.call('Sleep', 60_000);
+  const s = new Session(machineDesign(JAPAN, 'windows-pc'), wasm);
+  s.load('fonts', await fonts('japanese_fonts'));
+  s.load('program', zip([{ name: 'a.exe', bytes: p.build() }, { name: '\u65e5\u672c/\u8868.txt', bytes: text }]));
+  const f = last(s.run(SECOND));
+  // The two letters have an upright line on the left of the first and one in the middle of the second.
+  const dark = (x: number): number => Array.from({ length: 64 }, (_, y) => y).filter((y) => parseInt(colour(f, x, y).slice(0, 2), 16) < 128).length;
+  const columns = Array.from({ length: 160 }, (_, x) => dark(x));
+  assert.deepEqual([columns.slice(0, 32).some((n) => n > 40), columns.slice(64 + 28, 64 + 36).some((n) => n > 40), columns.slice(128).some((n) => n > 0)], [true, true, false], columns.join(' '));
 });

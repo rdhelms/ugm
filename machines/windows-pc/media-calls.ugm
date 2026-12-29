@@ -262,6 +262,138 @@ extend windows_pc {
     return f64_add(x, 0x4338000000000000)[31:0];
   }
 
+  // ----- the window that plays a file (MCIWnd… of msvfw32) -----------------------------------------------------------
+
+  // It takes the commands of mci… as messages, and more of its own from 0x464 on. Its buttons and its bar are not drawn. The
+  // block that a window has: the number of its file, whether it plays again and again, and how loud it is, in parts of 1000.
+  const MCI_WINDOW_NAME: u8[11] = ["MCIWndClass"];
+  proc note_media_class() {            // got: its number
+    tn[0] = 0;
+    for i: u32 in 0..11 { add_char(0, zext(MCI_WINDOW_NAME[i], 16)); }
+    let name: u32 = text_sum(0);
+    got = CLASSES_N;
+    for i: u32 in 0..CLASSES_N { if i < classes_n { if c_name[i] == name { got = i; } } }
+    if got != CLASSES_N || classes_n == CLASSES_N { return; }
+    let n: u32 = classes_n;
+    note_class(n);
+    classes_n = n + 1;
+    c_style[n] = 8;
+    c_proc[n] = api_at(MCIWindow);
+    c_extra[n] = 12;
+    c_cursor[n] = 0x10003;
+    c_brush[n] = 16;
+    got = n;
+  }
+  proc media_window_call() {
+    match call {
+      MCIWndCreate => {
+        match step {
+          0 => {
+            note_media_class();
+            if got == CLASSES_N { fail(0, ERR_MEMORY); return; }
+            let style_n: u32 = arg(2) & 0xFFFF0000;
+            ask_v[0] = 0;
+            ask_v[1] = c_text[got];
+            ask_v[2] = 0;
+            ask_v[3] = (arg(2) & 0xFFFF) | (style_n != 0 ? style_n : (arg(0) != 0 ? 0x50800000 : 0x10CF0000));
+            ask_v[4] = 0;
+            ask_v[5] = 0;
+            ask_v[6] = 300;
+            ask_v[7] = 28;
+            ask_v[8] = arg(0);
+            ask_v[9] = 0;
+            ask_v[10] = arg(1);
+            ask_v[11] = 0;
+            ask(api_at(CreateWindowEx) + 16, 12, 1);
+          }
+          1 => {
+            k[0] = result;
+            if result == 0 || arg(3) == 0 { give(result); return; }
+            api4(SendMessage, result, wide == 1 ? 0x4FC : 0x499, 0, arg(3), 2);
+          }
+          _ => { give(k[0]); }
+        }
+      }
+      MCIWndRegisterClass => { note_media_class(); give(got == CLASSES_N ? 0 : 1); }
+      _ => { media_window(); }
+    }
+  }
+  proc media_window() {
+    let w: u32 = win_of(arg(0));
+    let p: u32 = w_extra[w];
+    if step == 90 { give(result); return; }
+    if step >= 100 { open_step(); return; }
+    if step == 1 {
+      if k[12] < MEDIA { p32(p, k[12] + 1); give(0); } else { give(k[12] == NOT_THERE ? 275 : 296); }
+      return;
+    }
+    var m: u32 = g32(p) - 1;
+    if m < MEDIA { if md_used[m] == 0 { p32(p, 0); m = NEVER; } }
+    let there_m: u1 = m < MEDIA;
+    let i: u32 = there_m == 1 ? m : 0;
+    let msg: u32 = arg(1);
+    k[0] = msg;
+    k[1] = i;
+    k[2] = 0;
+    k[3] = 0;
+    match msg {
+      2 => { if there_m == 1 { close_media(m); p32(p, 0); } give(0); }
+      0x499 | 0x4FC => {
+        if there_m == 1 { close_media(m); p32(p, 0); }
+        load_text(0, arg(3), msg == 0x4FC);
+        open_media(1);
+      }
+      MCI_CLOSE | MCI_PLAY | MCI_STOP | MCI_PAUSE | MCI_RESUME | MCI_SEEK | 0x47A | 0x47B => {
+        if there_m == 0 { give(263); return; }
+        match msg {
+          MCI_CLOSE => { p32(p, 0); }
+          MCI_SEEK => { k[2] = arg(3) == 0xFFFFFFFF ? 0x100 : (arg(3) == 0xFFFFFFFE ? 0x200 : 8); k[4] = arg(3); }
+          0x47A => { k[0] = MCI_PLAY; k[2] = 4; k[3] = arg(3); }
+          0x47B => { k[0] = MCI_PLAY; k[2] = 8; k[4] = arg(3); }
+          _ => {}
+        }
+        if k[0] == MCI_PLAY && g32(p + 4) != 0 { k[2] = k[2] | 0x10000; }
+        mci_do();
+      }
+      0x464 | 0x489 => { give(there_m == 1 ? m + 1 : 0); }                  // its number, its other name
+      0x466 | 0x4CA => {                                                    // where it is, also as words
+        let now_m: u32 = there_m == 1 ? media_now(m) : 0;
+        if arg(3) != 0 && arg(2) != 0 { tn[0] = 0; add_number(0, now_m, 1); store_text(0, arg(3), arg(2), msg == 0x4CA); }
+        give(now_m);
+      }
+      0x467 => { give(0); }                                                 // where it begins, how long it is, where it ends
+      0x468 | 0x469 => { give(there_m == 1 ? md_ms[i] : 0); }
+      0x46A | 0x4CE => {                                                    // what it does
+        let s: u2 = there_m == 1 ? md_state[i] : MD_STILL;
+        if arg(3) != 0 && arg(2) != 0 {
+          tn[0] = 0;
+          add_words(0, there_m == 0 ? W_NOT_READY : (s == MD_PLAYS ? W_PLAYING : (s == MD_WAITS ? W_PAUSED : W_STOPPED)));
+          store_text(0, arg(3), arg(2), msg == 0x4CE);
+        }
+        give(there_m == 0 ? 524 : (s == MD_PLAYS ? 526 : (s == MD_WAITS ? 529 : 525)));
+      }
+      0x46E => {
+        p32(p + 8, arg(3));
+        if there_m == 0 { give(263); return; }
+        k[0] = MCI_LOUDNESS;
+        k[3] = arg(3);
+        mci_do();
+      }
+      0x46F => { give(there_m == 1 && g32(p + 8) == 0 ? 1000 : g32(p + 8)); }
+      0x472 => { p32(p + 4, arg(3)); if there_m == 1 { so_loops[md_voice[i]] = arg(3) != 0; } give(0); }
+      0x473 => { give(g32(p + 4)); }
+      0x490 => { give(zext(there_m, 32)); }                                        // whether it can play
+      _ => {
+        if msg >= 0x464 && msg < 0x500 { give(0); return; }
+        ask_v[0] = arg(0);
+        ask_v[1] = msg;
+        ask_v[2] = arg(2);
+        ask_v[3] = arg(3);
+        ask_api(DefWindowProc, 4, 90);
+      }
+    }
+  }
+
   // ----- midiOut… ---------------------------------------------------------------------------------------------------
 
   const NOTES_HANDLE: u32 = 0x0D000000;

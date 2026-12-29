@@ -53,6 +53,9 @@
 // dos_pc's pin was taken again when the PCs with a Sound Blaster 16 were given a sound bank module (machines/sound-bank), of
 // which dos_pc has nothing: but its memories name the tables of their first values by the tables' numbers in the whole
 // description, which that module's tables changed. Without the module's file the canonical form is the one pinned before.
+//
+// Every pin was taken again when the description gained the parameter MMX (the instructions of the Pentium II, with generation 6).
+// Without it each canonical form is the one pinned before, but for the names of its tables, which name the component's parameters.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
@@ -62,20 +65,20 @@ import { canonicalHash } from './canonical.ts';
 
 // [the directory of machines/ whose sources the root needs, the root, the SHA-256 of its canonical form (above)].
 const PINS: [string, string, string][] = [
-  ['i8088', 'i8088', 'e36d9ba9a2420ef522a63d2db3b3168041c3800c7931005246053b6fdca2c961'],
-  ['i8088', 'i8088_bench', '4c416d429a5d23a6097b66a0a0b6b60eaf7cc49289106700873a7fb08c03d60a'],
-  ['i386', 'i386', '2bee49757d9cb78774e7a1821545960ac9ddfc80e1ed67d1efd134b002caa0fa'],
-  ['i386', 'i386ex', '4bb8dce16699f85afd4c345170034e86e6c1a4c09a53c9493f304ce6234ea53c'],
-  ['i386', 'i386_bench', '1df44ce43643fcb31175db9cb3fea0f8fa3419995abf108cc8e9d469ca9bfec2'],
-  ['i386', 'i386_rom_bench', '4e19eb75ade7520814d18519adc93a643026ac24c226499ca6281dbf95117e0a'],
-  ['i387', 'i386_387', 'd5155b7a3e7f926741a5ef94d877b1a8198653baa973333824dbd063c81df235'],
-  ['i387', 'i387_bench', '843efb9b2dbeda4d232860616525c03d39871bd35fb19e86848f471707cfe51f'],
-  ['ibmpc', 'ibm_pc_xt', '28f9a91284e30ec5969107f7cdbbd5c8f9228dc4efca7bf65cf567a402c8e6ab'],
-  ['ibmpc', 'ibm_pc_xt_ega', '019f30c60cc39e59d85b75669a63a93abeb07931b4a8ab09105d5b06032d3873'],
-  ['ibmpc', 'ibm_pc_xt_vga', '0b0fa2b25178efa61ed3ebc623e320a6741510683d77416b815104e363d1402a'],
-  ['ibmpc', 'ibm_pc_xt_vga_adlib', '7db440735c111b961ae53fe3c7f7724bc29d5f86a04e4230e977ba640a4c505d'],
-  ['ibmpc', 'ibm_pc_xt_vga_sb', 'a2fa70ae6928c0629b361a1961a48374fed43fcba6193bdf3d034384ea727559'],
-  ['dos-pc', 'dos_pc', 'ea06afa602a80bd3a9bb875edc5cd5a638e7b7256f9795cdda9e8e534d5deb97'],
+  ['i8088', 'i8088', '9aad98591ae508ebe5edeb824ea2cb17650d680e209a88cca1765da0d532346c'],
+  ['i8088', 'i8088_bench', '802a17d407cfa6ae2343b3e23147b5fed5c75260bbef267552985da64be5e313'],
+  ['i386', 'i386', 'cff5ab92eaaed22d3c83dd4cbf443e86aa22a8f6ec2e144bb49dc2c482923b51'],
+  ['i386', 'i386ex', '1ba9351f164ed58b37730794159ebbb08417acdb343cf1080a72758a5eeff4fd'],
+  ['i386', 'i386_bench', '756b193b39414fada6d99c6458dcb6ce8b143588e97ec15eac300829ac6fd0bc'],
+  ['i386', 'i386_rom_bench', '0391582f7d54a1fa175e1a408cfdebeb7a6552d850ce826afe4939a797f329ec'],
+  ['i387', 'i386_387', 'a5c98ca7d9ea5064515a891d5ec5c649161d67dd7cea815f47069353f3784d8b'],
+  ['i387', 'i387_bench', '0d4e9ffdf77dbeb708ca3568ff91c560230a524126a42f8bccc55c22807976cc'],
+  ['ibmpc', 'ibm_pc_xt', '27f767a7ed3cdb4e36a745e886114f4ef5a9ee2d8c3ef2407357ea44182fc301'],
+  ['ibmpc', 'ibm_pc_xt_ega', 'feb1b8e0cf0b389c94e76d0e917b253facf96d31e115e84e0b07b18ac8c8a981'],
+  ['ibmpc', 'ibm_pc_xt_vga', 'ef6d7e3af898547a88de9b019b7d2a20b52686a8c1872f43c3ad3959c8d64672'],
+  ['ibmpc', 'ibm_pc_xt_vga_adlib', '4b57747e24f16d34a2299cc8dfad465a27eed7ace225381f02b4085de50af7a9'],
+  ['ibmpc', 'ibm_pc_xt_vga_sb', 'c45cc24c7d3968999374f69b651e81dd8c05d6813ef429038e2f091c644e54a7'],
+  ['dos-pc', 'dos_pc', '5a941b13e0b0870d4e16caac52739e36ee7b521d083d843f19e6818eb9f42bce'],
 ];
 
 for (const [dir, root, pinned] of PINS) {

@@ -50,7 +50,8 @@ component windows_pc(
   FILES: u32 = 67108864,       // bytes of the file that the person gives
   DISK: u32 = 67108864,        // bytes of the disk on which its files lie, unpacked
   CLOCKS: u8 = 32,             // clocks of the processor in a tick
-  VIDEO_BITS: u5 = 22          // the graphics card has room for 2^VIDEO_BITS dots of 32 bits
+  VIDEO_BITS: u5 = 22,         // the graphics card has room for 2^VIDEO_BITS dots of 32 bits
+  LANGUAGE: u16 = 0x409        // the language of Windows (letters.ugm)
 ) {
   in keys: u104;
   in mouse_x: u16;
@@ -110,7 +111,7 @@ component windows_pc(
   reg fsw: u16;
   reg ftw: u16 = 0xFFFF;
   inst cpu: x86(
-    GEN = 6, ADDR = 32, QUEUE_BITS = 5, FPU = 3, BUS = 2, TICK = 1, CLOCKS = CLOCKS, RAM_BITS = RAM_BITS, PAGE_BITS = 18,
+    GEN = 6, MMX = 1, ADDR = 32, QUEUE_BITS = 5, FPU = 3, BUS = 2, TICK = 1, CLOCKS = CLOCKS, RAM_BITS = RAM_BITS, PAGE_BITS = 18,
     ram = ram, rom = rom, pages = pages, r = r, sr = sr, sbase = sbase, slim = slim, sacc = sacc, cr0 = cr0, cpl = cpl, o32 = o32, a32 = a32,
     gdt_base = gdt_base, gdt_lim = gdt_lim, idt_base = idt_base, idt_lim = idt_lim, ip = ip, flags = flags, ticks = ticks_n,
     es = es, st = st, vec = vec, err = err, has_err = has_err, soft = soft, bt = bt, rq = rq, fin = fin, q_old = q_old,
@@ -128,7 +129,7 @@ component windows_pc(
   wire block_works: u1;
   wire frame_works: u1;
   comb {
-    runs = doing == RUN && drawing_n == 0 && task == 0 && ra_on == 0 && image_on == 0;
+    runs = doing == RUN && rest_n == 0 && drawing_n == 0 && task == 0 && ra_on == 0 && image_on == 0;
     picture = shown;
     heard = sounded;
     columns = view_w;

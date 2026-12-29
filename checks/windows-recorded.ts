@@ -14,7 +14,7 @@ import { RESULTS } from './windows-results.ts';
 
 export const SOURCES = [
   'webassembly/float', 'lua/elementary', 'deflate/inflate', 'x86/x86', 'adpcm/adpcm', 'mp3/mp3', 'midi-module/midi-module', ...['windows-pc', 'memory', 'calls', 'files', 'loader', 'base', 'storage', 'texts', 'windows', 'messages', 'user', 'objects', 'blitter', 'shapes', 'fonts', 'draw', 'screen',
-    'dialogs', 'menus', 'directx', 'audio', 'music', 'media', 'media-calls', 'others', 'hooks', 'images', 'crt', 'crt-texts', 'crt-numbers', 'crt-reals', 'crt-files', 'crt-time', 'api', 'gl-lists', 'gl', 'direct3d', 'direct3d-draw', 'gl-shapes', 'raster', 'gl-textures', 'gl-windows', 'gl-curves', 'glu'].map((f) => `windows-pc/${f}`),
+    'dialogs', 'menus', 'directx', 'direct3d7', 'model-files', 'audio', 'music', 'media', 'media-calls', 'others', 'hooks', 'images', 'crt', 'crt-texts', 'crt-pairs', 'letters', 'crt-numbers', 'crt-reals', 'crt-files', 'crt-time', 'api', 'gl-lists', 'gl', 'direct3d', 'direct3d-draw', 'gl-shapes', 'raster', 'gl-textures', 'gl-windows', 'gl-curves', 'glu'].map((f) => `windows-pc/${f}`),
 ].map((f) => `machines/${f}.ugm`);
 const [TICKS_MS, STEP_MS, LONGEST_MS] = [3200, 5, 2000];
 const ENDED = 4n;
@@ -23,11 +23,12 @@ const ENDED = 4n;
 export const resultsOf = (p: Program, told: Uint8Array): (string | null)[] =>
   p.cases.map(({ from, to, tidy }) => (to > told.length ? null : sha256(tidy ? tidy(told.slice(from, to)) : told.slice(from, to)).slice(0, 16)));
 
-// A machine that runs such programs: it gives what a program told.
-export async function windows(env: CheckEnv): Promise<{ run(p: Program): Uint8Array; known: Map<string, string> }> {
-  const m = wasm(elaborate(await Promise.all(SOURCES.map(async (file) => ({ file, text: await env.text(file) }))), 'windows_pc')) as WasmMachine;
+// A machine that runs such programs, with these fonts: it gives what a program told.
+export async function windows(env: Pick<CheckEnv, 'text'>, root = 'windows_pc', fonts?: Uint8Array): Promise<{ run(p: Program): Uint8Array; known: Map<string, string> }> {
+  const m = wasm(elaborate(await Promise.all(SOURCES.map(async (file) => ({ file, text: await env.text(file) }))), root)) as WasmMachine;
   const cell = (name: string, at: number): number => Number(m.memValue(m.memSlot(name), at));
   const bytes = (name: string, at: number, n: number): Uint8Array => Uint8Array.from({ length: n }, (_, i) => cell(name, at + i));
+  if (fonts) m.writeMemory(m.memSlot('font'), Uint32Array.from(fonts), 0);
   const waiting = m.held();
   return {
     known: libraries(await env.text('machines/windows-pc/api.ugm')),

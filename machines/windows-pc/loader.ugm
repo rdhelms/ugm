@@ -67,7 +67,7 @@ extend windows_pc {
     let n: u32 = f_name[i] + zext(f_name_n[i], 32) - a;
     let m: u32 = tn[s] - from;
     if f_name_n[i] == 0 || (n != m && n != m + 4) { return 0; }
-    for j: u32 in 0..256 { if j < m { if zext(upper8(names[a + j]), 16) != upper(t[b + from + j]) { return 0; } } }
+    for j: u32 in 0..256 { if j < m { if upper(names[a + j]) != upper(t[b + from + j]) { return 0; } } }
     if n == m { return 1; }
     for j: u32 in 0..TEXT { if j < tn[s] { if j >= from && t[b + j] == 46 { return 0; } } }
     return names[a + m] == 46;
@@ -515,14 +515,18 @@ extend windows_pc {
     // The program's command: its path between quotation marks.
     path_text(0, main_file);
     let n: u32 = tn[0];
-    own_room(n + 4);
+    own_room(n * 2 + 4);
     command_at = got;
     own_room(n * 2 + 8);
     command_w = got;
+    var q: u32 = 0;
     for i: u32 in 0..TEXT {
       if i < n + 2 {
         let c: u16 = i == 0 || i == n + 1 ? 34 : t[i - 1];
-        p8(command_at + i, zext(to_ansi(c), 32));
+        let d: u16 = to_page(ansi_page(), c);
+        if d > 0xFF { p8(command_at + q, zext(d[15:8], 32)); q = q + 1; }
+        p8(command_at + q, zext(d[7:0], 32));
+        q = q + 1;
         p16(command_w + (i << 1), zext(c, 32));
       }
     }

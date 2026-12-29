@@ -1,0 +1,727 @@
+// The library d3dxof, which reads files of models (.x) for games of Direct3D: a file describes with templates of what its data are made,
+// and then has the data, one in another, as text or in numbers. A program is given each of the data as the bytes that its template says.
+//
+// Left out: files that are packed, writing them, data that are bytes of any kind (Binary), and the template of ProgID and the like that
+// say where such bytes are.
+
+extend windows_pc {
+  // All that is read for an object that reads files stays until it and what it gave are gone: a chain of blocks.
+  // Of that object:
+  const X_TEMPLATE: u32 = 16;          // the last template that is known
+  const X_BLOCKS: u32 = 20;
+  const X_USES: u32 = 24;              // how many objects it gave are used
+  // of one that has the data of a file, and of one that is a datum or that refers to one:
+  const X_FILE: u32 = 12;              // the object that reads files
+  const X_TOP: u32 = 16;               // the next datum that is in no other, or the next of those in this one
+  const X_FAILS: u32 = 20;             // what is wrong with the file behind the last of them
+  const X_NODE: u32 = 24;
+  const X_ALL: u32 = 28;               // the first of all data of the file
+
+  // A template: its name, its number, and its first member, each with the next one.
+  const T_NEXT: u32 = 0;
+  const T_NAME: u32 = 4;
+  const T_NAME_N: u32 = 8;
+  const T_ID: u32 = 12;
+  const T_FIRST: u32 = 28;
+  const T_BYTES: u32 = 32;
+  // A member: what it is (a word of the file's language, or 0 for a template), its name, and how many there are, by up to four numbers
+  // or members before it.
+  const E_NEXT: u32 = 0;
+  const E_WHAT: u32 = 4;
+  const E_TEMPLATE: u32 = 8;
+  const E_NAME: u32 = 12;
+  const E_NAME_N: u32 = 16;
+  const E_TIMES_N: u32 = 20;
+  const E_TIMES: u32 = 24;
+  const E_BYTES: u32 = 40;
+  const E_BEFORE: u32 = 0x80000000;    // the number of a member and not a number
+  // A datum:
+  const O_TEMPLATE: u32 = 0;           // 0: it refers to another by its name or number
+  const O_NAME: u32 = 4;
+  const O_NAME_N: u32 = 8;
+  const O_HAS_ID: u32 = 12;
+  const O_ID: u32 = 16;
+  const O_AT: u32 = 32;                // its bytes, before which the places of its members lie
+  const O_BYTES: u32 = 36;
+  const O_FIRST: u32 = 40;             // the first and the last of those in it, and the next beside it
+  const O_LAST: u32 = 44;
+  const O_NEXT: u32 = 48;
+  const O_IN: u32 = 52;
+  const O_ALL: u32 = 56;               // the next of all
+  const O_ROOM: u32 = 64;
+
+  const X_FAIL: u32 = 0x88760000;
+  const X_NOT_FOUND: u32 = 0x88760357;
+  const X_NO_FILE: u32 = 0x88760359;
+  const X_NOT_X: u32 = 0x8876035D;
+  const X_PACKED: u32 = 0x88760360;
+  const X_WRONG: u32 = 0x88760362;
+  const X_NO_TEMPLATE: u32 = 0x88760363;
+  const X_NO_MORE: u32 = 0x88760367;
+  const X_NO_MEMBER: u32 = 0x88760365;
+
+  // What is read now:
+  reg x_file: u32;
+  reg x_list: u32;
+  reg x_p: u32;                        // where it goes on, and where the file ends
+  reg x_end: u32;
+  reg x_text: u1;                      // it is text
+  reg x_wide: u1;                      // its numbers with a fraction are doubles
+  reg x_stage: u3;                     // 0 all is read, 1 between data, 2 in a datum's own bytes, 3 in a template
+  reg x_in: u32;                       // the datum in which it is
+  reg x_put: u32;                      // where the next byte of data goes, and the end of the room for them
+  reg x_put_end: u32;
+  reg x_room: u32;                     // room for what describes the data
+  reg x_room_n: u32;
+  // The word that was read: which one, as the binary form numbers them; its characters; its number.
+  reg x_what: u32;
+  reg x_ended: u1;                     // a ; came before it
+  reg x_name: u32;
+  reg x_name_n: u32;
+  reg x_bits: u64;
+  reg x_real: u1;                      // the bits are those of a double, or of a float; in a text, the number has a point
+  reg x_left: u32;                     // how many numbers of a list are left, and which kind they have
+  reg x_kind: u32;
+  mem x_id: u32[4];
+  // The members that are being read, one in another: the member, how many of it are left, and its place among those of its template.
+  reg x_deep: u32;
+  mem x_member: u32[16];
+  mem x_times: u32[16];
+  mem x_place: u32[16];
+  mem x_value: u32[512];               // the numbers that members had, 32 for each depth
+
+  const W_NAME: u32 = 1;
+  const W_STRING: u32 = 2;
+  const W_NUMBER: u32 = 3;
+  const W_ID: u32 = 5;
+  const W_NUMBERS: u32 = 6;
+  const W_REALS: u32 = 7;
+  const W_OPEN: u32 = 10;
+  const W_CLOSE: u32 = 11;
+  const W_SQUARE: u32 = 14;
+  const W_SQUARE_END: u32 = 15;
+  const W_TEMPLATE: u32 = 31;
+  const W_WORD: u32 = 40;
+  const W_FLOAT: u32 = 42;
+  const W_DOUBLE: u32 = 43;
+  const W_CHAR: u32 = 44;
+  const W_UCHAR: u32 = 45;
+  const W_SWORD: u32 = 46;
+  const W_LPSTR: u32 = 49;
+  const W_CSTRING: u32 = 51;
+  const W_ARRAY: u32 = 52;
+  const W_NONE: u32 = 99;              // no word, or none that is known
+  // The words that text has for some of them, each 8 characters.
+  const X_WORDS: u8[120] = [
+    "TEMPLATE", "ARRAY   ", "WORD    ", "DWORD   ", "FLOAT   ", "DOUBLE  ", "CHAR    ", "UCHAR   ", "BYTE    ", "SWORD   ", "SDWORD  ", "STRING  ", "LPSTR   ",
+    "UNICODE ", "CSTRING "
+  ];
+  const X_NUMBERS: u8[15] = [31, 52, 40, 41, 42, 43, 44, 45, 45, 46, 47, 49, 49, 50, 51];
+
+  // ----- blocks -----------------------------------------------------------------------------------------------------
+
+  proc x_take(n: u32) {                // got: n bytes that stay as long as the object that reads files
+    take_block(n + 8);
+    if got == 0 { return; }
+    p32(got, g32(x_file + X_BLOCKS));
+    p32(x_file + X_BLOCKS, got);
+    got = got + 8;
+  }
+  proc x_small(n: u32) {               // the same for at most 64, all 0
+    if x_room_n < n { x_take(16384); x_room = got; x_room_n = got == 0 ? 0 : 16384; }
+    got = x_room_n == 0 ? 0 : x_room;
+    if got == 0 { x_stops(0x88760356); return; }
+    for i: u32 in 0..16 { if (i << 2) < n { p32(got + (i << 2), 0); } }
+    x_room = x_room + n;
+    x_room_n = x_room_n - n;
+  }
+  // The file is read up to here, because of what is wrong (0: it ends).
+  proc x_stops(why_n: u32) {
+    x_stage = 0;
+    k[5] = why_n;
+    if x_list == 0 { return; }
+    p32(x_list + X_FAILS, why_n);
+    // A datum that broke off, and what is in it, is not given.
+    if why_n != 0 && x_in != 0 { if k[8] == 0 { p32(x_list + X_TOP, 0); } else { p32(k[8] + O_NEXT, 0); } }
+  }
+
+  // ----- words of a file --------------------------------------------------------------------------------------------
+
+  fn name_char(c: u32) -> u1 { return digit_of(c) < 36 || c == 95 || c == 45 || c == 46 || c >= 128; }
+  fn x_g16(p: u32) -> u32 { return g8(p) | (g8(p + 1) << 8); }
+  proc x_word() {
+    x_what = W_NONE;
+    x_ended = 0;
+    if x_text == 0 { x_binary_word(); return; }
+    var skips: u1 = 1;
+    var note: u1 = 0;
+    for i: u32 in 0..65536 {
+      if skips == 1 {
+        let c: u32 = x_p < x_end ? g8(x_p) : 0;
+        if x_p >= x_end { skips = 0; x_what = 0; }
+        else if note == 1 { if c == 10 || c == 13 { note = 0; } x_p = x_p + 1; }
+        else if c == 35 || (c == 47 && g8(x_p + 1) == 47) { note = 1; x_p = x_p + 1; }
+        else if c <= 32 || c == 59 || c == 44 { if c == 59 { x_ended = 1; } x_p = x_p + 1; }
+        else { skips = 0; }
+      } else {
+        // The word itself, whose end is looked for from i.
+        x_text_word();
+        return;
+      }
+    }
+  }
+  proc x_text_word() {
+    if x_what == 0 { return; }
+    let c: u32 = g8(x_p);
+    let from: u32 = x_p;
+    x_p = x_p + 1;
+    match c {
+      123 => { x_what = W_OPEN; return; }
+      125 => { x_what = W_CLOSE; return; }
+      91 => { x_what = W_SQUARE; return; }
+      93 => { x_what = W_SQUARE_END; return; }
+      34 => {
+        x_name = from + 1;
+        for i: u32 in 0..4096 {
+          if x_p >= x_end { return; }
+          let d: u32 = g8(x_p);
+          x_p = x_p + 1;
+          if d == 34 { x_name_n = x_p - 1 - x_name; x_what = W_STRING; return; }
+        }
+        return;
+      }
+      60 => {
+        // <3d82ab5e-62da-11cf-ab39-0020af71e433>: the first three parts are numbers, and the rest bytes.
+        var n: u32 = 0;
+        for i: u32 in 0..4 { x_id[i] = 0; }
+        for i: u32 in 0..64 {
+          let e: u32 = g8(x_p);
+          x_p = x_p + 1;
+          if e == 62 { x_what = n == 32 ? W_ID : W_NONE; return; }
+          if digit_of(e) < 16 && n < 32 {
+            let b: u32 = n >> 1;
+            let to: u32 = b < 4 ? 3 - b : (b < 8 ? b ^ 1 : b);
+            x_id[to >> 2] = x_id[to >> 2] | (digit_of(e) << (((to & 3) << 3) + (n[0] == 0 ? 4 : 0)));
+            n = n + 1;
+          }
+        }
+        return;
+      }
+      _ => {}
+    }
+    if (c >= 48 && c <= 57) || c == 45 || c == 43 {
+      in_p = from;
+      in_file = 0;
+      in_at = 0;
+      take_digits(48);
+      x_bits = mant_minus == 1 ? 0 - mant[63:0] : mant[63:0];
+      x_real = 0;
+      x_p = from + in_at;
+      // Only a number with a point can have an exponent, and nothing else follows a number at once.
+      var power: u1 = 0;
+      for i: u32 in 0..48 { if i < in_at { let e: u32 = g8(from + i); if e == 46 { x_real = 1; } if digit_of(e) == 14 || digit_of(e) == 13 { power = 1; } } }
+      let after_n: u32 = x_p < x_end ? g8(x_p) : 0;
+      if mant_good == 1 && (power == 0 || x_real == 1) && name_char(after_n) == 0 && after_n != 35 { x_what = W_NUMBER; }
+      return;
+    }
+    if name_char(c) == 0 { return; }
+    x_name = from;
+    for i: u32 in 0..256 { if x_p < x_end { if name_char(g8(x_p)) == 1 { x_p = x_p + 1; } } }
+    x_name_n = x_p - from;
+    x_what = W_NAME;
+    for w: u32 in 0..15 {
+      var alike: u1 = x_name_n <= 8;
+      for i: u32 in 0..8 {
+        let e: u32 = i < x_name_n ? g8(from + i) : 32;
+        if (e >= 97 && e <= 122 ? e - 32 : e) != zext(X_WORDS[(w << 3) + i], 32) { alike = 0; }
+      }
+      if alike == 1 { x_what = zext(X_NUMBERS[w], 32); }
+    }
+  }
+  proc x_binary_word() {
+    if x_left != 0 {
+      x_left = x_left - 1;
+      x_real = x_kind == W_REALS;
+      let long: u1 = x_real == 1 && x_wide == 1;
+      x_bits = cat(long == 1 ? g32(x_p + 4) : 0, g32(x_p));
+      x_p = x_p + (long == 1 ? 8 : 4);
+      x_what = W_NUMBER;
+      return;
+    }
+    for i: u32 in 0..64 {
+      if x_p + 1 >= x_end { x_what = 0; return; }
+      let w: u32 = x_g16(x_p);
+      x_p = x_p + 2;
+      match w {
+        W_NAME | W_STRING => {
+          x_name_n = g32(x_p);
+          x_name = x_p + 4;
+          if x_name_n > x_end - x_p { x_what = W_NONE; return; }
+          x_p = x_name + x_name_n;
+          x_what = w;
+          // A text has a sign of two bytes behind it.
+          if w == W_STRING { x_p = x_p + 2; }
+          return;
+        }
+        W_NUMBER => { x_bits = zext(g32(x_p), 64); x_real = 0; x_p = x_p + 4; x_what = w; return; }
+        W_ID => { for j: u32 in 0..4 { x_id[j] = g32(x_p + (j << 2)); } x_p = x_p + 16; x_what = w; return; }
+        W_NUMBERS | W_REALS => {
+          x_left = g32(x_p);
+          x_kind = w;
+          x_p = x_p + 4;
+          if x_left > x_end - x_p { x_what = W_NONE; x_left = 0; return; }
+          if x_left != 0 { x_what = W_NUMBERS; return; }
+        }
+        18 | 19 => {}
+        20 => { x_ended = 1; }
+        _ => { x_what = w; return; }
+      }
+    }
+  }
+  // A word that is a number of a list is asked for once more.
+  proc x_next() {
+    x_word();
+    if x_what == W_NUMBERS { x_word(); }
+  }
+
+  // ----- templates --------------------------------------------------------------------------------------------------
+
+  fn letter_small(c: u32) -> u32 { return c >= 65 && c <= 90 ? c + 32 : c; }
+  fn x_same(a: u32, an: u32, b: u32, bn: u32) -> u1 {
+    if an != bn { return 0; }
+    for i: u32 in 0..256 { if i < an { if letter_small(g8(a + i)) != letter_small(g8(b + i)) { return 0; } } }
+    return 1;
+  }
+  fn template_named() -> u32 {
+    var c: u32 = g32(x_file + X_TEMPLATE);
+    for i: u32 in 0..1024 {
+      if c == 0 { return 0; }
+      if x_same(g32(c + T_NAME), g32(c + T_NAME_N), x_name, x_name_n) == 1 { return c; }
+      c = g32(c + T_NEXT);
+    }
+    return 0;
+  }
+  // From behind the word `template` to the end of its brackets.
+  proc x_template() {
+    x_next();
+    if x_what != W_NAME { x_stops(X_WRONG); return; }
+    x_small(T_BYTES);
+    let c: u32 = got;
+    if c == 0 { return; }
+    p32(c + T_NAME, x_name);
+    p32(c + T_NAME_N, x_name_n);
+    var before: u32 = 0;
+    var member: u32 = 0;               // the member that is being read
+    var place_n: u32 = 0;
+    var boxed: u2 = 0;                 // in square brackets: 1 how many there are of a member, 2 which data can be in it
+    var stage: u32 = 0;                // 0 before {, 1 between members, 2 behind `array`, 3 behind what a member is
+    for i: u32 in 0..2048 {
+      x_next();
+      match x_what {
+        W_OPEN => { stage = 1; }
+        W_ID => { if boxed == 0 { for j: u32 in 0..4 { p32(c + T_ID + (j << 2), x_id[j]); } } }
+        W_CLOSE => {
+          p32(c + T_NEXT, g32(x_file + X_TEMPLATE));
+          p32(x_file + X_TEMPLATE, c);
+          return;
+        }
+        W_ARRAY => { stage = 2; }
+        W_SQUARE => { boxed = x_ended == 1 || member == 0 ? 2 : 1; if stage == 3 { stage = 1; } }
+        W_SQUARE_END => { boxed = 0; }
+        0 | W_NONE => { x_stops(X_WRONG); return; }
+        W_NUMBER => {
+          if boxed == 1 { let n: u32 = g32(member + E_TIMES_N); if n < 4 { p32(member + E_TIMES + (n << 2), x_bits[31:0]); p32(member + E_TIMES_N, n + 1); } }
+        }
+        _ => {
+          if boxed == 2 {}
+          else if boxed == 1 {
+            // The name of a member before it.
+            if x_what == W_NAME {
+              var e: u32 = g32(c + T_FIRST);
+              let n: u32 = g32(member + E_TIMES_N);
+              for j: u32 in 0..32 {
+                if e != 0 && e != member && n < 4 {
+                  if x_same(g32(e + E_NAME), g32(e + E_NAME_N), x_name, x_name_n) == 1 { p32(member + E_TIMES + (n << 2), E_BEFORE | j); p32(member + E_TIMES_N, n + 1); }
+                  e = g32(e + E_NEXT);
+                }
+              }
+            }
+          } else if stage == 3 {
+            p32(member + E_NAME, x_name);
+            p32(member + E_NAME_N, x_name_n);
+            stage = 1;
+          } else {
+            let of: u32 = x_what == W_NAME ? template_named() : 0;
+            if x_what == W_NAME && of == 0 { x_stops(X_NO_TEMPLATE); return; }
+            x_small(E_BYTES);
+            if got == 0 { return; }
+            member = got;
+            p32(member + E_WHAT, x_what == W_NAME ? 0 : x_what);
+            p32(member + E_TEMPLATE, of);
+            if before == 0 { p32(c + T_FIRST, member); } else { p32(before + E_NEXT, member); }
+            before = member;
+            place_n = place_n + 1;
+            stage = 3;
+          }
+        }
+      }
+    }
+    x_stops(X_WRONG);
+  }
+
+  // ----- data -------------------------------------------------------------------------------------------------------
+
+  // The members of a template at a depth begin.
+  proc x_begin(c: u32) {
+    x_place[x_deep[3:0]] = 0;
+    x_member[x_deep[3:0]] = g32(c + T_FIRST);
+    x_count();
+  }
+  // How many there are of the member that is next.
+  proc x_count() {
+    let e: u32 = x_member[x_deep[3:0]];
+    if e == 0 { return; }
+    var n: u32 = 1;
+    for i: u32 in 0..4 {
+      if i < g32(e + E_TIMES_N) {
+        let v: u32 = g32(e + E_TIMES + (i << 2));
+        n = n * (v[31] == 1 ? x_value[((x_deep & 15) << 5) + (v & 31)] : v);
+      }
+    }
+    x_times[x_deep[3:0]] = n;
+    if x_deep == 0 { let p: u32 = x_place[0]; if p < 32 { p32(g32(x_in + O_AT) - 128 + (p << 2), x_put); } }
+  }
+  proc x_datum(c: u32) {               // got: a new one in the one that is open
+    x_small(O_ROOM);
+    let d: u32 = got;
+    if d == 0 { return; }
+    p32(d + O_TEMPLATE, c);
+    p32(d + O_IN, x_in);
+    if x_in != 0 {
+      if g32(x_in + O_FIRST) == 0 { p32(x_in + O_FIRST, d); } else { p32(g32(x_in + O_LAST) + O_NEXT, d); }
+      p32(x_in + O_LAST, d);
+    } else if x_list != 0 {
+      if k[6] == 0 { p32(x_list + X_TOP, d); } else { p32(k[6] + O_NEXT, d); }
+      k[8] = k[6];
+      k[6] = d;
+    }
+    if x_list != 0 {
+      if k[7] == 0 { p32(x_list + X_ALL, d); } else { p32(k[7] + O_ALL, d); }
+      k[7] = d;
+    }
+  }
+  proc x_step() {
+    if x_stage == 2 { x_member_step(); return; }
+    x_next();
+    match x_what {
+      0 => { x_stops(x_in == 0 ? 0 : X_WRONG); }
+      W_TEMPLATE => { x_template(); }
+      W_CLOSE => { if x_in == 0 { x_stops(X_WRONG); } else { x_in = g32(x_in + O_IN); } }
+      W_OPEN => {
+        // {name}, {<number>} or both: another datum.
+        x_datum(0);
+        let d: u32 = got;
+        if d == 0 { return; }
+        for i: u32 in 0..4 {
+          x_next();
+          if x_what == W_NAME { p32(d + O_NAME, x_name); p32(d + O_NAME_N, x_name_n); }
+          else if x_what == W_ID { p32(d + O_HAS_ID, 1); for j: u32 in 0..4 { p32(d + O_ID + (j << 2), x_id[j]); } }
+          else { if x_what != W_CLOSE { x_stops(X_WRONG); } return; }
+        }
+      }
+      W_NAME => {
+        let c: u32 = template_named();
+        if c == 0 { x_stops(x_list == 0 ? X_NO_TEMPLATE : X_WRONG); return; }
+        x_datum(c);
+        let d: u32 = got;
+        if d == 0 { return; }
+        x_in = d;
+        x_next();
+        if x_what == W_NAME { p32(d + O_NAME, x_name); p32(d + O_NAME_N, x_name_n); x_next(); }
+        if x_what != W_OPEN { x_stops(X_WRONG); return; }
+        // Its own number can be the first in it.
+        let before_p: u32 = x_p;
+        x_next();
+        if x_what == W_ID { p32(d + O_HAS_ID, 1); for j: u32 in 0..4 { p32(d + O_ID + (j << 2), x_id[j]); } }
+        else { x_p = before_p; x_left = 0; }
+        x_put = ((x_put + 3) & 0xFFFFFFFC) + 128;
+        p32(d + O_AT, x_put);
+        x_deep = 0;
+        x_begin(c);
+        x_stage = 2;
+      }
+      _ => { x_stops(X_WRONG); }
+    }
+  }
+  // One number or text of a datum, or a step to the next member.
+  proc x_member_step() {
+    let i: u4 = x_deep[3:0];
+    let e: u32 = x_member[i];
+    if e == 0 {
+      if x_deep != 0 { x_deep = x_deep - 1; return; }
+      p32(x_in + O_BYTES, x_put - g32(x_in + O_AT));
+      x_stage = 1;
+      return;
+    }
+    if x_times[i] == 0 {
+      x_member[i] = g32(e + E_NEXT);
+      x_place[i] = x_place[i] + 1;
+      x_count();
+      return;
+    }
+    x_times[i] = x_times[i] - 1;
+    let what: u32 = g32(e + E_WHAT);
+    if what == 0 {
+      if x_deep == 15 { x_stops(X_WRONG); return; }
+      x_deep = x_deep + 1;
+      x_begin(g32(e + E_TEMPLATE));
+      return;
+    }
+    x_next();
+    if x_put + 8 > x_put_end { x_stops(0x88760356); return; }
+    // A text stays where it is, and gets an end in place of the sign behind it.
+    if x_what == W_STRING { p8(x_name + x_name_n, 0); }
+    if what >= W_LPSTR {
+      if x_what != W_STRING { x_stops(X_WRONG); return; }
+      p32(x_put, x_name);
+      x_put = x_put + 4;
+      return;
+    }
+    // Any word of four bytes fills a member of four bytes as it is, a whole number that of a float too.
+    if x_what == W_STRING { x_bits = zext(x_name, 64); }
+    else if x_what != W_NUMBER { x_stops(X_WRONG); return; }
+    let long: u1 = what == W_DOUBLE;
+    if x_text == 1 && x_what == W_NUMBER && (x_real == 1 || long == 1) { make_real(long); x_bits = real_bits; }
+    if what == W_FLOAT || long == 1 {
+      var v: u64 = x_bits;
+      if x_text == 0 && x_real == 1 && x_wide != long { v = long == 1 ? f64_from_f32(v[31:0]) : zext(f32_from_f64(v), 64); }
+      p32(x_put, v[31:0]);
+      if long == 1 { p32(x_put + 4, v[63:32]); }
+      x_put = x_put + (long == 1 ? 8 : 4);
+      return;
+    }
+    let n: u32 = what == W_CHAR || what == W_UCHAR ? 1 : (what == W_WORD || what == W_SWORD ? 2 : 4);
+    for j: u32 in 0..4 { if j < n { p8(x_put + j, x_bits[31:0] >> (j << 3)); } }
+    x_put = x_put + n;
+    if x_place[i] < 32 { x_value[(zext(i, 32) << 5) + x_place[i]] = n == 1 ? x_bits[31:0] & 255 : (n == 2 ? x_bits[31:0] & 0xFFFF : x_bits[31:0]); }
+  }
+
+  // ----- calls ------------------------------------------------------------------------------------------------------
+
+  // From a file's bytes in the program's memory, k[0] of k[1], to their data or templates.
+  // step 2: they are to be copied; 3: they are there, at k[2]; 4: they are being read.
+  proc x_read() {
+    match step {
+      2 => {
+        x_take(k[1] + 4);
+        if got == 0 { give(0x8007000E); return; }
+        k[2] = got;
+        step = 3;
+        carry(MOVE, k[2], k[0], k[1]);
+      }
+      3 => {
+        let p: u32 = k[2];
+        let form: u32 = g32(p + 8);
+        if k[1] < 16 || g32(p) != 0x20666F78 { give(X_NOT_X); return; }                  // "xof "
+        if form == 0x70697A74 || form == 0x70697A62 { give(X_PACKED); return; }          // "tzip" and "bzip"
+        if form != 0x20747874 && form != 0x206E6962 { give(X_NOT_X); return; }           // "txt " and "bin "
+        x_text = form[7:0] == 0x74;
+        x_wide = g32(p + 12) == 0x34363030;                                              // "0064"
+        x_p = p + 16;
+        x_end = p + k[1];
+        x_left = 0;
+        x_in = 0;
+        x_room_n = 0;
+        x_put = 0;
+        x_put_end = 0;
+        if x_list != 0 {
+          // Each number needs at least two characters of a text, and is at most eight bytes.
+          x_take((k[1] << 2) + 4096);
+          if got == 0 { give(0x8007000E); return; }
+          x_put = got;
+          x_put_end = got + (k[1] << 2) + 4096;
+        }
+        x_stage = 1;
+        step = 4;
+      }
+      _ => {
+        for i: u32 in 0..64 { if x_stage != 0 { x_step(); } }
+        if x_stage != 0 { return; }
+        if call == XFile_RegisterTemplates { give(k[5]); return; }
+        p32(arg(3), x_list);
+        p32(x_file + X_USES, g32(x_file + X_USES) + 1);
+        give(0);
+      }
+    }
+  }
+  // An object for datum d; got: it.
+  proc give_datum(d: u32, list: u32) {
+    make_com(g32(d + O_TEMPLATE) == 0 ? C_XREF : C_XDATA);
+    if got == 0 { return; }
+    let from: u32 = g32(list + X_FILE);
+    p32(got + X_FILE, from);
+    p32(got + X_TOP, g32(d + O_FIRST));
+    p32(got + X_NODE, d);
+    p32(got + X_ALL, g32(list + X_ALL));
+    p32(from + X_USES, g32(from + X_USES) + 1);
+  }
+  // The datum of a file with a name, or with a number at id.
+  fn datum_of(first: u32, name: u32, name_n: u32, id: u32) -> u32 {
+    var d: u32 = first;
+    for i: u32 in 0..65536 {
+      if d == 0 { return 0; }
+      if g32(d + O_TEMPLATE) != 0 {
+        if id != 0 {
+          if g32(d + O_HAS_ID) == 1 && g32(d + O_ID) == g32(id) && g32(d + O_ID + 4) == g32(id + 4) && g32(d + O_ID + 8) == g32(id + 8) && g32(d + O_ID + 12) == g32(id + 12) { return d; }
+        } else if name_n != 0 && x_same(g32(d + O_NAME), g32(d + O_NAME_N), name, name_n) == 1 { return d; }
+      }
+      d = g32(d + O_ALL);
+    }
+    return 0;
+  }
+  proc found_datum(d: u32, to: u32) {
+    p32(to, 0);
+    if d == 0 { give(X_NOT_FOUND); return; }
+    give_datum(d, arg(0));
+    p32(to, got);
+    give(0);
+  }
+  fn chars_n(p: u32) -> u32 { for i: u32 in 0..4096 { if g8(p + i) == 0 { return i; } } return 0; }
+
+  proc model_file_call() {
+    let c: u32 = arg(0);
+    let d: u32 = call >= XData_GetName ? g32(c + X_NODE) : 0;
+    match call {
+      DirectXFileCreate => {
+        make_com(C_XFILE);
+        p32(arg(0), got);
+        give(got == 0 ? 0x8007000E : 0);
+      }
+      XFile_CreateEnumObject => {
+        if step >= 2 { x_read(); return; }
+        if step == 1 {
+          x_take(f_size[k[3]] + 4);
+          if got == 0 { give(0x8007000E); return; }
+          k[2] = got;
+          k[1] = f_size[k[3]];
+          step = 3;
+          carry(READ, k[2], f_at[k[3]], k[1]);
+          return;
+        }
+        p32(arg(3), 0);
+        x_file = c;
+        for i: u32 in 4..9 { k[i] = 0; }
+        make_com(C_XLIST);
+        x_list = got;
+        if got == 0 { give(0x8007000E); return; }
+        p32(x_list + X_FILE, c);
+        match arg(2) {
+          0 => {
+            load_text(0, arg(1), 0);
+            make_path(0);
+            let f: u32 = find_path(path_n);
+            if f == FILES_N { free_block_at(x_list); give(X_NO_FILE); return; }
+            k[3] = f;
+            step = 1;
+            bring(f);
+          }
+          1 => {
+            wide = 0;
+            take_resource(g32(arg(1)), g32(arg(1) + 8), g32(arg(1) + 4));
+            if got == 0 { free_block_at(x_list); give(0x8876035A); return; }
+            k[0] = got;
+            k[1] = got_n;
+            step = 2;
+          }
+          2 => { k[0] = g32(arg(1)); k[1] = g32(arg(1) + 4); step = 2; }
+          _ => { free_block_at(x_list); give(0x88760353); }
+        }
+      }
+      XFile_RegisterTemplates => {
+        if step == 0 {
+          x_file = c;
+          x_list = 0;
+          k[0] = arg(1);
+          k[1] = arg(2);
+          k[5] = 0;
+          step = 2;
+        }
+        x_read();
+      }
+      XList_GetNextDataObject | XData_GetNextObject => {
+        var after_d: u32 = g32(c + X_TOP);
+        p32(arg(1), 0);
+        if after_d == 0 {
+          // What is wrong with the file is told once.
+          let fails: u32 = call == XList_GetNextDataObject ? g32(c + X_FAILS) : 0;
+          if fails != 0 { p32(c + X_FAILS, 0); }
+          give(fails != 0 ? fails : X_NO_MORE);
+          return;
+        }
+        give_datum(after_d, c);
+        p32(arg(1), got);
+        p32(c + X_TOP, g32(after_d + O_NEXT));
+        give(0);
+      }
+      XList_GetDataObjectById => { found_datum(datum_of(g32(c + X_ALL), 0, 0, arg(1)), arg(2)); }
+      XList_GetDataObjectByName => { found_datum(datum_of(g32(c + X_ALL), arg(1), chars_n(arg(1)), 0), arg(2)); }
+      XRef_Resolve => { found_datum(datum_of(g32(c + X_ALL), g32(d + O_NAME), g32(d + O_NAME_N), g32(d + O_NAME_N) == 0 ? d + O_ID : 0), arg(1)); }
+      XData_GetName | XRef_GetName => {
+        // One that refers to another tells no name.
+        let n: u32 = call == XRef_GetName ? 0 : g32(d + O_NAME_N);
+        let room: u32 = g32(arg(2));
+        p32(arg(2), n == 0 ? 0 : n + 1);
+        if arg(1) != 0 {
+          if room < n + 1 { give(0x88760353); return; }
+          for i: u32 in 0..256 { if i < n { p8(arg(1) + i, g8(g32(d + O_NAME) + i)); } }
+          p8(arg(1) + n, 0);
+        }
+        give(0);
+      }
+      XData_GetId | XRef_GetId => { for i: u32 in 0..4 { p32(arg(1) + (i << 2), g32(d + O_ID + (i << 2))); } give(0); }
+      XData_GetData => {
+        // All of its bytes, or those of one member.
+        var from: u32 = g32(d + O_AT);
+        var n: u32 = g32(d + O_BYTES);
+        if arg(1) != 0 {
+          let named: u32 = chars_n(arg(1));
+          var e: u32 = g32(g32(d + O_TEMPLATE) + T_FIRST);
+          var there_n: u1 = 0;
+          for i: u32 in 0..32 {
+            if e != 0 && there_n == 0 {
+              if x_same(g32(e + E_NAME), g32(e + E_NAME_N), arg(1), named) == 1 {
+                let to: u32 = g32(e + E_NEXT) == 0 ? from + n : g32(from - 128 + ((i + 1) << 2));
+                from = g32(from - 128 + (i << 2));
+                n = to - from;
+                there_n = 1;
+              }
+              e = g32(e + E_NEXT);
+            }
+          }
+          if there_n == 0 { give(X_NO_MEMBER); return; }
+        }
+        p32_if(arg(2), n);
+        p32_if(arg(3), from);
+        give(0);
+      }
+      XData_GetType => { p32(arg(1), g32(d + O_TEMPLATE) + T_ID); give(0); }
+      _ => { give(E_NOT_HERE); }
+    }
+  }
+  // An object of these kinds that nothing uses any more.
+  proc drop_model(c: u32, kind: u32) {
+    var from: u32 = c;
+    if kind != C_XFILE {
+      from = g32(c + X_FILE);
+      p32(from + X_USES, g32(from + X_USES) - 1);
+      free_block_at(c);
+    }
+    if g32(from + C_REFS) != 0 || g32(from + X_USES) != 0 { return; }
+    for i: u32 in 0..65536 {
+      let b: u32 = g32(from + X_BLOCKS);
+      if b == 0 { free_block_at(from); return; }
+      p32(from + X_BLOCKS, g32(b));
+      free_block_at(b);
+    }
+  }
+}

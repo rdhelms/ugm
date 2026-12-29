@@ -31,7 +31,7 @@
 //             that is not a FAT disk, such as a game's program and its music, have neither. A pinned file: `path` (where the site serves it, from the
 //             medium's own directory), `from` (an upstream id), `steps` (each making one file of the one before
 //             it: {"zip": an entry's name}, {"iso": a path on an ISO 9660 image} or {"fat": a path on a FAT disk image,
-//             with "/" between names}, the file it holds; {"gzip": true}, the file that gzip compressed into it;
+//             with "/" between names}, the file it holds; {"gzip": true} or {"bzip2": true}, the file that gzip or bzip2 compressed into it;
 //             {"range": [offset, length]}, the `length` bytes of the file from byte `offset`; {"c_array": a name}, the
 //             bytes of the array of that name in a C source file (cArray); {"append": an upstream id}, the file
 //             followed by the whole of that upstream file, or, with "steps" beside it, by what those make of it; {"option_rom":
@@ -124,7 +124,7 @@
 //             meets them; the page then takes the archive itself as the game's file, and not the files that it holds), `bytes` (a list of sizes, one of which is the file's), `at_most`
 //             (a count: the file has at most that many bytes), `holds` ({"hex": a byte sequence in hexadecimal,
 //             "at_least": a count}: the file holds the sequence at least that many times, and, with the optional
-//             "range": [offset, length], those `length` bytes of the file do), `accesses` ({"opcodes": [opcodes that an
+//             "range": [offset, length], those `length` bytes of the file do; or a list of such), `accesses` ({"opcodes": [opcodes that an
 //             address follows, low byte first], "from": an address, "to": an address, "mask": a mask, "at_least": a
 //             count}: the file holds at least that many of those opcodes followed by an address whose bits under `mask`
 //             lie from `from` to `to`), and `uniform`
@@ -145,7 +145,7 @@ import { parseShot, type Shot } from './shot.ts';
 export type SetupFile = { name: string; about: string; from: string; bytes: number; sha256: string };
 export type MadeFile = { name: string; about: string; module: string; export: string; bytes: Uint8Array | (() => Promise<Uint8Array>) }; // a function: what loads them, on the page (app.ts, setupsOf)
 export type Upstream = { url: string; bytes: number; sha256: string };
-export type Step = { zip: string } | { gzip: true } | { iso: string } | { fat: string } | { range: [number, number] } | { c_array: string } | { append: string; steps?: Step[] } | { option_rom: number }
+export type Step = { zip: string } | { gzip: true } | { bzip2: true } | { iso: string } | { fat: string } | { range: [number, number] } | { c_array: string } | { append: string; steps?: Step[] } | { option_rom: number }
   | { tar: string } | { lzh: string } | { part: { folder: string; files: string[] } } | { code: { module: string; export: string } };
 export type Pinned = { path: string; from: string; steps: Step[]; bytes: number; sha256: string };
 export type Part = { name: string; licence: string; notice: string; licenceFiles: Pinned[]; source: Pinned[]; holds: string[] | null; bootSector: boolean };
@@ -155,7 +155,7 @@ export type Served = { name: string; about: string; file: Pinned; parts: Part[];
 export type Into = { made: string; at: number; lengthAt: number; lengthBytes: number };
 // given: what the person gives; ofSet: as the ROMs of a set
 export type StorageSource = { file: string | null; made: string | null; served: string | null; given: string | null; ofSet: boolean; into: Into | null; optional: boolean; sameForEveryGame: boolean; drive: string | null; knownBy: Conditions[]; entry: string | null; folder: string | null; with: string | null; boot: string | null; write: Record<string, string>; writeMedia: Record<string, string> };
-export type Conditions = { named: string[] | null; at: { offset: number; hex: string[] }[]; onDisc: { sector: number; offset: number; hex: string[] }[]; discHolds: string | null; zipHolds: string | Conditions | null; bytes: number[] | null; atMost: number | null; holds: { hex: string; atLeast: number; range: [number, number] | null } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
+export type Conditions = { named: string[] | null; at: { offset: number; hex: string[] }[]; onDisc: { sector: number; offset: number; hex: string[] }[]; discHolds: string | null; zipHolds: string | Conditions | null; bytes: number[] | null; atMost: number | null; holds: { hex: string; atLeast: number; range: [number, number] | null }[]; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
 export type RootRule = { root: string } & Conditions;
 export type Offered = { name: string; about: string; terms: string; from: string };
 export type ServedGame = Played & { id: string; served: string; name: string; setup: string; about: string; command: string; values: Record<string, number>; picture: Shot; controls: NamedLayout | null };
@@ -333,7 +333,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*(\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/.test(path)) fail(`${what}: path is not names of letters, digits, _, - and . with / between them`);
       if (!(text(y.from, `${what}: from`) in upstream)) fail(`${what}: no upstream "${y.from}"`);
       const stepsOf = (list: unknown, what: string): Step[] => (Array.isArray(list ?? []) ? (list ?? []) as unknown[] : fail(`${what}: steps is not a list`)).map((st, i): Step => {
-        const KINDS = ['zip', 'gzip', 'iso', 'fat', 'range', 'c_array', 'append', 'option_rom', 'tar', 'lzh', 'part', 'code'];
+        const KINDS = ['zip', 'gzip', 'bzip2', 'iso', 'fat', 'range', 'c_array', 'append', 'option_rom', 'tar', 'lzh', 'part', 'code'];
         const z = obj(st, `${what}: step ${i}`, [...KINDS, 'steps']);
         if (KINDS.filter((k) => z[k] !== undefined).length !== 1) fail(`${what}: step ${i} has not exactly one of ${KINDS.slice(0, -1).join(', ')} and ${KINDS.at(-1)}`);
         if (z.steps !== undefined && z.append === undefined) fail(`${what}: step ${i}: only append has steps`);
@@ -343,6 +343,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
           return { range: [(r as number[])[0], (r as number[])[1]] };
         }
         if (z.gzip !== undefined) return z.gzip === true ? { gzip: true } : fail(`${what}: step ${i}: gzip is not true`);
+        if (z.bzip2 !== undefined) return z.bzip2 === true ? { bzip2: true } : fail(`${what}: step ${i}: bzip2 is not true`);
         if (z.fat !== undefined) {
           const f = text(z.fat, `${what}: step ${i}: fat`);
           if (!f.split('/').every(isDosName)) fail(`${what}: step ${i}: fat is not a path of DOS names`);
@@ -423,13 +424,12 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     const discHolds = y.disc_holds === undefined ? null : /^(\/[^/]+)+$/.test(text(y.disc_holds, `${at}: disc_holds`)) ? y.disc_holds as string : fail(`${at}: disc_holds is not a path from /`);
     const bytes = y.bytes === undefined ? null : listOf(y.bytes, `${at}: bytes`, (b) => count(b, `${at}: bytes`));
     const atMost = y.at_most === undefined ? null : count(y.at_most, `${at}: at_most`);
-    let holds: Conditions['holds'] = null;
-    if (y.holds !== undefined) {
-      const h = obj(y.holds, `${at}: holds`, ['hex', 'at_least', 'range']);
+    const holds = y.holds === undefined ? [] : listOf(Array.isArray(y.holds) ? y.holds : [y.holds], `${at}: holds`, (v) => {
+      const h = obj(v, `${at}: holds`, ['hex', 'at_least', 'range']);
       const range = h.range === undefined ? null : listOf(h.range, `${at}: holds: range`, (n) => count(n, `${at}: holds: range`));
       if (range && range.length !== 2) fail(`${at}: holds: range is not an offset and a length`);
-      holds = { hex: hexOf(h.hex, `${at}: holds: hex`), atLeast: count(h.at_least, `${at}: holds: at_least`), range: range as [number, number] | null };
-    }
+      return { hex: hexOf(h.hex, `${at}: holds: hex`), atLeast: count(h.at_least, `${at}: holds: at_least`), range: range as [number, number] | null };
+    });
     let accesses: Conditions['accesses'] = null;
     if (y.accesses !== undefined) {
       const a = obj(y.accesses, `${at}: accesses`, ['opcodes', 'from', 'to', 'mask', 'at_least']);
@@ -613,7 +613,7 @@ export function meets(c: Conditions, name: string, given: FileBytes, held: { nam
   if (c.named && !c.named.some((n) => isNamed(name, n))) return false;
   if (c.bytes && !c.bytes.includes(given.length)) return false;
   if (c.atMost !== null && given.length > c.atMost) return false;
-  if (isLarge(given) && (c.zipHolds !== null || c.holds || c.accesses || c.uniform)) return false;
+  if (isLarge(given) && (c.zipHolds !== null || c.holds.length > 0 || c.accesses || c.uniform)) return false;
   const file = startOf(given);
   const bytesOf = (hex: string) => hex.match(/../g)!.map((h) => parseInt(h, 16));
   const has = (at: number, hex: string[]): boolean => hex.some((h) => bytesOf(h).every((b, i) => file[at + i] === b));
@@ -630,13 +630,13 @@ export function meets(c: Conditions, name: string, given: FileBytes, held: { nam
   const inZip = c.zipHolds;
   if (typeof inZip === 'string' && !zipNames(file).some((n) => isNamed(n, inZip))) return false;
   if (inZip !== null && typeof inZip === 'object' && !held.some((f) => meets(inZip, f.name, f.bytes))) return false;
-  if (c.holds) {
-    const pattern = bytesOf(c.holds.hex);
-    const [from, length] = c.holds.range ?? [0, file.length];
+  for (const h of c.holds) {
+    const pattern = bytesOf(h.hex);
+    const [from, length] = h.range ?? [0, file.length];
     const part = file.subarray(from, from + length);
     let n = 0;
     for (let i = part.indexOf(pattern[0]); i >= 0; i = part.indexOf(pattern[0], i + 1)) if (pattern.every((b, k) => part[i + k] === b)) n++;
-    if (n < c.holds.atLeast) return false;
+    if (n < h.atLeast) return false;
   }
   if (c.accesses) {
     const a = c.accesses;

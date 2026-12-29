@@ -862,8 +862,8 @@ extend windows_pc {
         digits_of_real(cat(q, p));
         let e: u32 = dig_n == 0 ? NEVER : dig_e;
         let n: u32 = max(arg(2), 1);
-        let long: u1 = slt(e, NEVER) == 1 || sge(e, n) == 1;
-        add_real(cat(q, p), long == 1 ? 101 : 102, long == 1 ? n - 1 : n - 1 - e, 0);
+        let sized: u1 = slt(e, NEVER) == 1 || sge(e, n) == 1;
+        add_real(cat(q, p), sized == 1 ? 101 : 102, sized == 1 ? n - 1 : n - 1 - e, 0);
         // The zeros at the end of what is after the point go, and the point stays.
         var last: u32 = tn[0];
         var point: u1 = 0;
@@ -875,35 +875,68 @@ extend windows_pc {
         store_text(0, arg(3), TEXT, 0);
         give(arg(3));
       }
-      crt_mblen => { give(p == 0 ? 0 : (q == 0 ? NEVER : (g8(p) == 0 ? 0 : 1))); }
+      // In "C" a character is a byte, or 16 bits of up to 255. In the computer's own language it is one of its code page.
+      crt_mblen => { give(p == 0 ? 0 : (q == 0 ? NEVER : (g8(p) == 0 ? 0 : own_bytes(p, q)))); }
       crt_mbtowc => {
         if q == 0 || arg(2) == 0 { give(0); return; }
-        if p != 0 { p16(p, g8(q)); }
-        give(g8(q) == 0 ? 0 : 1);
+        if p != 0 { p16(p, own_char(q)); }
+        give(g8(q) == 0 ? 0 : own_bytes(q, arg(2)));
       }
-      crt_mbstowcs | crt_wcstombs => {
-        let up: u1 = call == crt_mbstowcs;
+      crt_mbstowcs => {
+        var a: u32 = q;
         for i: u32 in 0..TEXT_MOST {
           if p != 0 && i >= arg(2) { give(i); return; }
-          let c: u32 = up == 1 ? g8(q + i) : g16(q + (i << 1));
-          if c > 255 { wrong(NEVER, 42); return; }
-          if p != 0 { if up == 1 { p16(p + (i << 1), c); } else { p8(p + i, c); } }
+          let c: u32 = own_char(a);
+          if p != 0 { p16(p + (i << 1), c); }
           if c == 0 { give(i); return; }
+          a = a + own_bytes(a, NEVER);
+        }
+      }
+      crt_wcstombs => {
+        var a: u32 = p;
+        for i: u32 in 0..TEXT_MOST {
+          let c: u32 = own_code(g16(q + (i << 1)));
+          if c == NEVER { wrong(NEVER, 42); return; }
+          if p != 0 && a - p + pair_n(c) > arg(2) { give(a - p); return; }
+          if p != 0 { put_pair(a, c); }
+          if c == 0 { give(a - p); return; }
+          a = a + pair_n(c);
         }
       }
       crt_wctomb => {
         if p == 0 { give(0); return; }
-        if (q & 0xFFFF) > 255 { wrong(NEVER, 42); return; }
-        p8(p, q);
-        give(1);
+        let c: u32 = own_code(q & 0xFFFF);
+        if c == NEVER { if char_page() == 932 { p8(p, 63); } wrong(NEVER, 42); return; }
+        put_pair(p, c);
+        give(pair_n(c));
       }
-      crt__mbclen => { give(1); }
-      crt__mbsinc => { give(p + 1); }
-      crt__mbsdec => { give(q <= p ? 0 : q - 1); }
-      crt__mbsnextc => { give(g8(p)); }
-      crt__mbccpy => { p8(p, g8(q)); give(0); }
-      _ => { give(0); }                        // no character has two bytes
+      // These know pairs of bytes in every language that C is in.
+      crt__mbclen => { give(leads(pairs_page, g8(p)) == 1 ? 2 : 1); }
+      crt__mbsinc => { give(p + (leads(pairs_page, g8(p)) == 1 ? 2 : 1)); }
+      crt__mbsdec => { give(q <= p ? 0 : q - (trails(pairs_page, p, q - 1) == 1 ? 2 : 1)); }
+      crt__mbsnextc => { give(leads(pairs_page, g8(p)) == 1 ? (g8(p) << 8) | g8(p + 1) : g8(p)); }
+      crt__mbccpy => { p8(p, g8(q)); if leads(pairs_page, g8(q)) == 1 { p8(p + 1, g8(q + 1)); } give(0); }
+      crt__getmbcp => { give(zext(pairs_page, 32)); }
+      crt__setmbcp => {                // 0: bytes alone; the last ones: the computer's page, C's own, that of the language chosen
+        if p != 0 && p != 932 && p != 1252 && p < 0xFFFFFFFC { give(NEVER); return; }
+        pairs_page = p == 932 || (p == 0xFFFFFFFC && own_page == 932) || ((p == 0xFFFFFFFE || p == 0xFFFFFFFD) && ansi_page() == 932) ? 932 : 0;
+        write_pairs();
+        give(0);
+      }
+      crt__ismbblead => { give(leads(pairs_page, p) == 1 ? 4 : 0); }
+      crt__ismbbtrail => { give(pairs_page == 932 && p >= 0x40 && p <= 0xFC && p != 0x7F ? 8 : 0); }
+      // Whether the byte at q is the first, or the second, of two in the text at p.
+      crt__ismbslead => { give(leads(pairs_page, g8(q)) == 1 && trails(pairs_page, p, q) == 0 ? NEVER : 0); }
+      crt__ismbstrail => { give(trails(pairs_page, p, q) == 1 ? NEVER : 0); }
+      _ => { give(0); }
     }
+  }
+  fn char_page() -> u16 { return own_page == 932 ? 932 : 0; }
+  fn own_bytes(p: u32, n: u32) -> u32 { return char_page() == 932 ? letter_n(932, p, n) : 1; }
+  fn own_char(p: u32) -> u32 { return char_page() == 932 ? zext(letter_at(932, p, 2), 32) : g8(p); }
+  fn own_code(c: u32) -> u32 {                  // NEVER: it has none
+    if char_page() == 932 { let e: u32 = zext(to_page(932, c[15:0]), 32); return e == 63 && c != 63 ? NEVER : e; }
+    return c > 255 ? NEVER : c;
   }
   // Puts n things of `size` bytes in order, as the program's function compares two. Sorted runs are merged into longer ones, from the
   // things into a block (k[0]) and back. k[1]: they lie in the block; k[2]: the length of a run; k[3]: where the two runs begin that are

@@ -22,8 +22,16 @@ extend windows_pc {
       _ => {}
     }
     if c < 0x100 || (c >= 0x2000 && c < 0x2070) { return 0x210; }
+    if c >= KIND_FROM[0] { return zext(KIND_OF[kind_place(c)], 32); }
     return 0x300 | (upper(c) != c || c == 0x192 ? 2 : 0) | (lower(c) != c ? 1 : 0);
   }
+  fn kind_place(c: u16) -> u32 {
+    var lo: u32 = 0;
+    var hi: u32 = KINDS_N;
+    for i: u32 in 0..8 { if hi - lo > 1 { let m: u32 = (lo + hi) >> 1; if KIND_FROM[m] <= c { lo = m; } else { hi = m; } } }
+    return lo;
+  }
+  fn char_more(c: u16) -> u32 { return c < 0x100 ? zext(KIND_LOW[c], 32) : (c < KIND_FROM[0] ? 0x8000 : zext(KIND_MORE[kind_place(c)], 32)); }
   // The characters of a text by which it is put before or after others: signs, then digits, then letters. The order of the signs is
   // that of their numbers, but for + < = >, which come last.
   fn rank(c: u16) -> u16 {
@@ -65,21 +73,30 @@ extend windows_pc {
     for i: u32 in 0..1048576 { if (w == 1 ? g16(p + (i << 1)) : g8(p + i)) == 0 { return i; } }
     return 0;
   }
-  fn ansi_at(p: u32) -> u16 { return from_ansi(g8(p)[7:0]); }
 
-  // Between 8 bits a character, in Windows' code page or UTF-8, and 16. k[0]: where in the source, k[1]: in the target.
+  // Between a code page or UTF-8 and 16 bits a character. k[0]: where in the source, k[1]: in the target.
   proc to_wide() {
     let n: u32 = arg(3) == NEVER ? length_of(arg(2), 0) + 1 : arg(3);
     let room: u32 = arg(5);
     let utf8: u1 = arg(0) == 65001;
-    if utf8 == 0 && room == 0 { give(n); return; }
+    let page: u16 = page_of(arg(0));
+    if utf8 == 0 && page != 932 && room == 0 { give(n); return; }
     for i: u32 in 0..1024 {
       if k[0] >= n { give(k[1]); return; }
       if room != 0 && k[1] >= room { fail(0, ERR_SMALL); return; }
       var c: u32 = g8(arg(2) + k[0]);
+      if utf8 == 0 {
+        c = zext(letter_at(page, arg(2) + k[0], n - k[0]), 32);
+        // What is no character of the page stands as a middle dot, or as U+F8F0 to U+F8F3. A program may ask to have none of it instead (flag 8).
+        if page == 932 && arg(1)[3] == 1 && ((c == 0x30FB && (g8(arg(2) + k[0]) != 0x81 || g8(arg(2) + k[0] + 1) != 0x45)) || c[15:2] == 0x3E3C) {
+          if room != 0 && (c != 0x30FB || letter_n(page, arg(2) + k[0], n - k[0]) == 2) { p16(arg(4) + (k[1] << 1), c); }
+          fail(0, 1113);
+          return;
+        }
+        k[0] = k[0] + letter_n(page, arg(2) + k[0], n - k[0]) - 1;
+      }
       k[0] = k[0] + 1;
       if utf8 == 0 {
-        c = zext(from_ansi(c[7:0]), 32);
       } else if c >= 0xC0 {
         let more: u32 = c >= 0xF0 ? 3 : (c >= 0xE0 ? 2 : 1);
         c = c & (32'h3F >> more[2:0]);
@@ -99,18 +116,22 @@ extend windows_pc {
     let n: u32 = arg(3) == NEVER ? length_of(arg(2), 1) + 1 : arg(3);
     let room: u32 = arg(5);
     let utf8: u1 = arg(0) == 65001;
+    let page: u16 = page_of(arg(0));
     if step == 0 { p32_if(arg(7), 0); next(); }
-    if utf8 == 0 && room == 0 { give(n); return; }
+    if utf8 == 0 && page != 932 && room == 0 { give(n); return; }
     for i: u32 in 0..1024 {
       if k[0] >= n { give(k[1]); return; }
       let c: u16 = g16(arg(2) + (k[0] << 1))[15:0];
       k[0] = k[0] + 1;
-      let bytes: u32 = utf8 == 0 || c < 0x80 ? 1 : (c < 0x800 ? 2 : 3);
+      let d: u16 = utf8 == 1 ? c : to_page(page, c);
+      let bytes: u32 = utf8 == 0 ? (d > 0xFF ? 2 : 1) : (c < 0x80 ? 1 : (c < 0x800 ? 2 : 3));
       if room != 0 {
         let p: u32 = arg(4) + k[1];
         if k[1] + bytes > room { fail(0, ERR_SMALL); return; }
-        if bytes == 1 {
-          let d: u8 = utf8 == 1 ? c[7:0] : to_ansi(c);
+        if utf8 == 0 && bytes == 2 {
+          p8(p, zext(d[15:8], 32));
+          p8(p + 1, zext(d[7:0], 32));
+        } else if bytes == 1 {
           let lost_it: u1 = d == 63 && c != 63;
           p8(p, lost_it == 1 && arg(6) != 0 ? g8(arg(6)) : zext(d, 32));
           if lost_it == 1 { p32_if(arg(7), 1); }
@@ -126,11 +147,14 @@ extend windows_pc {
       k[1] = k[1] + bytes;
     }
   }
+  proc kinds_known(which: u32) { if which == 1 || which == 2 || which == 4 { give(1); } else { fail(0, ERR_FLAGS); } }
   proc text_kinds(which: u32, p: u32, n: u32, to: u32, w: u1) {
+    var q: u32 = 0;
     for i: u32 in 0..65536 {
-      if i >= n { return; }
-      let c: u16 = w == 1 ? g16(p + (i << 1))[15:0] : ansi_at(p + i);
-      p16(to + (i << 1), which == 1 ? char_kind(c) : (which == 2 ? (char_kind(c)[8] == 1 ? 1 : 0) : 0));
+      if q >= n { return; }
+      let c: u16 = w == 1 ? g16(p + (q << 1))[15:0] : letter_at(ansi_page(), p + q, n - q);
+      q = q + (w == 1 ? 1 : letter_n(ansi_page(), p + q, n - q));
+      p16(to + (i << 1), which == 1 ? char_kind(c) : (which == 2 ? (char_kind(c)[8] == 1 ? 1 : 0) : (which == 4 ? char_more(c) : 0)));
     }
   }
   proc map_text() {
@@ -138,17 +162,23 @@ extend windows_pc {
     let how: u32 = arg(1);
     if arg(5) == 0 { give(how[10] == 1 ? n * 2 + 6 : n); return; }
     if how[10] == 1 {                  // a key to put texts in order with
-      for i: u32 in 0..1024 { if i < n && i * 2 + 2 < arg(5) { p16(arg(4) + (i << 1), zext(rank(char_at(arg(2), i)), 32) + 0x101); } }
+      var q: u32 = 0;
+      for i: u32 in 0..1024 { if q < n && i * 2 + 2 < arg(5) { p16(arg(4) + (i << 1), zext(rank(char_at(arg(2), q)), 32) + 0x101); q = q + units_at(arg(2), q); } }
       give(n * 2 + 6);
       return;
     }
     if arg(5) < n { fail(0, ERR_SMALL); return; }
+    var q: u32 = 0;
     for i: u32 in 0..65536 {
-      if i >= n { give(n); return; }
-      var c: u16 = wide == 1 ? char_at(arg(2), i) : ansi_at(arg(2) + i);
+      if q >= n { give(n); return; }
+      var c: u16 = char_at(arg(2), q);
+      let by: u32 = units_at(arg(2), q);
       if how[8] == 1 { c = lower(c); }
       if how[9] == 1 { c = upper(c); }
-      store_char(arg(4), i, c);
+      if how[20] == 1 && ((c >= 0x30A1 && c <= 0x30F6) || c == 0x30FD || c == 0x30FE) { c = c - 0x60; }          // from katakana to hiragana, and back
+      if how[21] == 1 && ((c >= 0x3041 && c <= 0x3096) || c == 0x309D || c == 0x309E) { c = c + 0x60; }
+      store_char(arg(4), q, c);
+      q = q + by;
     }
   }
   // The answers about the United States' language that programs ask for.
@@ -169,6 +199,7 @@ extend windows_pc {
     "1", 0
   ];
   proc locale_text(what: u32) {        // got: whether there is such an answer
+    if spoken == JAPANESE { tn[0] = 0; japan_text(0, what); return; }
     var a: u32 = 0;
     tn[0] = 0;
     got = 1;
@@ -195,49 +226,52 @@ extend windows_pc {
 
   proc text_call() {
     match call {
-      GetACP => { give(1252); }
-      GetOEMCP => { give(437); }
+      GetACP => { give(zext(ansi_page(), 32)); }
+      GetOEMCP => { give(zext(oem_page(), 32)); }
       GetCPInfo => {
-        p32(arg(1), arg(0) == 65001 ? 4 : 1);
+        let pairs: u1 = page_of(arg(0)) == 932;
+        p32(arg(1), arg(0) == 65001 ? 4 : (pairs == 1 ? 2 : 1));
         for i: u32 in 0..4 { p32(arg(1) + 4 + (i << 2), i == 0 ? 63 : 0); }
+        if pairs == 1 { p32(arg(1) + 6, 0xFCE09F81); }
         give(1);
       }
-      IsValidCodePage => { give(arg(0) == 1252 || arg(0) == 437 || arg(0) == 65001 || arg(0) < 2 ? 1 : 0); }
-      IsDBCSLeadByte | IsDBCSLeadByteEx => { give(0); }
+      IsValidCodePage => { give(arg(0) == 1252 || arg(0) == 437 || arg(0) == 932 || arg(0) == 65001 || arg(0) < 2 ? 1 : 0); }
+      IsDBCSLeadByte => { give(zext(leads(ansi_page(), arg(0) & 0xFF), 32)); }
+      IsDBCSLeadByteEx => { give(zext(leads(page_of(arg(0)), arg(1) & 0xFF), 32)); }
       MultiByteToWideChar => { to_wide(); }
       WideCharToMultiByte => { from_wide(); }
-      GetStringTypeW => { text_kinds(arg(0), arg(1), arg(2) == NEVER ? length_of(arg(1), 1) + 1 : arg(2), arg(3), 1); give(1); }
-      GetStringTypeA => { text_kinds(arg(1), arg(2), arg(3) == NEVER ? length_of(arg(2), 0) + 1 : arg(3), arg(4), 0); give(1); }
-      GetStringTypeEx => { text_kinds(arg(1), arg(2), arg(3) == NEVER ? length_of(arg(2), wide) + 1 : arg(3), arg(4), wide); give(1); }
+      GetStringTypeW => { text_kinds(arg(0), arg(1), arg(2) == NEVER ? length_of(arg(1), 1) + 1 : arg(2), arg(3), 1); kinds_known(arg(0)); }
+      GetStringTypeA => { text_kinds(arg(1), arg(2), arg(3) == NEVER ? length_of(arg(2), 0) + 1 : arg(3), arg(4), 0); kinds_known(arg(1)); }
+      GetStringTypeEx => { text_kinds(arg(1), arg(2), arg(3) == NEVER ? length_of(arg(2), wide) + 1 : arg(3), arg(4), wide); kinds_known(arg(1)); }
       LCMapString => { map_text(); }
       CompareString => {
         load_text_n(0, arg(2), arg(3), wide);
         load_text_n(1, arg(4), arg(5), wide);
         give(zext(compare_texts(0, 1, arg(1)[0]), 32));
       }
-      GetUserDefaultLCID | GetSystemDefaultLCID | GetUserDefaultLangID | GetSystemDefaultLangID | GetThreadLocale | GetUserDefaultUILanguage => { give(0x409); }
+      GetUserDefaultLCID | GetSystemDefaultLCID | GetUserDefaultLangID | GetSystemDefaultLangID | GetThreadLocale | GetUserDefaultUILanguage => { give(zext(language, 32)); }
       SetThreadLocale | IsValidLocale | EnumSystemLocales => { give(1); }
       GetLocaleInfo => {
+        spoken = language_of(arg(0));
         locale_text(arg(1) & 0xFFFF);
         if got == 0 { fail(0, ERR_FLAGS); return; }
         if arg(1)[29] == 1 {
           // The numbers of languages are written with sixteen digits.
-          p32(arg(2), arg(1)[7:0] == 1 || arg(1)[7:0] == 9 ? 0x409 : number_of(0));
+          p32(arg(2), arg(1)[7:0] == 1 || arg(1)[7:0] == 9 ? zext(spoken, 32) : number_of(0));
           give(wide == 1 ? 2 : 4);
           return;
         }
-        if arg(3) != 0 && arg(3) <= tn[0] { fail(0, ERR_SMALL); return; }
+        if arg(3) != 0 && arg(3) <= given_n(0) { fail(0, ERR_SMALL); return; }
         if arg(3) != 0 { store_text(0, arg(2), arg(3), wide); }
-        give(tn[0] + 1);
+        give(given_n(0) + 1);
       }
       lstrlen | lstrlenPlain => { give(arg(0) == 0 ? 0 : length_of(arg(0), wide)); }
       lstrcpy | lstrcpyn | lstrcat | lstrcpyPlain | lstrcpynPlain | lstrcatPlain => {
         let from: u32 = call == lstrcat || call == lstrcatPlain ? length_of(arg(0), wide) : 0;
         let room: u32 = call == lstrcpyn || call == lstrcpynPlain ? arg(2) : NEVER;
         for i: u32 in 0..65536 {
-          let c: u16 = i + 1 >= room ? 0 : char_at(arg(1), i);
-          let p: u32 = arg(0) + (from + i) * char_n();
-          if wide == 1 { p16(p, zext(c, 32)); } else { p8(p, zext(c, 32)); }
+          let c: u32 = i + 1 >= room ? 0 : char_raw(arg(1), i);
+          put_raw(arg(0), from + i, c);
           if c == 0 { give(arg(0)); return; }
         }
         give(arg(0));
@@ -294,11 +328,11 @@ extend windows_pc {
         if arg(0)[8] == 1 {
           take_block((tn[0] + 1) * 2);
           p32(arg(4), got);
-          store_text(0, got, tn[0] + 1, wide);
+          store_text(0, got, given_n(0) + 1, wide);
         } else {
           store_text(0, arg(4), arg(5), wide);
         }
-        give(tn[0]);
+        give(given_n(0));
       }
       GlobalAddAtom | AddAtom => { load_text(0, arg(0), wide); make_atom(0); give(got); }
       GlobalFindAtom | FindAtom => { load_text(0, arg(0), wide); find_atom(text_sum(0)); if got == 0 { fail(0, ERR_NO_FILE); } else { give(got); } }
@@ -308,7 +342,7 @@ extend windows_pc {
         if i >= atoms_n || arg(0)[31:16] != 0 { fail(0, ERR_HANDLE); return; }
         load_text(0, atom_text[i], 1);
         store_text(0, arg(1), arg(2), wide);
-        give(arg(2) == 0 ? 0 : min(tn[0], arg(2) - 1));
+        give(arg(2) == 0 ? 0 : min(given_n(0), arg(2) - 1));
       }
       GetProcessVersion => { let h_n: u32 = header(m_base[0]); give((g16(h_n + 72) << 16) | g16(h_n + 74)); }
       VirtualLock | VirtualUnlock | FlushInstructionCache | EnumCalendarInfo => { give(1); }

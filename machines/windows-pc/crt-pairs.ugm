@@ -1,0 +1,181 @@
+// The library msvcrt, continued: its functions for texts in which a character has one byte or two. On a computer of a country whose
+// letters all fit in a byte they do what the plain functions do (crt.ugm); here is what they do in Japanese, in code page 932.
+
+extend windows_pc {
+  // The character at p, with the first of two bytes in the higher bits; a first byte with nothing after it is the end, as 0 is.
+  fn pair_at(p: u32) -> u32 { let c: u32 = g8(p); return leads(932, c) == 0 ? c : (g8(p + 1) == 0 ? 0 : (c << 8) | g8(p + 1)); }
+  fn pair_n(c: u32) -> u32 { return c > 0xFF ? 2 : 1; }
+  proc put_pair(p: u32, c: u32) { if c > 0xFF { p8(p, c >> 8); p8(p + 1, c & 0xFF); } else { p8(p, c); } }
+  fn pair_lower(c: u32) -> u32 { return c < 0x100 ? c_lower(c) : (c >= 0x8260 && c <= 0x8279 ? c + 0x21 : c); }        // the wide letters A to Z
+  fn pair_upper(c: u32) -> u32 { return c < 0x100 ? c_upper(c) : (c >= 0x8281 && c <= 0x829A ? c - 0x21 : c); }
+  // The first difference among n characters, or n bytes.
+  fn pair_difference(p: u32, q: u32, n: u32, bytes: u1, any_case: u1) -> u32 {
+    var a: u32 = p;
+    var b: u32 = q;
+    var left: u32 = n;
+    for i: u32 in 0..TEXT_MOST {
+      if left == 0 { return 0; }
+      // Of a pair that only half belongs to the n bytes, nothing is compared: the text ends there.
+      let c: u32 = bytes == 1 && left < pair_n(pair_at(a)) ? 0 : pair_at(a);
+      let d: u32 = bytes == 1 && left < pair_n(pair_at(b)) ? 0 : pair_at(b);
+      let e: u32 = any_case == 1 ? pair_lower(c) : c;
+      let f: u32 = any_case == 1 ? pair_lower(d) : d;
+      if e != f { return e < f ? NEVER : 1; }
+      if c == 0 { return 0; }
+      a = a + pair_n(c);
+      b = b + pair_n(d);
+      left = bytes == 0 ? left - 1 : (left > pair_n(c) ? left - pair_n(c) : 0);
+    }
+    return 0;
+  }
+  // How many bytes the characters from p on take that are all in the text at q, or (inside 0) all not in it.
+  fn pair_span(p: u32, q: u32, inside: u1) -> u32 {
+    var a: u32 = p;
+    for i: u32 in 0..TEXT_MOST {
+      let c: u32 = pair_at(a);
+      if c == 0 || has_pair(q, c) != inside { return a - p; }
+      a = a + pair_n(c);
+    }
+    return 0;
+  }
+  fn has_pair(p: u32, c: u32) -> u1 {
+    var a: u32 = p;
+    for i: u32 in 0..TEXT_MOST {
+      let d: u32 = pair_at(a);
+      if d == 0 { return 0; }
+      if d == c { return 1; }
+      a = a + pair_n(d);
+    }
+    return 0;
+  }
+  // How many bytes from p on are whole characters, at most n characters or n bytes.
+  fn pair_bytes(p: u32, n: u32, bytes: u1) -> u32 {
+    var a: u32 = p;
+    for i: u32 in 0..TEXT_MOST {
+      let c: u32 = pair_at(a);
+      if c == 0 || (bytes == 1 ? a + pair_n(c) - p > n : i >= n) { return a - p; }
+      a = a + pair_n(c);
+    }
+    return 0;
+  }
+  proc turn_pairs(p: u32) {
+    var a: u32 = p;
+    for i: u32 in 0..TEXT_MOST {
+      let c: u32 = pair_at(a);
+      if c == 0 { return; }
+      if c > 0xFF { p8(a, c & 0xFF); p8(a + 1, c >> 8); }
+      a = a + pair_n(c);
+    }
+  }
+  proc crt_pair_call() {
+    let p: u32 = arg(0);
+    let q: u32 = arg(1);
+    let n: u32 = arg(2);
+    match call {
+      crt__mbschr | crt__mbsrchr => {
+        var a: u32 = p;
+        var found: u32 = 0;
+        for i: u32 in 0..TEXT_MOST {
+          let c: u32 = pair_at(a);
+          if c == (q & 0xFFFF) { found = a; if call == crt__mbschr { give(a); return; } }
+          if c == 0 { give(found); return; }
+          a = a + pair_n(c);
+        }
+      }
+      crt__mbsstr => {
+        let m: u32 = length_of(q, 0);
+        var a: u32 = p;
+        for i: u32 in 0..TEXT_MOST {
+          if difference(a, q, m, 0) == 0 { give(a); return; }
+          let c: u32 = pair_at(a);
+          if c == 0 { give(0); return; }
+          a = a + pair_n(c);
+        }
+      }
+      crt__mbscmp => { give(pair_difference(p, q, NEVER, 0, 0)); }
+      crt__mbsicmp => { give(pair_difference(p, q, NEVER, 0, 1)); }
+      crt__mbsnbcmp => { give(pair_difference(p, q, n, 1, 0)); }
+      crt__mbsncmp => { give(pair_difference(p, q, n, 0, 0)); }
+      crt__mbsnbicmp => { give(pair_difference(p, q, n, 1, 1)); }
+      crt__mbsnicmp => { give(pair_difference(p, q, n, 0, 1)); }
+      crt__mbsnbcpy | crt__mbsncpy => {
+        // What is left of the n is filled with 0.
+        let m: u32 = pair_bytes(q, n, call == crt__mbsnbcpy);
+        copy_text(p, q, m);
+        let most: u32 = call == crt__mbsnbcpy ? n : m + n - pair_count(q, m);
+        for i: u32 in 0..TEXT_MOST { if m + i >= most { give(p); return; } p8(p + m + i, 0); }
+      }
+      crt__mbsnbcat | crt__mbsncat => {
+        let end: u32 = p + length_of(p, 0);
+        let m: u32 = pair_bytes(q, n, call == crt__mbsnbcat);
+        copy_text(end, q, m);
+        p8(end + m, 0);
+        if (call == crt__mbsnbcat ? m : pair_count(q, m)) < n { p8(end + m + 1, 0); }       // a text that ends before the n gives a second 0
+        give(p);
+      }
+      crt__mbslwr | crt__mbsupr => {
+        var a: u32 = p;
+        for i: u32 in 0..TEXT_MOST {
+          let c: u32 = pair_at(a);
+          if c == 0 { give(p); return; }
+          put_pair(a, call == crt__mbslwr ? pair_lower(c) : pair_upper(c));
+          a = a + pair_n(c);
+        }
+      }
+      crt__mbstok => {
+        var a: u32 = p != 0 ? p : token_at[thread];
+        if a == 0 { give(0); return; }
+        a = a + pair_span(a, q, 1);
+        let none: u1 = pair_at(a) == 0;
+        var e: u32 = a + pair_span(a, q, 0);
+        let c: u32 = pair_at(e);
+        if c != 0 { for i: u32 in 0..2 { if i < pair_n(c) { p8(e + i, 0); } } e = e + pair_n(c); }
+        token_at[thread] = e;
+        give(none == 1 ? 0 : a);
+      }
+      crt__mbsrev => {
+        // All bytes the other way round, after the two of each character changed places.
+        let m: u32 = pair_bytes(p, NEVER, 0);
+        turn_pairs(p);
+        for i: u32 in 0..TEXT_MOST {
+          if i >= m >> 1 { give(p); return; }
+          let c: u32 = g8(p + i);
+          p8(p + i, g8(p + m - 1 - i));
+          p8(p + m - 1 - i, c);
+        }
+      }
+      crt__mbspbrk => { let i: u32 = pair_span(p, q, 0); give(pair_at(p + i) == 0 ? 0 : p + i); }
+      crt__mbsspn => { give(pair_span(p, q, 1)); }
+      crt__mbscspn => { give(pair_span(p, q, 0)); }
+      crt__mbslen => { give(pair_count(p, NEVER)); }
+      crt__mbctoupper => { give(pair_upper(p)); }
+      crt__mbctolower => { give(pair_lower(p)); }
+      _ => {
+        // The kinds of a character: for one byte the plain function's; of those with two, by the character that it is.
+        let c: u16 = from_page(932, p[15:0]);
+        let kind: u32 = p < 0x100 ? (p < 0x80 ? char_kind(p[15:0]) : (p > 0xA5 && p < 0xE0 ? 0x100 : 0)) : char_kind(c);
+        var what: u32 = 0;
+        match call {
+          crt__ismbcdigit => { what = 0x4; }
+          crt__ismbcspace => { what = 0x8; }
+          crt__ismbcalpha => { what = 0x103; }
+          crt__ismbcalnum => { what = 0x107; }
+          crt__ismbcupper => { what = 0x1; }
+          crt__ismbclower => { what = 0x2; }
+          crt__ismbcprint => { what = 0x157; }
+          _ => { what = 0x10; }
+        }
+        give(kind & what);
+      }
+    }
+  }
+  fn pair_count(p: u32, bytes: u32) -> u32 {   // the characters of a text, or of its first bytes
+    var a: u32 = p;
+    for i: u32 in 0..TEXT_MOST {
+      let c: u32 = pair_at(a);
+      if c == 0 || a - p >= bytes { return i; }
+      a = a + pair_n(c);
+    }
+    return 0;
+  }
+}

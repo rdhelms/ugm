@@ -221,7 +221,7 @@ extend windows_pc {
     if folder_n1 == 0 {
       if f_kind[f][0] == 1 { mode = 0x8124; }
       let e: u32 = f_name[f] + zext(f_name_n[f], 32) - 4;
-      let word: u32 = cat(upper8(names[e]), upper8(names[e + 1]), upper8(names[e + 2]), upper8(names[e + 3]));
+      let word: u32 = cat(upper(names[e])[7:0], upper(names[e + 1])[7:0], upper(names[e + 2])[7:0], upper(names[e + 3])[7:0]);
       if word == 0x2E455845 || word == 0x2E434F4D || word == 0x2E424154 || word == 0x2E434D44 { mode = mode | 0x49; }
       p32(p + 20, f_size[f]);
     }
@@ -553,12 +553,12 @@ extend windows_pc {
           for i: u32 in 0..256 { if i + 1 < folder_n { add_char(0, zext(folder[i], 16)); } }
         }
         if to == 0 {
-          room = call == crt__fullpath ? 260 : max(room, tn[0] + 1);
+          room = call == crt__fullpath ? 260 : max(room, given_n(0) + 1);
           take_block(room * char_n());
           to = got;
           if to == 0 { give(0); return; }
         }
-        if tn[0] >= room { wrong(0, E_RANGE); return; }
+        if given_n(0) >= room { wrong(0, E_RANGE); return; }
         store_text(0, to, room, wide);
         give(to);
       }

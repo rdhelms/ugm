@@ -256,9 +256,94 @@ extend windows_pc {
         rq = 0;
         fault_at = a;
       }
-    } else if turn_due == 1 && fin == 1 && bt == 0 {
-      doing = CHOOSE;
+    } else if fin == 1 && bt == 0 {
+      if turn_due == 1 { doing = CHOOSE; }
+      else { watch_loop(); }
     }
+  }
+
+  // Old programs wait for a timer or for another thread in a loop that reads a place in memory until it changes. When the processor comes
+  // back to an instruction with the same registers, and all that the loop does is to read, it will do the same until something else
+  // changes the memory, which happens no sooner than in the next millisecond: until then the computer rests.
+  reg idle_left: u6;           // in the last WATCHED ticks of every 64 it is watched whether the processor comes back to:
+  const WATCHED: u6 = 16;
+  reg idle_ip: u32;
+  reg idle_flags: u32;
+  mem idle_r: u32[8];
+  reg idle_back: u1;           // it did
+  reg idle_low: u32;           // the first and the last instruction before which a tick ended meanwhile
+  reg idle_high: u32;
+  proc watch_loop() {
+    idle_left = idle_left - 1;
+    if idle_left > WATCHED { return; }
+    if idle_left == WATCHED {
+      idle_ip = ip;
+      idle_low = ip;
+      idle_high = ip;
+      idle_back = 0;
+      idle_flags = flags;
+      for i: u4 in 0..8 { idle_r[i[2:0]] = r[i[2:0]]; }
+      return;
+    }
+    idle_low = min(idle_low, ip);
+    idle_high = max(idle_high, ip);
+    if idle_back == 0 && ip == idle_ip && flags == idle_flags {
+      idle_back = 1;
+      for i: u4 in 0..8 { if idle_r[i[2:0]] != r[i[2:0]] { idle_back = 0; } }
+    }
+    if idle_left == 0 && idle_back == 1 { look_for_rest(); }
+  }
+  proc look_for_rest() {
+    // From there to a jump back, and from where it leads to there, must be instructions that only read, and all the ticks must have
+    // ended among them.
+    var spot: u32 = idle_ip;
+    var jumped: u1 = 0;
+    for i: u32 in 0..16 {
+      let opcode: u32 = g8(spot);
+      if (opcode >> 4) == 7 || opcode == 0xEB {
+        let to: u32 = spot + 2 + sext(g8(spot + 1)[7:0], 32);
+        if jumped == 1 || to > idle_low || spot < idle_high { return; }
+        jumped = 1;
+        spot = to;
+      } else {
+        let n: u32 = reads_only(spot);
+        if n == 0 { return; }
+        spot = spot + n;
+      }
+      if jumped == 1 && spot == idle_ip { rest_n = (TICKS_MS - ms_ticks)[15:0]; idle_left = WATCHED + 1; return; }
+    }
+  }
+  // How many bytes the instruction at p has when it changes no memory and does not jump; 0 when it may, or is of a kind that such
+  // loops do not need.
+  fn reads_only(p: u32) -> u32 {
+    let short: u32 = g8(p) == 0x66 ? 1 : 0;                    // operands of 16 bits
+    var spot: u32 = p + short;
+    let word: u32 = short == 1 ? 2 : 4;
+    var opcode: u32 = g8(spot);
+    if opcode == 0x90 { return spot + 1 - p; }
+    if (opcode < 0x40 && (opcode & 7) == 4) || opcode == 0xA8 { return spot + 2 - p; }
+    if (opcode < 0x40 && (opcode & 7) == 5) || opcode == 0xA9 { return spot + 1 + word - p; }
+    if opcode == 0xA0 || opcode == 0xA1 { return spot + 5 - p; }
+    let long: u1 = opcode == 0x0F;
+    if long == 1 { spot = spot + 1; opcode = g8(spot); }
+    let form: u32 = g8(spot + 1);
+    let reg_n: u32 = (form >> 3) & 7;
+    let on_register: u1 = form >= 0xC0;
+    var more: u32 = 0;                                         // bytes of a number at its end
+    if long == 1 { if (opcode & 0xF6) != 0xB6 { return 0; } }       // MOVZX, MOVSX
+    else if opcode < 0x40 && (opcode & 7) < 4 { if (opcode & 2) == 0 && (opcode >> 3) != 7 && on_register == 0 { return 0; } }
+    else if opcode == 0x80 || opcode == 0x81 || opcode == 0x83 { if reg_n != 7 && on_register == 0 { return 0; } more = opcode == 0x81 ? word : 1; }
+    else if opcode == 0xF6 || opcode == 0xF7 { if reg_n > 1 { return 0; } more = opcode == 0xF7 ? word : 1; }
+    else if opcode == 0x88 || opcode == 0x89 { if on_register == 0 { return 0; } }
+    else if opcode != 0x84 && opcode != 0x85 && opcode != 0x8A && opcode != 0x8B { return 0; }
+    spot = spot + 2;
+    if on_register == 0 {
+      let mode: u32 = form >> 6;
+      var base: u32 = form & 7;
+      if base == 4 { base = g8(spot) & 7; spot = spot + 1; }
+      if mode == 1 { spot = spot + 1; } else if mode == 2 || base == 5 { spot = spot + 4; }
+    }
+    return spot + more - p;
   }
 
   // ----- threads ----------------------------------------------------------------------------------------------------

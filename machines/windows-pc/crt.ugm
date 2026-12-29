@@ -19,9 +19,10 @@ extend windows_pc {
   const CRT_CODE: u32 = CRT + 0x1000;          // crt-reals.ugm
   const CRT_FAULTS: u32 = CRT + 0x2000;        // _sys_errlist, and its texts
   const CRT_LANGUAGE: u32 = CRT_FAULTS + 0x480;       // its name, in 32 bytes, and in characters of 16 bits
-  const LANGUAGE_N: u32 = 26;
-  const LANGUAGE: u8[LANGUAGE_N] = ["English_United States.1252"];
-  reg own_language: u1;
+  const ENGLISH_N: u32 = 26;
+  const ENGLISH_NAME: u8[ENGLISH_N] = ["English_United States.1252"];
+  const JAPANESE_NAME: u8[ENGLISH_N] = ["Japanese_Japan.932       ", 0];
+  reg own_page: u16;                   // the code page of the language that the program chose, or 0: "C"
   mem api_place: u32[APIS];                        // the address of a function, or of what is no function; 0: its gate
 
   const FIRST_WIDE_PAIR: u16 = crt_strlen;     // from here on each function is followed by the one for characters of 16 bits,
@@ -36,6 +37,7 @@ extend windows_pc {
   reg every_letter: u1;                        // the functions of characters of several bytes know all letters of code page 1252
   proc crt_call() {
     every_letter = call - END_WIDE_PAIR < SAME_N;
+    if every_letter == 1 && pairs_page == 932 && call != crt__mbscpy && call != crt__mbscat && call != crt__mbsdup && call != crt__strcmpi { crt_pair_call(); return; }
     if every_letter == 1 { call = SAME[call - END_WIDE_PAIR]; }
     if call < END_WIDE_PAIR && (call - FIRST_WIDE_PAIR)[0] == 1 {
       call = call - 1;
@@ -170,10 +172,28 @@ extend windows_pc {
     for i: u32 in 0..10 { p32(CRT_LCONV + (i << 2), i == 0 ? CRT_LCONV + 56 : CRT_LCONV + 51); }
     p32(CRT_LCONV + 40, 0x7F7F7F7F);
     p32(CRT_LCONV + 44, 0x7F7F7F7F);
-    for i: u32 in 0..LANGUAGE_N { p8(CRT_LANGUAGE + i, zext(LANGUAGE[i], 32)); p16(CRT_LANGUAGE + 32 + (i << 1), zext(LANGUAGE[i], 32)); }
+    pairs_page = ansi_page() == 932 ? 932 : 0;
+    write_pairs();
     own_room(ENVIRON_N * 8);
     environ_at = got;
     write_environ();
+  }
+  // What a byte can be in the texts of the _mbs… functions, from the second place on (the first is for the end of a file): the first of
+  // two, 4; the second, 8; and of the bytes alone, a sign, 1, or a letter of Japanese, 2.
+  reg pairs_page: u16;                 // 932, or 0: no character has two bytes
+  proc write_pairs() {
+    for i: u32 in 0..256 {
+      let second: u1 = i >= 0x40 && i <= 0xFC && i != 0x7F;
+      let of: u32 = (leads(932, i) == 1 ? 4 : 0) | (second == 1 ? 8 : 0) | (i == 0xA0 || i == 0xA6 || (i > 0xA6 && i < 0xE0) ? 2 : (i > 0xA0 && i < 0xA6 ? 1 : 0));
+      p8(CRT_MBCTYPE + 1 + i, pairs_page == 932 ? of : 0);
+    }
+  }
+  proc write_language() {              // the name of the language that the program chose
+    for i: u32 in 0..ENGLISH_N {
+      let c: u32 = own_page != 932 ? zext(ENGLISH_NAME[i], 32) : (i < 18 ? zext(JAPANESE_NAME[i], 32) : 0);
+      p8(CRT_LANGUAGE + i, c);
+      p16(CRT_LANGUAGE + 32 + (i << 1), c);
+    }
   }
   // The program's settings, as the list of texts that C has them in, with 8 bits a character and with 16.
   const ENVIRON_N: u32 = 64;
@@ -182,7 +202,7 @@ extend windows_pc {
     var n: u32 = 0;
     for i: u32 in 0..SETTINGS_N {
       let c: u16 = settings[i];
-      p8(settings_at + i, zext(to_ansi(c), 32));
+      p8(settings_at + i, zext(to_page(1252, c), 32));
       p16(settings_w + (i << 1), zext(c, 32));
       if c != 0 && n < ENVIRON_N - 1 && (i == 0 || settings[i - 1] == 0) {
         p32(environ_at + (n << 2), settings_at + i);
@@ -236,14 +256,20 @@ extend windows_pc {
       crt_perror => { give(0); }
       crt_asctime | crt_ctime | crt_strftime | crt__strdate | crt__strtime => { crt_time_call(); }
       crt_setlocale => {
-        // The languages are "C" and the computer's own, "", which is that of the United States. Both have the characters of "C" here.
+        // The languages are "C", that of the United States and Japanese; "" is the computer's own. The first two have the same characters here.
         if arg(1) != 0 {
           load_text(0, arg(1), wide);
-          let own: u1 = tn[0] == 0 || (tn[0] > 6 && upper(t[0]) == 69 && upper(t[1]) == 78 && upper(t[2]) == 71);
-          if own == 0 && !(tn[0] == 1 && t[0] == 67) { give(0); return; }
-          own_language = own;
+          let abc: u32 = zext(cat(upper(t[0])[7:0], upper(t[1])[7:0], upper(t[2])[7:0]), 32);
+          var page: u16 = 0;
+          if tn[0] == 0 { page = ansi_page(); }
+          else if (tn[0] > 6 && abc == 0x454E47) || (tn[0] == 5 && abc == 0x2E3132 && t[3] == 53 && t[4] == 50) { page = 1252; }
+          else if (tn[0] > 2 && (abc == 0x4A4150 || abc == 0x4A504E)) || (tn[0] == 4 && abc == 0x2E3933 && t[3] == 50) { page = 932; }
+          else if !(tn[0] == 1 && t[0] == 67) { give(0); return; }
+          own_page = page;
+          if page != 0 { write_language(); }
+          p32(word_at(crt___mb_cur_max), page == 932 ? 2 : 1);
         }
-        give(own_language == 0 ? CRT_LCONV + (wide == 1 ? 60 : 52) : CRT_LANGUAGE + (wide == 1 ? 32 : 0));
+        give(own_page == 0 ? CRT_LCONV + (wide == 1 ? 60 : 52) : CRT_LANGUAGE + (wide == 1 ? 32 : 0));
       }
       crt___getmainargs => {
         p32(arg(0), 1);
@@ -489,7 +515,7 @@ extend windows_pc {
       crt__sleep => { if step == 0 { wait(0, time_after(p), 1); } else { give(0); } }
       crt_localeconv => { give(CRT_LCONV); }
       crt___lconv_init => { give(0); }
-      crt____mb_cur_max_func => { give(1); }
+      crt____mb_cur_max_func => { give(g32(word_at(crt___mb_cur_max))); }
       crt_strerror | crt__strerror => { give(g32(CRT_FAULTS + (min(call == crt_strerror ? p : g32(errno_at()), FAULTS_N) << 2))); }
       _ => { give(NEVER); }
     }
