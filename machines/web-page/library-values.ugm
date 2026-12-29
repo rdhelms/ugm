@@ -1,7 +1,7 @@
 // Of the part of a web page that is written in JavaScript: what programs calculate and draw with: events, colours, bitmaps, matrices and fonts.
 
 extend web_page {
-  const LIBRARY_VALUES_BYTES: u32 = 38114;
+  const LIBRARY_VALUES_BYTES: u32 = 38243;
   const LIBRARY_VALUES: u8[LIBRARY_VALUES_BYTES] = [
     "(function (tools) {", 10,
     "  const { world, print, methods, constants, wrong, errorReport, later, runJobs } = tools;", 10,
@@ -405,7 +405,10 @@ extend web_page {
     "  const numbersRow = v => rowOf(v.buffer);", 10,
     "  function newBitmap(w, h) {", 10,
     "    if (w * h > 16777216) return null;", 10,
-    "    const buffer = new ArrayBuffer((w * h * 4 + 7 & ~7) || 8), row = rowOf(buffer);", 10,
+    "    let buffer;", 10,
+    "    const n = (w * h * 4 + 7 & ~7) || 8;", 10,
+    "    try { buffer = new ArrayBuffer(n); } catch { letDotsGo(0); try { buffer = new ArrayBuffer(n); } catch { return null; } }", 10,
+    "    const row = rowOf(buffer);", 10,
     "    return { w, h, buffer, row, at: %ask(36, row), changed: 0 };", 10,
     "  }", 10,
     "  // The bitmap `b` of a canvas whose size was set: cleared, and another one when the size is another.", 10,

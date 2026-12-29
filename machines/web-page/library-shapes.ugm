@@ -1,7 +1,7 @@
 // Of the part of a web page that is written in JavaScript: pictures made of shapes (SVG).
 
 extend web_page {
-  const LIBRARY_SHAPES_BYTES: u32 = 26015;
+  const LIBRARY_SHAPES_BYTES: u32 = 26066;
   const LIBRARY_SHAPES: u8[LIBRARY_SHAPES_BYTES] = [
     "  // ----- pictures made of shapes (SVG 2), in a page and as files. Left out: masks, filters, markers, texts along a path,", 10,
     "  // movements, and that a group is mixed with what is behind it as a whole", 10,
@@ -415,6 +415,7 @@ extend web_page {
     "    if (!d) return null;", 10,
     "    const v = svgNumbers(svgAttribute(d, 'viewbox')), long = (name, i) => { const t = svgAttribute(d, name), m = /^\s*(\d+\.?\d*|\.\d+)([a-z]*)\s*$/i.exec(t || ''); return m ? m[2] ? lengthIn(+m[1], m[2], 16) : +m[1] : NaN; };", 10,
     "    let w = long('width'), h = long('height');", 10,
+    "    const sizeless = w !== w && h !== h;", 10,
     "    const r = v.length === 4 && v[2] > 0 && v[3] > 0 ? v[2] / v[3] : NaN;", 10,
     "    if (w !== w && h !== h) { w = r === r ? v[2] : 300; h = r === r ? v[3] : 150; } else if (w !== w) w = r === r ? h * r : 300; else if (h !== h) h = r === r ? w / r : 150;", 10,
     "    if (!(w > 0 && h > 0)) return { w: 0, h: 0, bitmap: newBitmap(1, 1), empty: true };", 10,
@@ -432,7 +433,7 @@ extend web_page {
     "      l.dw = wide; l.dh = high;", 10,
     "      return b.large = l;", 10,
     "    };", 10,
-    "    return { w: wide, h: high, bitmap: b, shapes: d };", 10,
+    "    return { w: wide, h: high, bitmap: b, shapes: d, sizeless };", 10,
     "  }", 10,
   ];
 }

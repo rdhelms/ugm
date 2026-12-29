@@ -19,15 +19,17 @@ import { OF_MOST, TESTS } from './web-page-canvas-tests.ts';
 const REVISION = '61c600e7c9397b4b131ca7b569105c50eb7f16aa';
 const FILES = `https://raw.githubusercontent.com/web-platform-tests/wpt/${REVISION}/`;
 // Letters for the text that a test writes in no font of its own.
-const LETTERS = 'https://src.fedoraproject.org/repo/pkgs/liberation-fonts/liberation-fonts-ttf-2.1.5.tar.gz/sha512/b9f178fae43c9214ba6de36c6da613fcf59bd98084058afaaa9151d00f2406942bc360430be0a8f35ea6b5529146eef371c7cf75bdd7910403d449254f943fed/liberation-fonts-ttf-2.1.5.tar.gz';
+export const LETTERS = 'https://src.fedoraproject.org/repo/pkgs/liberation-fonts/liberation-fonts-ttf-2.1.5.tar.gz/sha512/b9f178fae43c9214ba6de36c6da613fcf59bd98084058afaaa9151d00f2406942bc360430be0a8f35ea6b5529146eef371c7cf75bdd7910403d449254f943fed/liberation-fonts-ttf-2.1.5.tar.gz';
 
 const PAGE = [
   'deflate/inflate', 'png/png', 'jpeg/jpeg', 'mp3/mp3', 'fourier/fourier', 'vorbis/vorbis',
   ...['page', 'canvas', 'letters', 'sound'].map((f) => `web-page/${f}`),
-  ...['values', 'canvas', 'elements', 'styles', 'places', 'painting', 'files', 'shapes', 'page', 'sound', 'start'].map((f) => `web-page/library-${f}`),
+  ...['words', 'arithmetic', 'text', 'compile', 'looking', 'glsl'].map((f) => `glsl/${f}`),
+  ...['opengl-es', 'objects', 'pixels', 'frames', 'programs', 'draw', 'lay'].map((f) => `opengl-es/${f}`),
+  ...['values', 'canvas', 'elements', 'styles', 'places', 'painting', 'files', 'shapes', 'page', 'gl', 'sound', 'start'].map((f) => `web-page/library-${f}`),
 ];
-export async function webPageDesign(env: Pick<CheckEnv, 'text'>): Promise<Design> {
-  return elaborate(await Promise.all([...JAVASCRIPT, ...PAGE].map(async (f) => ({ file: `machines/${f}.ugm`, text: await env.text(`machines/${f}.ugm`) }))), 'web_page(MIB = 64)');
+export async function webPageDesign(env: Pick<CheckEnv, 'text'>, window = 0): Promise<Design> {
+  return elaborate(await Promise.all([...JAVASCRIPT, ...PAGE].map(async (f) => ({ file: `machines/${f}.ugm`, text: await env.text(`machines/${f}.ugm`) }))), `web_page(MIB = 64, WINDOW = ${window})`);
 }
 
 // Read in place of the suite's file for a browser's maker to fill in, which says nothing: the page writes its results to the console.

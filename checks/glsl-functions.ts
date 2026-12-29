@@ -115,7 +115,7 @@ export const hashOfLine = (line: string): string => numbersHash(new Uint32Array(
 
 // What machines/glsl gives for a case: the numbers, and the error if there is one.
 export async function onUgm(env: Pick<CheckEnv, 'text'>): Promise<(name: string) => { bits: Uint32Array; error: string }> {
-  const files = await Promise.all(['webassembly/float', ...['words', 'arithmetic', 'text', 'compile', 'glsl'].map((f) => `glsl/${f}`)]
+  const files = await Promise.all(['webassembly/float', ...['words', 'arithmetic', 'text', 'compile', 'looking', 'glsl'].map((f) => `glsl/${f}`)]
     .map(async (f) => ({ file: `machines/${f}.ugm`, text: await env.text(`machines/${f}.ugm`) })));
   const m = wasm(elaborate(files, 'glsl'));
   const [text, r, fixed, symbolWay, symbolAt] = ['text', 'r', 'fixed', 'symbol_way', 'symbol_at'].map((n) => m.memSlot(n));
