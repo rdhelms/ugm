@@ -9,7 +9,7 @@ const id = (n: number): string => `<0000000${n}-1234-5678-9abc-def012345678>`;
 const idBytes = (n: number): Uint8Array => joined(words(n), halves(0x1234, 0x5678), Uint8Array.of(0x9A, 0xBC, 0xDE, 0xF0, 0x12, 0x34, 0x56, 0x78));
 const text = (s: string): Uint8Array => new TextEncoder().encode(`xof 0302txt 0032\n${s}`);
 
-class Files {
+export class Files {
   readonly p: Program;
   readonly reader: There;
   constructor(p: Program) {
@@ -52,6 +52,7 @@ const PAIR = `template Pair { ${id(1)} WORD a; DWORD b; }\n`;
 const ALL = `template All { ${id(2)} WORD a; DWORD b; FLOAT c; DOUBLE d; CHAR e; UCHAR f; SWORD g; SDWORD h; STRING i; Pair j; }\n`;
 const LISTS = `template Row { ${id(3)} DWORD n; array DWORD v[n]; }\ntemplate Both { ${id(9)} DWORD a; FLOAT b; }\ntemplate Lists { ${id(4)} DWORD n; array Both pairs[n]; DWORD m; array Row rows[m]; array FLOAT f[2][3]; }\n`;
 const BOX = `template Box { ${id(5)} DWORD n; [...] }\ntemplate Shut { ${id(6)} DWORD n; }\ntemplate Few { ${id(7)} DWORD n; [Pair] }\n`;
+const REAL = `template Real { ${id(8)} FLOAT v; }`;
 const HERE = PAIR + ALL + LISTS + BOX;
 const token = (n: number, s: string): Uint8Array => joined(halves(n), words(s.length), new TextEncoder().encode(s));
 
@@ -74,11 +75,9 @@ const CASES: [string, (f: Files, p: Program) => void][] = [
     f.bytes(it, 4, 'c');
     f.bytes(it, 0, 'z');
   }],
-  ...['0.1', '-1.5', '3', '1e3', '-2.5E-2', '.5', '7.', '123456789.125', '0.000001', '+4.0', '1.5f', '0x10'].map((n): (typeof CASES)[number] => [`the number ${n}`, (f) => {
-    f.templates(`template Real { ${id(8)} FLOAT v; }`);
-    f.next(f.open(`Real { ${n}; }`));
-  }]),
-  ...['3', '-3', '4294967295', '3.7', '"1"', '0x10'].map((n): (typeof CASES)[number] => [`the whole number ${n}`, (f) => { f.templates(HERE); f.next(f.open(`Shut { ${n}; }`)); }]),
+  ...['1e3', '.5', '1.5f', '0x10', '5e', '1.#QNAN0'].map((n): (typeof CASES)[number] => [`what is no number: ${n}`, (f) => { f.templates(REAL); f.next(f.open(`Real { ${n}; }`)); }]),
+  ...['0.1', '-1.5', '3', '-2.5E-2', '7.', '-.5', '1.0e3', '2.5E+2', '123456789.125', '0.000001', '+4.0', '00012.5'].map((n): (typeof CASES)[number] => [`the number ${n}`, (f) => { f.templates(REAL); f.bytes(f.next(f.open(`Real { ${n}; }`)), 4); }]),
+  ...['3', '-3', '4294967295', '3.7'].map((n): (typeof CASES)[number] => [`the whole number ${n}`, (f) => { f.templates(HERE); f.bytes(f.next(f.open(`Shut { ${n}; }`)), 4); }]),
   ['numbers with a fraction', (f) => {
     f.templates(`template Reals { ${id(8)} DWORD n; array FLOAT v[n]; }`);
     f.bytes(f.next(f.open('Reals { 5; 0.1, -1.5, 3.0, 123456789.125, 0.000001; }')), 24);
@@ -117,7 +116,7 @@ const CASES: [string, (f: Files, p: Program) => void][] = [
   }],
   ['a template that is not there', (f) => { f.templates(HERE); const list = f.open('Shut { 1; }\nThing { 2; }\nShut { 3; }'); f.next(list); f.next(list); f.next(list); }],
   ['a file that breaks off', (f) => { f.templates(HERE); const list = f.open('Shut { 1; }\nLists { 1; 2;'); f.next(list); f.next(list); }],
-  ['a text where a number belongs', (f) => { f.templates(HERE); const list = f.open('Shut { "1"; }'); f.next(list); }],
+  ['a text where a number belongs', (f) => { f.templates(HERE); f.next(f.open('Shut { "1"; }')); }],
   ['notes and signs between', (f) => { f.templates(HERE); const list = f.open('// a note\nShut { # another\n 1; // more\n }\nPair{2;3;}\nPair {4,5;}'); f.bytes(f.next(list), 4); f.bytes(f.next(list), 6); f.bytes(f.next(list), 6); }],
   ['templates that the file has', (f) => { const list = f.open(`${HERE}Pair { 8; 9; }`); const it = f.next(list); f.bytes(it, 6); f.type(it); }],
   ['the binary form', (f) => {
@@ -136,4 +135,3 @@ export const MODELS: Sheet = {
     for (const [name, ask] of CASES) { ask(new Files(p), p); p.end(name); }
   },
 };
-export const MODELS_ALONE: Sheet[] = CASES.map(([name, ask]) => ({ name: `models ${name}`, make: (p) => { ask(new Files(p), p); p.end(name); } }));
