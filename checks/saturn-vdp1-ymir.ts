@@ -64,7 +64,7 @@ function caseOf(unit: number, k: number): { memory: Uint32Array; fill: number } 
 export const saturnVdp1: Comparison = {
   id: 'saturn-vdp1-ymir',
   machine: 'saturn-vdp1',
-  unit: 'kind of drawing',
+  unit: 'kind',
   units: KINDS.map(([name]) => name),
   cases: CASES,
   files: ['machines/saturn-vdp1/saturn-vdp1.ugm'],

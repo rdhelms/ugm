@@ -94,7 +94,7 @@ const caseOf = (unit: number, k: number): Case => KINDS[unit][1](sequence(1 + un
 export const scsp: Comparison = {
   id: 'scsp-ymir',
   machine: 'scsp',
-  unit: 'part of the chip',
+  unit: 'part',
   units: KINDS.map(([name]) => name),
   cases: CASES,
   files: ['machines/scsp/scsp.ugm'],

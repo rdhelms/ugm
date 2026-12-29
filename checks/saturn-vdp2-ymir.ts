@@ -266,7 +266,7 @@ function sceneOf(unit: number, k: number): Scene {
 export const saturnVdp2: Comparison = {
   id: 'saturn-vdp2-ymir',
   machine: 'saturn-vdp2',
-  unit: 'kind of picture',
+  unit: 'kind',
   units: KINDS.map(([name]) => name),
   cases: CASES,
   files: ['machines/saturn-vdp2/saturn-vdp2.ugm'],

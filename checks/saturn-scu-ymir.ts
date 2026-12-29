@@ -141,7 +141,7 @@ const caseOf = (unit: number, k: number): Case => KINDS[unit][1](sequence(1 + un
 export const saturnScu: Comparison = {
   id: 'saturn-scu-ymir',
   machine: 'saturn-scu',
-  unit: 'kind of program or move',
+  unit: 'kind',
   units: KINDS.map(([name]) => name),
   cases: CASES,
   files: ['machines/saturn-scu/saturn-scu.ugm', 'machines/saturn-scu/dsp.ugm'],
