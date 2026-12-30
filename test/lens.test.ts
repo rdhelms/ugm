@@ -5,7 +5,7 @@ import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { applyMod, decode, elaborate, encode, encodePart, fingerprint, fix, generate, MOD_FORMAT, noteName, noteOf, parseLenses, placedBy, targetBytes, targetKey, valueAt, withValueAt, type Layout, type Lens, type Lenses, type Mod } from '../src/index.ts';
+import { applyMod, decode, elaborate, encode, encodePart, fingerprint, fix, generate, MOD_FORMAT, nameIn, noteName, noteOf, parseLenses, placedBy, sentenceOf, targetBytes, targetKey, valueAt, withValueAt, type Layout, type Lens, type Lenses, type Mod } from '../src/index.ts';
 import { inline, machineSources, root } from './load.ts';
 
 // xorshift32: the same inputs on every host.
@@ -134,6 +134,33 @@ test('text: a string of one byte per character, padded with spaces when shorter'
   assert.throws(() => encode(t, 'G\u20ac', word), /has no code from 0 to 255/);
   assert.throws(() => encode(t, 7, word), /is not text/);
   assert.deepEqual(decode(lensOn({ record: [{ name: 'a', at: 8, of: { text: 2 } }] }), word), { a: 'OP' });
+});
+
+test('reads: a record as text that names its fields, by the symbol of one; from: the element of another lens that a number picks', () => {
+  const kinds = { enum: { uint: 8 }, names: { '0': 'nothing', '1': 'meets', '2': 'ends' } };
+  const fields = [{ name: 'what', at: 0, of: kinds }, { name: 'who', at: 8, of: { enum: { uint: 8 }, names: { '0': 'all' }, from: 'things' } }];
+  const things = { name: 'things', target: { memory: 'm' }, at: 0, view: { array: 2, stride: 16, of: { record: [{ name: 'n', at: 0, of: { uint: 8 } }, { name: 'called', at: 8, of: { text: 1 } }] } } };
+  const parsed = (reads: unknown, others: unknown[] = [things]) => parseLenses({ machine: 't', root: 't', lenses: [{ name: 'l', target: { memory: 'm' }, at: 0, view: { record: fields, reads } }, ...others] }, design).lenses;
+  const reads = { by: 'what', as: { meets: 'when {who} {what} it', ends: 'the game {what}' } };
+  const [l, t] = parsed(reads);
+  assert.deepEqual(l.view, { record: fields, reads });
+  assert.deepEqual(decode(l, bytes), { what: 0x12, who: 0x34 }); // which bits it shows is as without them
+  assert.deepEqual(encode(l, { what: 'meets', who: 'all' }, bytes), Uint8Array.from([1, 0, 0x56, 0x78]));
+  assert.deepEqual(sentenceOf(reads.as.meets), [{ words: 'when ' }, { field: 'who' }, { words: ' ' }, { field: 'what' }, { words: ' it' }]);
+  assert.throws(() => parsed({ by: 'who?', as: {} }), /reads\.by is not a field that is an enum/);
+  assert.throws(() => parsed({ by: 'what', as: { meets: '{what} {whom}' } }), /names "whom", which is not a field/);
+  assert.throws(() => parsed({ by: 'what', as: { meets: '{who}' } }), /does not name "what"/);
+  assert.throws(() => parsed({ by: 'what', as: { meets: '{what} {what}' } }), /names a field twice/);
+  assert.throws(() => parsed({ by: 'what', as: { flies: '{what}' } }), /not a symbol of "what"/);
+  assert.throws(() => parsed({ by: 'what', as: { nothing: '{what}', meets: '{what}' } }), /has no text for "ends"/);
+  assert.throws(() => parsed(reads, []), /picks from "things", which is not a lens/);
+  assert.throws(() => parsed(reads, [{ ...things, view: { uint: 8 } }]), /picks from "things", whose view is not an array/);
+  // What an element is called: its first text that is not blank.
+  const elem = (t.view as Extract<Layout, { array: number }>).of;
+  assert.equal(nameIn(elem, { n: 3, called: 'A' }), 'A');
+  assert.equal(nameIn(elem, { n: 3, called: ' ' }), '');
+  assert.equal(nameIn(elem, { n: 3, called: '\0' }), '');
+  assert.equal(nameIn(kinds, 'meets'), '');
 });
 
 test('note: a note by its name, counted from the one given, and a rest', () => {

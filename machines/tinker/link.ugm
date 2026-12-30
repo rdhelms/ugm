@@ -1,0 +1,15 @@
+// The rules at one tick per frame (tinker_turns) as a level above the whole game (tinker): at every frame of the game,
+// the state of the rules in tinker_turns, and of the memories that they share with the scene, equals their state in
+// tinker. Evidence: test/make.test.ts runs both side by side through scripted play.
+
+link tinker_frames {
+  lower tinker;
+  higher tinker_turns;
+  at lower video.frame;
+  rules = rules;
+  content = content;
+  map = map;
+  back = back;
+  text = text;
+  sprites = sprites;
+}

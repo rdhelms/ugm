@@ -24,10 +24,10 @@ import { hashOfPlay, holdsPlay, PLAY_FILE, playIn, playToBytes, type KeptGiven, 
 import { gameIn, hashOfGame, holdsGame } from './given.ts';
 import { LONGEST, MOST } from './links.ts';
 import type { HostInfo, Recording, Source } from '../src/index.ts';
-import { claimsUrl, comparedInFull, comparedShort, labelsFor, pictureOf, playAddress, playedOf, readyToPlay, type About, type Described, type ListedGame, type Listing, type Pictures, type Ready, type SentSetups, type Shelf } from './listing.ts';
+import { claimsUrl, comparedInFull, comparedShort, labelsFor, pictureOf, playAddress, playedOf, readyToPlay, type About, type Described, type ListedGame, type ListedStart, type Listing, type Pictures, type Ready, type SentSetups, type Shelf } from './listing.ts';
 import { choicesAmong, playedWords } from './genres.ts';
 import type { Pos } from '../src/syntax.ts';
-import { decode, encodePart, fix, placedBy, targetKey, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
+import { decode, encodePart, fix, picksFrom, placedBy, targetKey, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 import { pixelAt, shownSize } from './picture.ts';
 import { Sight, type Colours, type Seeing } from './sight.ts';
@@ -2689,10 +2689,8 @@ async function setupsOf(m: Listing): Promise<Setups | null> {
   const { setups } = await siteModule<{ setups: SentSetups }>(`setups/${m.name}.js`);
   return { ...setups, made: Object.fromEntries(Object.entries(setups.made).map(([id, f]) => [id, { ...f, bytes: () => madeBytes(f.bytes.module) }])) };
 }
-async function madeBytes(module: string): Promise<Uint8Array> {
-  const { deflated } = await siteModule<{ deflated: string }>(module);
-  return new Uint8Array(await inflated(new Blob([fromBase64(deflated) as BlobPart])).arrayBuffer());
-}
+const inflate = async (deflated: string): Promise<Uint8Array> => new Uint8Array(await inflated(new Blob([fromBase64(deflated) as BlobPart])).arrayBuffer());
+const madeBytes = async (module: string): Promise<Uint8Array> => inflate((await siteModule<{ deflated: string }>(module)).deflated);
 const withSetups = (): Promise<Machine[]> => Promise.all(machines.map(async (m) => ({ name: m.name, drives: m.drives, setups: await setupsOf(m) })));
 // What the page shows when it cannot open what its address names, such as when the connection fails meanwhile.
 const failed = (e: Error): never => {
@@ -3712,11 +3710,13 @@ function toBase64(bytes: Uint8Array): string {
 // Content for the person to change, apart from the description's, which stays as it is.
 const ownContent = (c: Content): Content => c && structuredClone(c);
 
-// A new game of the person's own, as a copy of a template (listing.ts `About.template`).
-async function startFrom(template: Listing): Promise<void> {
-  const t = await describedOf(template);
-  const w: Work = { id: randomId(), name: `My game from ${t.about.name}`, files: [...t.sources, ...(t.lenses ? [t.lenses] : [])].map((f) => ({ ...f })),
-    root: t.roots[0], content: ownContent(t.content), updated: Date.now() };
+// A new game of the person's own, as a copy of a game that the machine has for that (listing.ts `About.starts`).
+async function startFrom(machine: Listing, start: ListedStart): Promise<void> {
+  const [t, { deflated }] = await Promise.all([describedOf(machine), start.module === null ? { deflated: {} } : siteModule<{ deflated: Record<string, string> }>(start.module)]);
+  const content = ownContent(t.content);
+  for (const [storage, base64] of Object.entries(deflated)) content!.storages[storage].base64 = toBase64(await inflate(base64));
+  const w: Work = { id: randomId(), name: `My game from ${start.name}`, files: [...t.sources, ...(t.lenses ? [t.lenses] : [])].map((f) => ({ ...f })),
+    root: t.roots[0], content, updated: Date.now() };
   await store.put(keyOf.work(w.id), w);
   history.replaceState(null, '', `?work=${w.id}`);
   openWork(w);
@@ -3777,7 +3777,7 @@ const appliedTo = (root: string): Mod | null => (applied?.component === parseRoo
 const startWith = (name: string, mod: Mod): void => {
   applied = { name, mod, component: parseRoot(opened!.root).name };
 };
-const pages = new Map<string, number>(); // what each lens editor shows (lensview.ts)
+const pages = new Map<string, Map<string, number>>(); // by lens, what its editor shows (lensview.ts)
 
 const lensOf = (name: string): Lens | undefined => lensState?.lenses.lenses.find((l) => l.name === name);
 
@@ -3853,10 +3853,10 @@ const MOST_CHIPS = 16;
 // The lens to open on: of those that show something, the one that is made of the most others, such as a level, which is made
 // of tiles, which are made of colours; else the first.
 function opensOn({ lenses }: Lenses, contents: Contents): string {
-  const depth = (l: Lens): number => {
-    const of = lenses.find((x) => x.name === l.indexes);
-    return of ? 1 + depth(of) : 0;
-  };
+  // above: the lenses that this one is a part of, which can also be parts of it, as a thing can name the thing that it follows.
+  const depth = (l: Lens, above: Lens[] = []): number => Math.max(0, ...lenses
+    .filter((x) => (x.name === l.indexes || picksFrom(l.view).includes(x.name)) && x !== l && !above.includes(x))
+    .map((x) => 1 + depth(x, [...above, l])));
   const shows = (v: Value): boolean => (Array.isArray(v) ? v.some(shows) : typeof v === 'object' ? Object.values(v).some(shows) : v !== 0 && v !== '');
   const best = [...lenses].sort((a, b) => depth(b) - depth(a)).find((spec) => {
     const c = contents.get(targetKey(spec.target));
@@ -3937,7 +3937,8 @@ function renderLens(): void {
     const says = st.lenses.lenses.find((l) => l.one_per === name && 'array' in l.view && 'enum' in l.view.of);
     return says ? (related(says.name)?.value as Value[] | undefined)?.map(String) ?? null : null;
   };
-  el('lens-editor').replaceChildren(lensView(lens, decode(lens, shown.get(key)!), decode(lens, before.get(key)!), set, pages, related, meanings));
+  if (!pages.has(lens.name)) pages.set(lens.name, new Map());
+  el('lens-editor').replaceChildren(lensView(lens, decode(lens, shown.get(key)!), decode(lens, before.get(key)!), set, pages.get(lens.name)!, related, meanings));
 }
 
 // Puts new content for a lens target where the editor shows it: into the person's changes (or, in a game they are
@@ -4775,13 +4776,13 @@ function card(m: Listing): HTMLLIElement {
   return make('li', {}, link);
 }
 
-// A card for a template: it starts a new game of the person's own from it.
-function templateCard(m: Listing): HTMLLIElement {
-  return make('li', {}, make('a', { className: 'card', href: `?new=${encodeURIComponent(m.name)}`, dataset: { template: m.name } },
-    ...framed(m.name, m.name),
+// A card for a game to start from: it starts a new game of the person's own as a copy of it.
+function startCard(m: Listing, start: ListedStart): HTMLLIElement {
+  return make('li', {}, make('a', { className: 'card', href: `?new=${encodeURIComponent(m.name)}${start.id === m.name ? '' : `&start=${encodeURIComponent(start.id)}`}`, dataset: { start: start.id } },
+    ...framed(m.name, start.id),
     make('span', { className: 'kicker original' }, 'Start from'),
-    make('h3', {}, m.about.name),
-    make('span', { className: 'card-about', title: m.about.summary }, m.about.summary),
+    make('h3', {}, start.name),
+    make('span', { className: 'card-about', title: start.summary }, start.summary),
     make('span', { className: 'card-go', ariaHidden: 'true' }, 'Make a game from it →')));
 }
 
@@ -4865,7 +4866,7 @@ async function renderLibrary(machines: Listing[]): Promise<void> {
   }
   works.sort((a, b) => b.updated - a.updated);
   const start = shelf('make-game', 'Make a game', 'Start from a small game and make it yours: draw its tiles, paint its levels, and change its rules while it runs. It’s kept in this browser, and you can give it to a friend by a link.',
-    ...cardList(machines.filter((m) => m.about.template).map(templateCard), Infinity, true),
+    ...cardList([...machines].sort((a, b) => b.about.starts.length - a.about.starts.length).flatMap((m) => m.about.starts.map((s) => startCard(m, s))), Infinity, true),
     make('p', { className: 'actions' }, make('label', { className: 'button small', htmlFor: 'file' }, 'Open a game file…')));
   const played = await Promise.all((await games()).map(async (g) => ({ g, lacks: await hasFilesOrNone(g) })));
   const yours = shelfOf('your-games', 'Your games', 'Games you’ve opened. Each keeps its own saves, in this browser.', played, gameCard, AT_FIRST.yours);
@@ -4879,7 +4880,7 @@ async function renderLibrary(machines: Listing[]): Promise<void> {
   };
   yours[0]?.append(make('p', { className: 'actions' }, all, make('span', { className: 'note' }, 'To go on with your games in another browser or on another device, open the file there with Open a game…')));
   // What plays at once comes first, as the page's heading promises; then making a game; then the rest.
-  const machinesOf = (k: Shelf) => machinesShelf(k, SHELF_TEXT[k].title, SHELF_TEXT[k].note, machines.filter((m) => m.shelf === k && !m.about.template));
+  const machinesOf = (k: Shelf) => machinesShelf(k, SHELF_TEXT[k].title, SHELF_TEXT[k].note, machines.filter((m) => m.shelf === k && m.about.starts.length === 0));
   showShelves([
     ...yours,
     ...shelfOf('your-work', 'Your work', 'Games that you’ve made, or that someone made and gave you. They’re kept in this browser.', works, workCard, AT_FIRST.yours),
@@ -4902,7 +4903,8 @@ if (reportAbout !== null) {
   el<HTMLInputElement>('report-game').value = reportAbout;
   openPanel('report-panel');
 }
-const template = machines.find((m) => m.name === params.get('new') && m.about.template);
+const newOf = machines.find((m) => m.name === params.get('new'));
+const newFrom = newOf?.about.starts.find((s, _, all) => s.id === (params.get('start') ?? all[0].id));
 const first = machines.find((m) => m.name === asked);
 const askedPlay = first?.games.find((g) => g.id === params.get('play'));
 const askedGame = params.get('game');
@@ -4917,7 +4919,7 @@ try {
   if (given || sent || watched) { /* it plays */ } else if (keptWork) {
     await learnAbouts(keptWork.files);
     openWork(keptWork);
-  } else if (template) await startFrom(template);
+  } else if (newOf && newFrom) await startFrom(newOf, newFrom);
   else if (plays && !(await hasFilesOrNone(played))) await goOn(played, plays);
   else if (first && askedPlay) await playServed(first, askedPlay);
   else if (first) {

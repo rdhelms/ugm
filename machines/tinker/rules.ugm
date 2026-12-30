@@ -1,0 +1,2143 @@
+// What a game of Tinker does with its content (tinker.ugm). In every frame, in this order: each mover moves; what touches what
+// is found; and each rule, from the first to the last, is tried on it.
+//
+// Places are in sixteenths of a pixel from the level's top-left corner, and speeds in sixteenths of a pixel per frame, both
+// in two's complement; px() gives a place in whole pixels. A thing's place is that of the top-left corner of its picture, and its
+// body is the least box that holds every pixel of its picture that shows.
+//
+// `at` below names one thing in the level: 0 none, 1 + c the thing kept in square c, 0x8000 + i mover i.
+
+component tinker_rules {
+  in frame: u1;            // 1: a frame has finished; the game takes its turn in this tick
+  in held: u8;             // the buttons held
+  in held2: u8;
+  in pressed: u8;          // the buttons that went down since the previous frame
+  in pressed2: u8;
+  out scroll_x: u16;       // what the scene asks for (scene.ugm)
+  out scroll_y: u16;
+  out back_x: u16;
+  out back_y: u16;
+  out sky_top: u24;
+  out sky_bottom: u24;
+  out ink: u8;
+  out large: u8;
+  out tune: u8;            // what the band asks for (music.ugm)
+  out effect: u8;
+
+  // ----- the content, by byte offset ------------------------------------------------------------------------------
+
+  mem content: u8[TINKER_BYTES];
+  const PALETTE: u32 = 0;                       // the scene: 32 colours; colour 0 shows what is behind it
+  const TILES: u32 = PALETTE + 96;              // the scene: 96 pictures; picture 0 is the empty one
+  const FRAMES: u32 = TILES + 24576;            // the scene: how many pictures from each one on show in turn
+  const THINGS: u32 = FRAMES + 96;              // 32 things of 32 bytes; thing 0 is nothing
+  const RULES: u32 = THINGS + 1024;             // 64 rules of 56 bytes
+  const LEVELS: u32 = RULES + 3584;             // 8 levels of 32 rows of 64 things
+  const PLACES: u32 = LEVELS + 16384;           // for each level, 32 bytes
+  const BACKDROPS: u32 = PLACES + 256;          // 4 backdrops of 12 rows of 24 pictures
+  const COUNTERS: u32 = BACKDROPS + 1152;       // 8 counters of 16 bytes
+  const NUMBERS: u32 = COUNTERS + 128;          // the numbers of the whole game, a byte each
+  const WORDS: u32 = NUMBERS + 16;              // 8 lines of text and then 8 messages, 40 characters each
+  const TUNES: u32 = WORDS + 640;               // the band: 6 tunes
+  const TEMPOS: u32 = TUNES + 1536;             // the band: their tempos
+  const VOICES: u32 = TEMPOS + 6;               // the band: the 4 voices
+  const EFFECTS: u32 = VOICES + 12;             // the band: 16 sounds of 16 bytes: 5 of the band's, and 11 of the name
+
+  // The bytes of a thing. The first 12 are its name.
+  const LOOK: u32 = 12;          // its picture
+  const LOOK_MOVING: u32 = 13;   // its picture while it moves, and in the air (0: as LOOK)
+  const LOOK_IN_AIR: u32 = 14;
+  const BODY: u32 = 15;          // what it is to others: one of the bodies below
+  const MOVES: u32 = 16;         // how it moves: one of the ways below
+  const SPEED: u32 = 17;
+  const TARGET: u32 = 18;        // the thing that it goes after or runs from
+  const JUMP: u32 = 19;          // the speed that its jump starts with
+  const WEIGHT: u32 = 20;        // the speed that it gains in each frame of falling
+  const STRENGTH: u32 = 21;      // how much hurt it takes (0 is as 1)
+  const LASTS: u32 = 22;         // the tenths of a second after which it is gone (0: it stays)
+  const EDGE: u32 = 23;          // what it does at the edge of the level
+  const SETS_OFF: u32 = 24;      // the way it goes when it is made
+  const COUNTS_AS: u32 = 25;     // another thing whose rules are its rules too (0: none)
+  const PLAYER: u32 = 26;        // whose buttons move it: 0 the first player's, 1 the second's
+  const FACES: u32 = 27;         // 0: its picture is turned round while it goes left
+  const PASSES: u32 = 28;        // 1: nothing stops it
+  const UNDER: u32 = 29;         // the thing that is kept in the square where a level has it, if it is a mover (0: none)
+
+  // Bodies.
+  const OPEN: u8 = 0;        // others go through it
+  const WALL: u8 = 1;        // it stops others
+  const LEDGE: u8 = 2;       // it stops only who falls on it from above
+  const LADDER: u8 = 3;      // who runs and jumps can climb it
+  const CRATE: u8 = 4;       // it stops others, but who is moved by buttons pushes it
+
+  // Ways to move.
+  const STAYS: u8 = 0;
+  const EVERY_WAY: u8 = 1;   // by the arrows
+  const ACROSS: u8 = 2;      // by the arrows, left and right
+  const UP_DOWN: u8 = 3;     // by the arrows, up and down
+  const RUNS: u8 = 4;        // by the arrows, and jumps by the action button
+  const STEPS: u8 = 5;       // by the arrows, a square at a time
+  const TO_AND_FRO: u8 = 6;
+  const RISE_AND_SINK: u8 = 7;
+  const WANDERS: u8 = 8;     // from square to square
+  const FOLLOWS: u8 = 9;     // from square to square, towards its target
+  const FLEES: u8 = 10;      // from square to square, away from its target
+  const FLIES_TO: u8 = 11;   // straight towards its target
+  const STRAIGHT: u8 = 12;
+  const BOUNCES: u8 = 13;
+  const PATROLS: u8 = 14;    // to and fro, turning where the ground ends
+  const HOPS: u8 = 15;       // towards its target
+
+  // At the edge.
+  const STOPS: u8 = 0;
+  const VANISHES: u8 = 1;    // when it has left what the screen shows
+  const COMES_BACK: u8 = 2;  // at the other side
+  const GOES_ON: u8 = 3;
+
+  // The bytes of a rule: the event, two conditions from byte 8 and 16 on, and four actions from byte 24, 32, 40 and 48 on.
+  const WHO: u32 = 1;        // of the event: the thing that the rule calls "it"
+  const OTHER: u32 = 2;      // the thing that the rule calls "the other"
+  const COUNTER: u32 = 3;
+  const NUMBER: u32 = 4;
+  const BUTTON: u32 = 5;     // of the event and of a condition
+  const THING: u32 = 2;      // of a condition or an action
+  const SOUND: u32 = 5;      // of an action
+  const MESSAGE: u32 = 6;
+
+  // Events.
+  const MEETS: u8 = 1;       // begins to touch
+  const TOUCHES: u8 = 2;
+  const LANDS_ON: u8 = 3;
+  const IS_STOPPED: u8 = 4;
+  const AT_EDGE: u8 = 5;
+  const IS_BEATEN: u8 = 6;
+  const PRESSED: u8 = 7;
+  const EVERY: u8 = 8;
+  const NOW_AND_THEN: u8 = 9;
+  const COMES_TO: u8 = 10;
+  const NONE_LEFT: u8 = 11;
+  const LEVEL_STARTS: u8 = 12;
+  const COMES_ONTO: u8 = 13; // begins to be where the other is, within 4 pixels
+
+  // Conditions.
+  const AT_LEAST: u8 = 1;
+  const LESS_THAN: u8 = 2;
+  const THERE_ARE: u8 = 3;
+  const FEWER_THAN: u8 = 4;
+  const HELD: u8 = 5;
+  const BY_CHANCE: u8 = 6;
+  const IS_NEAR: u8 = 7;
+
+  // Actions.
+  const VANISH: u8 = 1;
+  const TURN_INTO: u8 = 2;
+  const MAKE: u8 = 3;
+  const HURT: u8 = 4;
+  const LEAP: u8 = 5;
+  const TURN_ROUND: u8 = 6;
+  const GO_BACK: u8 = 7;
+  const GO_TO: u8 = 8;
+  const GO_DOWN: u8 = 9;
+  const TAKE_SPEED: u8 = 10;
+  const BOUNCE_OFF: u8 = 11;
+  const APPEAR: u8 = 12;
+  const COUNT_UP: u8 = 13;
+  const COUNT_DOWN: u8 = 14;
+  const COUNT_IS: u8 = 15;
+  const PLAY_SOUND: u8 = 16;
+  const SAY: u8 = 17;
+  const WIN_LEVEL: u8 = 18;
+  const TRY_AGAIN: u8 = 19;
+  const LOSE: u8 = 20;
+  const WIN: u8 = 21;
+  const SHAKE: u8 = 22;
+
+  // Who an action is about: a thing (all there are of it), or one of these.
+  const IT: u8 = 0;
+  const THE_OTHER: u8 = 255;
+
+  // The bytes of a level's place. The first 20 are its name.
+  const PLACE_TUNE: u32 = 20;
+  const PLACE_BACKDROP: u32 = 21;  // counted from 1 (0: none)
+  const PLACE_TOP: u32 = 22;       // the sky at the top and at the bottom
+  const PLACE_BOTTOM: u32 = 25;
+  const PLACE_DRIFT: u32 = 30;     // the speed at which the screen goes right by itself
+
+  // The bytes of a counter. The first 10 are its name.
+  const FIRST: u32 = 10;           // what it starts at
+  const SHOWN: u32 = 11;           // 0 not, 1 its name and number, 2 a picture for each, 3 a picture and its number
+  const SHOWN_AS: u32 = 12;        // the picture
+  const EACH_LEVEL: u32 = 13;      // 1: it starts again in each level
+  const MOST: u32 = 14;            // it never exceeds this (0: no limit)
+
+  // The bytes of NUMBERS.
+  const INK: u32 = 0;              // the colour of text
+  const TITLE_TUNE: u32 = 2;       // tunes, counted from 1 (0: none)
+  const WON_TUNE: u32 = 3;
+  const LOST_TUNE: u32 = 4;
+  const WAITS: u32 = 5;            // 1: nothing moves by itself but while a player's thing moves
+  const CHOOSES: u32 = 6;          // 1: the title offers each level reached
+
+  const JUMP_SOUND: u32 = 7;       // of who runs and jumps (255: none)
+
+  // Lines of WORDS.
+  const NAME: u8 = 0;
+  const PRESS: u8 = 1;
+  const HELP: u8 = 2;
+  const CLEARED: u8 = 3;
+  const LOST: u8 = 4;
+  const WON: u8 = 5;
+  const BEST: u8 = 6;
+  const MESSAGES: u8 = 8;
+
+  // ----- the state -----------------------------------------------------------------------------------------------
+
+  const COLS: u16 = 64;          // the most squares of a level; wide() and high() are as many as it has
+  const ROWS: u16 = 32;
+  const SQUARES: u16 = 2048;
+  const MOVERS: u16 = 64;
+  const MEETINGS: u16 = 128;
+
+  mem map: u8[2048];             // what shows on the scene
+  mem back: u8[288];
+  mem text: u8[880];
+  mem sprites: u43[80];          // 0 to 63 the movers, 64 to 79 the pictures of counters
+
+  const BOOT: u3 = 0;
+  const TITLE: u3 = 1;
+  const PLAY: u3 = 2;
+  const AGAIN: u3 = 3;           // the level starts again soon
+  const CLEAR: u3 = 4;           // the level is won
+  const OVER: u3 = 5;            // the game is lost
+  const END: u3 = 6;             // the game is won
+
+  mem record: u8[3];             // the furthest level reached, from 0; the most that the first counter came to, low byte first
+  reg state: u3;
+  reg wait: u8;                  // frames since `state` changed, up to 255
+  reg clock: u16;                // frames since the level started, but for those in which nothing moves (WAITS)
+  reg level: u8;
+  reg row: u8;                   // the row of the level that this frame looks at
+  reg columns: u16;              // how many columns and rows of the level have something in them, up to the last that has; and as
+  reg rows: u16;                 // this pass over its rows has found them so far
+  reg columns_so_far: u16;
+  reg rows_so_far: u16;
+  reg filled: u8 = 0xFF;         // bit l: level l has something in it, as the last pass over the rows found; and as this one has so far
+  reg filled_so_far: u8;
+  reg playing: u8;               // the tune
+  reg headline: u8 = 40;         // the line of text that shows at twice the size (40: none)
+  reg effect_now: u8;
+  reg seed: u16 = 1;             // the last pseudo-random number
+  reg saying: u8;                // the message that shows, counted from 1, and for how many frames more
+  reg saying_for: u8;
+  reg shaking: u8;               // for how many frames more the picture shakes
+  reg flows: u1;                 // 0: what moves by itself waits in this frame
+  reg camera_x: u16;             // the level's pixel at the top-left corner of the screen
+  reg camera_y: u16;
+  reg drifted: u16;              // how far the screen went by itself, in sixteenths of a pixel
+
+  mem drawn: u8[2048];           // the thing that the level has in each square, as this frame's look at its row found it
+  mem now: u8[2048];             // the thing that is kept in each square now
+  mem many: u16[32];             // how many there are of each thing
+  mem many_before: u16[32];      // as they were when the rules of the frame before were tried, and in this frame
+  mem many_now: u16[32];
+  mem counter: u16[8];
+  mem counter_before: u16[8];
+  mem counter_now: u16[8];
+
+  mem body_left: u4[32];         // each thing's body: the first and the last column and row of its picture that it has
+  mem body_right: u4[32];
+  mem body_top: u4[32];
+  mem body_bottom: u4[32];
+
+  // The movers.
+  mem a_kind: u8[64];            // the thing it is (0: none)
+  mem a_x: u16[64];
+  mem a_y: u16[64];
+  mem a_was_x: u16[64];          // in the frame before
+  mem a_was_y: u16[64];
+  mem a_vx: u16[64];
+  mem a_vy: u16[64];
+  mem a_way: u2[64];             // the way it goes, or went last
+  mem a_left: u1[64];            // 1: it went left last
+  mem a_step: u16[64];           // how far the rest of its step to the next square is
+  mem a_speed: u8[64];           // the speed that a rule gave it (0: its thing's)
+  mem a_hurt: u8[64];            // how much hurt it took
+  mem a_beaten: u2[64];          // 1: a hurt used up its strength in this frame; 2: in the one before, and unless a rule makes it
+                                 // something else it is gone now
+  mem a_white: u4[64];           // for how many frames more it shows white, after a hurt
+  mem a_age: u16[64];            // frames since it was made
+  mem a_home: u16[64];           // 1 + the square of the level that it comes from (0: a rule made it)
+  mem a_fresh: u1[64];           // 1: it was made since the frame before
+  mem a_ground: u1[64];
+  mem a_on: u8[64];              // 1 + the mover that it stands on
+  mem a_late: u4[64];            // frames left in which it may still jump after leaving the ground
+  mem a_early: u4[64];           // frames left in which a jump asked for in the air still happens on landing
+  mem a_thrown: u1[64];          // 1: a rule made it leap, so that it rises however soon the button is let go
+  mem a_climbs: u1[64];
+  mem a_hit_x: u16[64];          // what stopped it from the side in this frame, and from above or below; and in the one before
+  mem a_hit_y: u16[64];
+  mem a_had_x: u16[64];
+  mem a_had_y: u16[64];
+  mem a_blocked: u1[64];         // 1: something solid stopped it in this frame, and none had in the one before
+  mem a_held_up: u1[64];         // 1: something solid stopped it in this frame
+  mem a_edge: u1[64];            // 1: it came to the edge in this frame
+  mem a_at_edge: u1[64];         // 1: it is there
+
+  const LEFTWARDS: u2 = 0;
+  const RIGHTWARDS: u2 = 1;
+  const UPWARDS: u2 = 2;
+  const DOWNWARDS: u2 = 3;
+
+  // What touches what in this frame, two things each: where and which they are, whether they begin to, whether one comes
+  // right onto the other, and which of the two landed on the other.
+  mem m_one: u16[128];
+  mem m_two: u16[128];
+  mem m_one_is: u8[128];
+  mem m_two_is: u8[128];
+  mem m_begins: u1[128];
+  mem m_onto: u1[128];
+  mem m_one_lands: u1[128];
+  mem m_two_lands: u1[128];
+  reg meetings: u16;
+
+  // What the procedures below give back.
+  reg hit: u16;                  // look_ahead
+  reg made: u16;                 // put_mover: 1 + the mover (0: there was no room)
+  reg found: u16;                // seek: what is nearest, how far it is, and where
+  reg found_far: u16;
+  reg found_x: u16;
+  reg found_y: u16;
+
+  // The two things that a rule is about, and what they were when it began.
+  reg it: u16;
+  reg it_is: u8;
+  reg it_x: u16;
+  reg it_y: u16;
+  reg it_way: u2;
+  reg did_all: u1;               // 1: in this frame the rule happened before, so that what it does to all of a thing is done
+  reg other: u16;
+  reg other_is: u8;
+  reg other_x: u16;
+  reg other_y: u16;
+
+  // ----- reading the content --------------------------------------------------------------------------------------
+
+  fn number(i: u32) -> u8 {
+    return content[NUMBERS + i];
+  }
+  fn place(i: u32) -> u8 {
+    return content[PLACES + zext(level, 32) * 32 + i];
+  }
+  // The levels of the game are those that have something in them: the next one after level l (8: none), and the one before it
+  // (l: none).
+  fn level_after(l: u8) -> u8 {
+    var answer: u8 = 8;
+    for k: u8 in 0 .. 8 {
+      answer = answer == 8 && k > l && ((filled >> k) & 1) == 1 ? k : answer;
+    }
+    return answer;
+  }
+  fn level_before(l: u8) -> u8 {
+    var answer: u8 = l;
+    for k: u8 in 0 .. 8 {
+      answer = k < l && ((filled >> k) & 1) == 1 ? k : answer;
+    }
+    return answer;
+  }
+  fn of(thing: u8, i: u32) -> u8 {
+    return content[THINGS + zext(thing[4:0], 32) * 32 + i];
+  }
+  fn of_counter(c: u8, i: u32) -> u8 {
+    return content[COUNTERS + zext(c[2:0], 32) * 16 + i];
+  }
+  // A level is as large as what is in it, and at least as large as the screen.
+  fn wide() -> u16 {
+    return columns < 20 ? 20 : columns;
+  }
+  fn high() -> u16 {
+    return rows < 11 ? 11 : rows;
+  }
+  fn in_level(square: u16) -> u8 {
+    return content[LEVELS + zext(level[2:0], 32) * 2048 + zext(square, 32)] & 31;
+  }
+
+  // Whether thing k is thing `wanted`, or counts as it.
+  fn is_a(k: u8, wanted: u8) -> u1 {
+    return k != 0 && wanted != 0 && (k == wanted || of(k, COUNTS_AS) == wanted);
+  }
+  // Whether each of a thing is a mover.
+  fn moves_at_all(k: u8) -> u1 {
+    return of(k, MOVES) != STAYS || of(k, WEIGHT) != 0 || of(k, BODY) == CRATE || of(k, LASTS) != 0 || of(k, STRENGTH) > 1;
+  }
+  fn by_buttons(k: u8) -> u1 {
+    return of(k, MOVES) >= EVERY_WAY && of(k, MOVES) <= STEPS;
+  }
+  fn buttons_of(k: u8) -> u8 {
+    return of(k, PLAYER) == 1 ? held2 : held;
+  }
+  fn presses_of(k: u8) -> u8 {
+    return of(k, PLAYER) == 1 ? pressed2 : pressed;
+  }
+  // The bit of `buttons` of the button that a rule names.
+  fn has_button(set: u8, b: u8) -> u1 {
+    match b {
+      0 => { return set[4]; }
+      1 => { return set[5]; }
+      2 => { return set[0]; }
+      3 => { return set[1]; }
+      4 => { return set[2]; }
+      _ => { return set[3]; }
+    }
+  }
+
+  // ----- places ----------------------------------------------------------------------------------------------------
+
+  fn px(v: u16) -> u16 {
+    return sar(v, 4);
+  }
+  fn apart(a: u16, b: u16) -> u16 {
+    return slt(a, b) ? b - a : a - b;
+  }
+  fn left_of(k: u8) -> u16 {
+    return zext(body_left[k[4:0]], 16);
+  }
+  fn right_of(k: u8) -> u16 {
+    return zext(body_right[k[4:0]], 16);
+  }
+  fn top_of(k: u8) -> u16 {
+    return zext(body_top[k[4:0]], 16);
+  }
+  fn bottom_of(k: u8) -> u16 {
+    return zext(body_bottom[k[4:0]], 16);
+  }
+
+  // The thing at `at`, and the pixel of its place.
+  fn kind_at(at: u16) -> u8 {
+    return at == 0 ? 0 : at[15] == 1 ? a_kind[at[5:0]] : now[(at - 1)[10:0]];
+  }
+  fn x_at(at: u16) -> u16 {
+    return at[15] == 1 ? px(a_x[at[5:0]]) : ((at - 1) & 63) << 4;
+  }
+  fn y_at(at: u16) -> u16 {
+    return at[15] == 1 ? px(a_y[at[5:0]]) : ((at - 1) >> 6) << 4;
+  }
+
+  // Whether the bodies of thing k at (x, y) and thing j at (u, v) share at least a pixel each way, with `reach` pixels more
+  // on every side.
+  fn overlap(k: u8, x: u16, y: u16, j: u8, u: u16, v: u16, reach: u16) -> u1 {
+    return sle(x + left_of(k), u + right_of(j) + reach) && sle(u + left_of(j), x + right_of(k) + reach)
+      && sle(y + top_of(k), v + bottom_of(j) + reach) && sle(v + top_of(j), y + bottom_of(k) + reach);
+  }
+
+  // What stops thing k at the square in column c and row r.
+  fn stops_square(c: u16, r: u16) -> u8 {
+    if c >= wide() || r >= high() {
+      return OPEN;
+    }
+    return of(now[(r << 6) + c], BODY);
+  }
+
+  proc shuffle() {
+    seed = xorshift16(seed);
+  }
+
+  // ----- what the scene and the band ask for -------------------------------------------------------------------------
+
+  comb {
+    scroll_x = camera_x + (shaking[1] == 1 ? 16'd2 : 0);
+    scroll_y = camera_y + (shaking[2] == 1 ? 16'd2 : 0);
+    back_x = place(PLACE_DRIFT) != 0 ? drifted >> 5 : slt(camera_x, 0) ? 0 : camera_x >> 1;
+    back_y = 4 + (slt(camera_y, 0) ? 0 : camera_y >> 4);
+    sky_top = cat(place(PLACE_TOP + 2), place(PLACE_TOP + 1), place(PLACE_TOP));
+    sky_bottom = cat(place(PLACE_BOTTOM + 2), place(PLACE_BOTTOM + 1), place(PLACE_BOTTOM));
+    ink = number(INK);
+    large = headline;
+    tune = playing;
+    effect = effect_now;
+  }
+
+  // ----- the game, once per frame ------------------------------------------------------------------------------------
+
+  tick {
+    if frame == 1 {
+      effect_now = 0;
+      wait = wait == 255 ? 255 : wait + 1;
+      shuffle();
+      find_body(row);
+      match state {
+        BOOT => {
+          for k: u8 in 0 .. 32 {
+            find_body(k);
+          }
+          title();
+        }
+        TITLE => { choose(); }
+        PLAY => { play(); }
+        AGAIN => {
+          if wait == 1 {
+            // What the last rule counted may still end the game.
+            note_counters();
+            for r: u32 in 0 .. 64 {
+              if state == AGAIN && content[RULES + r * 56] == COMES_TO {
+                try_rule(RULES + r * 56);
+              }
+            }
+          }
+          if wait > 45 {
+            enter();
+            state = PLAY;
+            wait = 0;
+          }
+        }
+        CLEAR => {
+          if wait > 30 && (pressed[4] == 1 || pressed[6] == 1 || wait > 150) {
+            level = level_after(level) & 7;
+            begin();
+          }
+        }
+        _ => {
+          if wait == 45 {
+            say(13, PRESS);
+          }
+          if wait > 45 && (pressed[4] == 1 || pressed[6] == 1) {
+            title();
+          }
+        }
+      }
+      look_at_row();
+      show_movers();
+    }
+  }
+
+  // Finds the body of thing k from its picture. A thing whose picture is empty has the whole square.
+  proc find_body(k: u8) {
+    var l: u16 = 16;
+    var r: u16 = 0;
+    var t: u16 = 16;
+    var b: u16 = 0;
+    let from: u32 = TILES + zext(of(k, LOOK), 32) * 256;
+    for i: u16 in 0 .. 256 {
+      if content[from + zext(i, 32)] != 0 {
+        let x: u16 = i & 15;
+        let y: u16 = i >> 4;
+        l = x < l ? x : l;
+        r = x > r ? x : r;
+        t = y < t ? y : t;
+        b = y > b ? y : b;
+      }
+    }
+    body_left[k[4:0]] = t == 16 ? 0 : l[3:0];
+    body_right[k[4:0]] = t == 16 ? 15 : r[3:0];
+    body_top[k[4:0]] = t == 16 ? 0 : t[3:0];
+    body_bottom[k[4:0]] = t == 16 ? 15 : b[3:0];
+  }
+
+  proc title() {
+    state = TITLE;
+    wait = 0;
+    level = number(CHOOSES) == 1 && record[0] < 8 && ((filled >> record[0]) & 1) == 1 ? record[0] : 0;
+    playing = number(TITLE_TUNE);
+    enter();
+    clear_text();
+  }
+
+  proc choose() {
+    let last: u8 = number(CHOOSES) == 0 ? 0 : record[0] < 8 ? record[0] : 7;
+    if pressed[0] == 1 && level_before(level) != level {
+      level = level_before(level);
+      enter();
+    }
+    if pressed[1] == 1 && level_after(level) <= last {
+      level = level_after(level);
+      enter();
+    }
+    head(4, NAME);
+    say(13, PRESS);
+    say(20, HELP);
+    if last != 0 {
+      name_place(7);
+      text[7 * 40 + 6] = 0x3C;  // "<" and ">": the levels reached can be chosen
+      text[7 * 40 + 33] = 0x3E;
+    }
+    let best: u16 = cat(record[2], record[1]);
+    if best != 0 && of_counter(0, SHOWN) != 0 {
+      say(10, BEST);
+      digits(10 * 40 + 24, best);
+    }
+    if pressed[4] == 1 || pressed[6] == 1 {
+      for c: u8 in 0 .. 8 {
+        counter[c] = zext(of_counter(c, FIRST), 16);
+      }
+      begin();
+    }
+  }
+
+  // Starts the level.
+  proc begin() {
+    state = PLAY;
+    wait = 0;
+    playing = place(PLACE_TUNE);
+    enter();
+    clear_text();
+  }
+
+  // Sets up the level as it is before anyone has been there.
+  proc enter() {
+    clock = 0;
+    shaking = 0;
+    saying_for = 0;
+    drifted = 0;
+    columns = 0;
+    rows = 0;
+    for square: u16 in 0 .. SQUARES {
+      if in_level(square) != 0 {
+        columns = (square & 63) + 1 > columns ? (square & 63) + 1 : columns;
+        rows = (square >> 6) + 1;
+      }
+    }
+    row = 0;
+    camera_x = camera_across(0);
+    camera_y = camera_down(0);
+    for i: u16 in 0 .. MOVERS {
+      a_kind[i] = 0;
+    }
+    for k: u16 in 0 .. 32 {
+      many[k] = 0;
+    }
+    for square: u16 in 0 .. SQUARES {
+      now[square] = 0;
+      map[square] = 0;
+      let k: u8 = in_level(square);
+      drawn[square] = k;
+      if k != 0 {
+        put(k, square);
+      }
+    }
+    for i: u16 in 0 .. MOVERS {
+      a_fresh[i] = 0;
+      if a_kind[i] != 0 && by_buttons(a_kind[i]) == 1 {
+        camera_x = camera_across(px(a_x[i]) + 8 - 160);
+        camera_y = camera_down(px(a_y[i]) + 8 - 90);
+      }
+    }
+    if place(PLACE_DRIFT) != 0 {
+      camera_x = 0;
+    }
+    for c: u8 in 0 .. 8 {
+      if of_counter(c, EACH_LEVEL) == 1 {
+        counter[c] = zext(of_counter(c, FIRST), 16);
+      }
+      counter_now[c] = counter[c];
+    }
+    for k: u16 in 0 .. 32 {
+      many_now[k] = many[k];
+    }
+    meetings = 0;
+  }
+
+  // Where the screen goes in a level that is larger than it by `most` pixels. A level of 11 rows is at the bottom of the screen.
+  fn camera_across(want: u16) -> u16 {
+    let most: u16 = wide() * 16 - 320;
+    return slt(want, 0) ? 0 : sgt(want, most) ? most : want;
+  }
+  fn camera_down(want: u16) -> u16 {
+    let most: u16 = high() * 16 - 180;
+    return slt(most, 0) ? most : slt(want, 0) ? 0 : sgt(want, most) ? most : want;
+  }
+
+  // Puts thing k in a square of the level, as a mover, with what is under it, or kept in the square.
+  proc put(k: u8, square: u16) {
+    if moves_at_all(k) == 1 {
+      let under: u8 = of(k, UNDER);
+      if under != 0 && moves_at_all(under) == 0 {
+        keep(under & 31, square);
+      }
+      put_mover(k, (square & 63) << 8, (square >> 6) << 8, RIGHTWARDS);
+      if made != 0 {
+        a_home[(made - 1)[5:0]] = square + 1;
+      }
+    } else {
+      keep(k, square);
+    }
+  }
+
+  // Makes thing k what is kept in a square.
+  proc keep(k: u8, square: u16) {
+    let old: u8 = now[square];
+    if old != 0 {
+      many[old[4:0]] = many[old[4:0]] - 1;
+    }
+    if k != 0 {
+      many[k[4:0]] = many[k[4:0]] + 1;
+    }
+    now[square] = k;
+    map[square] = k == 0 ? 0 : of(k, LOOK);
+  }
+
+  // Makes thing k a mover at (x, y), made by something that goes `way`.
+  proc put_mover(k: u8, x: u16, y: u16, way: u2) {
+    made = 0;
+    for i: u16 in 0 .. MOVERS {
+      if made == 0 && a_kind[i] == 0 {
+        made = i + 1;
+      }
+    }
+    if made != 0 {
+      let i: u6 = (made - 1)[5:0];
+      a_kind[i] = k;
+      a_x[i] = x;
+      a_y[i] = y;
+      a_home[i] = 0;
+      a_age[i] = 0;
+      a_hurt[i] = 0;
+      a_beaten[i] = 0;
+      a_white[i] = 0;
+      a_fresh[i] = 1;
+      a_left[i] = 0;
+      many[k[4:0]] = many[k[4:0]] + 1;
+      set_off(i, way);
+    }
+  }
+
+  // Mover i starts to move as its thing does; `way` is the way that who made it goes.
+  proc set_off(i: u6, way: u2) {
+    let k: u8 = a_kind[i];
+    let speed: u16 = zext(of(k, SPEED), 16);
+    shuffle();
+    let goes: u8 = of(k, SETS_OFF);
+    let to: u2 = goes == 0 ? way : goes <= 4 ? (goes - 1)[1:0] : seed[9:8];
+    a_way[i] = to;
+    a_left[i] = to == LEFTWARDS || (to != RIGHTWARDS && a_left[i] == 1);
+    a_was_x[i] = a_x[i];
+    a_was_y[i] = a_y[i];
+    a_vx[i] = 0;
+    a_vy[i] = 0;
+    a_step[i] = 0;
+    a_speed[i] = 0;
+    a_ground[i] = 0;
+    a_on[i] = 0;
+    a_late[i] = 0;
+    a_early[i] = 0;
+    a_thrown[i] = 0;
+    a_climbs[i] = 0;
+    a_hit_x[i] = 0;
+    a_hit_y[i] = 0;
+    a_had_x[i] = 0;
+    a_had_y[i] = 0;
+    a_blocked[i] = 0;
+    a_held_up[i] = 0;
+    a_edge[i] = 0;
+    a_at_edge[i] = 0;
+    if of(k, MOVES) == STRAIGHT || of(k, MOVES) == BOUNCES {
+      a_vx[i] = to == LEFTWARDS ? -speed : to == RIGHTWARDS ? speed : 0;
+      a_vy[i] = to == UPWARDS ? -speed : to == DOWNWARDS ? speed : 0;
+      if of(k, MOVES) == BOUNCES {
+        // Not along the squares, but at three quarters of the speed to a side, by chance.
+        let part: u16 = (speed * 3) >> 2;
+        if to[1] == 1 {
+          a_vx[i] = seed[4] == 1 ? part : -part;
+        } else {
+          a_vy[i] = seed[4] == 1 ? part : -part;
+        }
+      }
+      if goes == 6 {
+        // Towards its target.
+        seek(px(a_x[i]), px(a_y[i]), of(k, TARGET), 0);
+        if found != 0 {
+          aim(i, speed);
+        }
+      }
+    }
+  }
+
+  // Mover i goes at `speed` towards (found_x, found_y).
+  proc aim(i: u6, speed: u16) {
+    let to_x: u16 = found_x - px(a_x[i]);
+    let to_y: u16 = found_y - px(a_y[i]);
+    let across: u16 = apart(to_x, 0);
+    let down: u16 = apart(to_y, 0);
+    // The length of the way, within a twelfth: the longer side and three eighths of the shorter one.
+    let far: u16 = across > down ? across + ((down * 3) >> 3) : down + ((across * 3) >> 3);
+    if far != 0 {
+      let part_x: u16 = across * speed / far;
+      let part_y: u16 = down * speed / far;
+      a_vx[i] = to_x[15] == 1 ? -part_x : part_x;
+      a_vy[i] = to_y[15] == 1 ? -part_y : part_y;
+      if part_x != 0 {
+        a_left[i] = to_x[15];
+      }
+    }
+  }
+
+  // Finds the mover of thing k that is nearest to pixel (x, y), but for the one at `but`.
+  proc seek(x: u16, y: u16, k: u8, but: u16) {
+    found = 0;
+    found_far = 0xFFFF;
+    if k != 0 {
+      for i: u16 in 0 .. MOVERS {
+        if is_a(a_kind[i], k) == 1 && (0x8000 | i) != but {
+          let far: u16 = apart(px(a_x[i]), x) + apart(px(a_y[i]), y);
+          if far < found_far {
+            found = 0x8000 | i;
+            found_far = far;
+            found_x = px(a_x[i]);
+            found_y = px(a_y[i]);
+          }
+        }
+      }
+    }
+  }
+
+  // ----- playing -----------------------------------------------------------------------------------------------------
+
+  proc play() {
+    flows = number(WAITS) == 0;
+    for i: u16 in 0 .. MOVERS {
+      a_was_x[i] = a_x[i];
+      a_was_y[i] = a_y[i];
+      a_had_x[i] = a_hit_x[i];
+      a_had_y[i] = a_hit_y[i];
+      a_hit_x[i] = 0;
+      a_hit_y[i] = 0;
+      a_edge[i] = 0;
+      a_blocked[i] = 0;
+      if a_white[i] != 0 {
+        a_white[i] = a_white[i] - 1;
+      }
+    }
+    // The movers that buttons move go first: with WAITS, what they do says whether the others move.
+    for turn: u16 in 0 .. 2 {
+      for i: u16 in 0 .. MOVERS {
+        let k: u8 = a_kind[i];
+        if k != 0 && by_buttons(k) == (turn == 0) && (turn == 0 || (flows == 1 && is_awake(i[5:0]) == 1)) {
+          move(i[5:0], k);
+        }
+      }
+    }
+    if flows == 1 {
+      clock = clock + 1;
+    }
+    follow();
+    find_meetings();
+    note_counters();
+    for k: u16 in 0 .. 32 {
+      many_before[k] = many_now[k];
+      many_now[k] = many[k];
+    }
+    for i: u16 in 0 .. MOVERS {
+      a_beaten[i] = a_beaten[i] == 1 ? 2 : a_beaten[i];
+    }
+    for r: u16 in 0 .. 64 {
+      if state == PLAY && content[RULES + zext(r, 32) * 56] != 0 {
+        try_rule(RULES + zext(r, 32) * 56);
+      }
+    }
+    for i: u16 in 0 .. MOVERS {
+      a_fresh[i] = 0;
+      if a_beaten[i] == 2 {
+        vanish(0x8000 | i);
+      }
+    }
+    if counter[0] > cat(record[2], record[1]) {
+      record[1] = counter[0][7:0];
+      record[2] = counter[0][15:8];
+    }
+    if shaking != 0 {
+      shaking = shaking - 1;
+    }
+    show_counters();
+    if saying_for != 0 {
+      saying_for = saying_for - 1;
+      say(5, MESSAGES + saying);
+      if saying_for == 0 {
+        blank(5);
+      }
+    }
+    if wait < 120 && state == PLAY {
+      name_place(3);
+    } else if wait == 120 {
+      blank(3);
+    }
+  }
+
+  proc note_counters() {
+    for c: u8 in 0 .. 8 {
+      counter_before[c] = counter_now[c];
+      counter_now[c] = counter[c];
+    }
+  }
+
+  // What moves by itself does so while it is within half a screen of what the screen shows.
+  fn is_awake(i: u6) -> u1 {
+    return px(a_x[i]) + 176 - camera_x < 656 && px(a_y[i]) + 106 - camera_y < 376;
+  }
+
+  // The screen follows the first mover that buttons move, or goes on by itself.
+  proc follow() {
+    let drift: u16 = zext(place(PLACE_DRIFT), 16);
+    var i: u16 = MOVERS;
+    for n: u16 in 0 .. MOVERS {
+      if i == MOVERS && a_kind[n] != 0 && by_buttons(a_kind[n]) == 1 {
+        i = n;
+      }
+    }
+    if i != MOVERS {
+      let to_y: u16 = camera_down(px(a_y[i]) + 8 - 90);
+      camera_y = camera_y + sar(to_y - camera_y + 4, 3);
+      if drift == 0 {
+        let to_x: u16 = camera_across(px(a_x[i]) + 8 - 160);
+        camera_x = camera_x + sar(to_x - camera_x + 4, 3);
+      }
+    }
+    if drift != 0 && flows == 1 {
+      drifted = drifted + drift;
+      let to: u16 = drifted >> 4;
+      let most: u16 = wide() * 16 - 320;
+      if to < most {
+        // Who is moved by buttons goes on with the screen.
+        for n: u16 in 0 .. MOVERS {
+          if a_kind[n] != 0 && by_buttons(a_kind[n]) == 1 {
+            a_x[n] = a_x[n] + ((to - camera_x) << 4);
+          }
+        }
+        camera_x = to;
+      }
+    }
+  }
+
+  // ----- moving ------------------------------------------------------------------------------------------------------
+
+  // Sets `hit` to what stops thing k, as mover i, at pixel (x, y); `down`: it falls there from where its feet were over pixel
+  // row `from`. Of several things, it is the one that the middle of the body meets.
+  proc look_ahead(i: u6, k: u8, x: u16, y: u16, down: u1, from: u16) {
+    hit = 0;
+    if of(k, PASSES) != 1 {
+      let l: u16 = x + left_of(k);
+      let r: u16 = x + right_of(k);
+      let t: u16 = y + top_of(k);
+      let b: u16 = y + bottom_of(k);
+      let middle: u16 = sar(l + r, 1) >> 4;
+      let level_with: u16 = sar(t + b, 1) >> 4;
+      for n: u16 in 0 .. 4 {
+        let c: u16 = sar(n[0] == 0 ? l : r, 4);
+        let w: u16 = sar(n[1] == 0 ? t : b, 4);
+        let body: u8 = stops_square(c, w);
+        if body == WALL || (body == LEDGE && down == 1 && sle(from, w << 4)) {
+          if hit == 0 || c == middle || w == level_with {
+            hit = (w << 6) + c + 1;
+          }
+        }
+      }
+      if hit == 0 {
+        for j: u16 in 0 .. MOVERS {
+          let o: u8 = a_kind[j];
+          if o != 0 && j[5:0] != i {
+            let body: u8 = of(o, BODY);
+            if (body == WALL || body == CRATE || (body == LEDGE && down == 1 && sle(from, px(a_y[j]) + top_of(o) + 4)))
+              && overlap(k, x, y, o, px(a_x[j]), px(a_y[j]), 0) == 1 && overlap(k, px(a_x[i]), px(a_y[i]), o, px(a_x[j]), px(a_y[j]), 0) == 0 {
+              hit = 0x8000 | j;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Whether what stops others is in the square at column c and row r, for mover i that goes from square to square.
+  proc look_at_square(i: u6, k: u8, c: u16, r: u16) {
+    hit = 0;
+    if (c >= wide() || r >= high()) && of(k, EDGE) != COMES_BACK {
+      hit = 0xFFFF;  // the edge
+    } else if of(k, PASSES) != 1 {
+      let body: u8 = stops_square(c, r);
+      if body == WALL {
+        hit = (r << 6) + c + 1;
+      } else {
+        for j: u16 in 0 .. MOVERS {
+          let o: u8 = a_kind[j];
+          if o != 0 && j[5:0] != i && (of(o, BODY) == WALL || of(o, BODY) == CRATE)
+            && apart(px(a_x[j]), c << 4) < 12 && apart(px(a_y[j]), r << 4) < 12 {
+            hit = 0x8000 | j;
+          }
+        }
+      }
+    }
+  }
+
+  fn step_x(way: u2) -> u16 {
+    return way == LEFTWARDS ? 16'hFFFF : way == RIGHTWARDS ? 1 : 0;
+  }
+  fn step_y(way: u2) -> u16 {
+    return way == UPWARDS ? 16'hFFFF : way == DOWNWARDS ? 1 : 0;
+  }
+  fn speed_of(i: u6, k: u8) -> u16 {
+    let s: u8 = a_speed[i] != 0 ? a_speed[i] : of(k, SPEED);
+    return s > 160 ? 160 : zext(s, 16);
+  }
+
+  // Mover i, of thing k, takes its turn.
+  proc move(i: u6, k: u8) {
+    let way: u8 = of(k, MOVES);
+    let speed: u16 = speed_of(i, k);
+    let old_x: u16 = a_x[i];
+    let old_y: u16 = a_y[i];
+    a_age[i] = a_age[i] == 0xFFFF ? 0xFFFF : a_age[i] + 1;
+
+    if a_step[i] == 0 {
+      match way {
+        STEPS => { step_by_buttons(i, k, speed); }
+        WANDERS | FOLLOWS | FLEES => { choose_square(i, k, way); }
+        _ => {
+          intend(i, k, way, speed);
+          go(i, k, way);
+        }
+      }
+    }
+    if a_step[i] != 0 {
+      // On the way to the next square.
+      let part: u16 = speed < a_step[i] ? speed : a_step[i];
+      a_x[i] = a_x[i] + step_x(a_way[i]) * part;
+      a_y[i] = a_y[i] + step_y(a_way[i]) * part;
+      a_step[i] = a_step[i] - part;
+      if by_buttons(k) == 1 {
+        flows = 1;
+      }
+    }
+    at_edge(i, k, way);
+
+    // Who stands on it goes along.
+    if (of(k, BODY) == WALL || of(k, BODY) == LEDGE || of(k, BODY) == CRATE) && (a_x[i] != old_x || a_y[i] != old_y) {
+      for j: u16 in 0 .. MOVERS {
+        if a_kind[j] != 0 && a_on[j] == zext(i, 8) + 1 {
+          look_ahead(j[5:0], a_kind[j], px(a_x[j] + a_x[i] - old_x), px(a_y[j]), 0, 0);
+          if hit == 0 || hit == (0x8000 | zext(i, 16)) {
+            a_x[j] = a_x[j] + a_x[i] - old_x;
+          }
+          a_y[j] = a_y[j] + a_y[i] - old_y;
+        }
+      }
+    }
+    if of(k, LASTS) != 0 && a_age[i] >= zext(of(k, LASTS), 16) * 6 {
+      vanish(0x8000 | zext(i, 16));
+    }
+  }
+
+  // The speeds that mover i wants to have, across and down.
+  proc intend(i: u6, k: u8, way: u8, speed: u16) {
+    let b: u8 = buttons_of(k);
+    let by_x: u16 = b[0] == 1 && b[1] == 0 ? -speed : b[1] == 1 && b[0] == 0 ? speed : 0;
+    let by_y: u16 = b[2] == 1 && b[3] == 0 ? -speed : b[3] == 1 && b[2] == 0 ? speed : 0;
+    match way {
+      EVERY_WAY => {
+        // Aslant, seven tenths of the speed each way.
+        a_vx[i] = by_y != 0 ? sar(by_x * 11, 4) : by_x;
+        a_vy[i] = by_x != 0 ? sar(by_y * 11, 4) : by_y;
+      }
+      ACROSS => { a_vx[i] = by_x; }
+      UP_DOWN => { a_vy[i] = by_y; }
+      RUNS => { run(i, k, speed, by_x); }
+      TO_AND_FRO | PATROLS => { a_vx[i] = a_way[i] == LEFTWARDS ? -speed : speed; }
+      RISE_AND_SINK => { a_vy[i] = a_way[i] == UPWARDS ? -speed : speed; }
+      FLIES_TO => {
+        seek(px(a_x[i]), px(a_y[i]), of(k, TARGET), 0x8000 | zext(i, 16));
+        if found != 0 && found_far > 2 {
+          aim(i, speed);
+        } else {
+          a_vx[i] = 0;
+          a_vy[i] = 0;
+        }
+      }
+      HOPS => {
+        if a_ground[i] == 1 {
+          a_vx[i] = 0;
+          if a_late[i] == 0 {
+            // It hopped long enough ago: again.
+            seek(px(a_x[i]), px(a_y[i]), of(k, TARGET), 0x8000 | zext(i, 16));
+            shuffle();
+            let to_left: u1 = found != 0 ? slt(found_x, px(a_x[i])) : seed[5];
+            a_way[i] = to_left == 1 ? LEFTWARDS : RIGHTWARDS;
+            a_vx[i] = to_left == 1 ? -speed : speed;
+            a_vy[i] = -zext(of(k, JUMP), 16);
+            a_ground[i] = 0;
+            a_late[i] = 15;
+          } else if clock[1:0] == 0 {
+            a_late[i] = a_late[i] - 1;
+          }
+        }
+      }
+      STAYS => { a_vx[i] = 0; }
+      _ => { }
+    }
+    if way != RUNS {
+      a_vy[i] = a_vy[i] + zext(of(k, WEIGHT), 16);
+      a_vy[i] = of(k, WEIGHT) != 0 && sgt(a_vy[i], 96) ? 96 : a_vy[i];
+    }
+    // The way it goes: across when it goes both ways, but for who shoots up and down.
+    if a_vx[i] != 0 {
+      a_way[i] = a_vx[i][15] == 1 ? LEFTWARDS : RIGHTWARDS;
+      a_left[i] = a_vx[i][15];
+    } else if a_vy[i] != 0 && of(k, WEIGHT) == 0 {
+      a_way[i] = a_vy[i][15] == 1 ? UPWARDS : DOWNWARDS;
+    }
+    if by_buttons(k) == 1 && (a_vx[i] != 0 || a_vy[i] != 0) {
+      flows = 1;
+    }
+  }
+
+  // Runs, jumps and climbs.
+  proc run(i: u6, k: u8, speed: u16, to: u16) {
+    let b: u8 = buttons_of(k);
+    let gain: u16 = 3;
+    let jump: u16 = zext(of(k, JUMP), 16);
+    let vx: u16 = a_vx[i];
+    a_vx[i] = slt(vx, to) ? (slt(to - vx, gain) ? to : vx + gain) : slt(vx - to, gain) ? to : vx - gain;
+    a_late[i] = a_ground[i] == 1 ? 6 : a_late[i] == 0 ? 0 : a_late[i] - 1;
+    a_early[i] = presses_of(k)[4] == 1 ? 6 : a_early[i] == 0 ? 0 : a_early[i] - 1;
+
+    // Taking hold of a ladder: up where one is behind it, down where one is under its feet.
+    let column: u16 = (px(a_x[i]) + 8) >> 4;
+    let feet: u16 = px(a_y[i]) + bottom_of(k);
+    if a_vy[i][15] == 0 && ((b[2] == 1 && stops_square(column, sar(feet - 3, 4)) == LADDER) || (b[3] == 1 && stops_square(column, sar(feet + 1, 4)) == LADDER)) {
+      a_climbs[i] = 1;
+    }
+    if a_climbs[i] == 1 {
+      a_vx[i] = 0;
+      a_x[i] = column << 8;
+      a_vy[i] = b[2] == 1 ? -(speed >> 1) : b[3] == 1 ? speed >> 1 : 0;
+      if stops_square(column, sar(feet + px(a_vy[i]), 4)) != LADDER && stops_square(column, sar(feet + 1, 4)) != LADDER {
+        a_climbs[i] = 0;
+      }
+    }
+    if a_early[i] != 0 && (a_late[i] != 0 || a_climbs[i] == 1) && jump != 0 {
+      a_climbs[i] = 0;
+      a_early[i] = 0;
+      a_late[i] = 0;
+      a_vy[i] = -jump;
+      a_ground[i] = 0;
+      effect_now = number(JUMP_SOUND) == 255 ? 0 : (number(JUMP_SOUND) & 15) + 1;
+    } else if a_climbs[i] == 0 {
+      // A jump whose button is let go rises less.
+      if b[4] == 0 && slt(a_vy[i], -(jump >> 1)) && a_thrown[i] == 0 {
+        a_vy[i] = -(jump >> 1);
+      }
+      let vy: u16 = a_vy[i] + zext(of(k, WEIGHT), 16);
+      a_vy[i] = sgt(vy, 96) ? 96 : vy;
+    }
+    if sge(a_vy[i], 0) {
+      a_thrown[i] = 0;
+    }
+  }
+
+  // Mover i goes by its speeds, and stops at what is solid.
+  proc go(i: u6, k: u8, way: u8) {
+    var stopped: u1 = 0;
+    // Across.
+    if a_vx[i] != 0 {
+      let vx: u16 = a_vx[i];
+      let nx: u16 = a_x[i] + vx;
+      look_ahead(i, k, px(nx), px(a_y[i]), 0, 0);
+      if hit != 0 && by_buttons(k) == 1 {
+        push(i, vx);
+      }
+      if hit == 0 {
+        a_x[i] = nx;
+      } else {
+        a_hit_x[i] = hit;
+        stopped = 1;
+        // Up against it.
+        a_x[i] = (vx[15] == 1 ? right_edge(hit) + 1 - left_of(k) : left_edge(hit) - 1 - right_of(k)) << 4;
+        match way {
+          BOUNCES => { a_vx[i] = -vx; }
+          TO_AND_FRO | PATROLS => { turn_round(i); }
+          EVERY_WAY => {
+            a_vx[i] = 0;
+            if a_vy[i] == 0 {
+              slide_y(i, k, vx);
+            }
+          }
+          _ => { a_vx[i] = 0; }
+        }
+      }
+    }
+    if way == PATROLS && a_ground[i] == 1 && a_on[i] == 0 {
+      // Where the ground ends before it.
+      let ahead: u16 = px(a_x[i]) + (a_way[i] == LEFTWARDS ? left_of(k) : right_of(k));
+      let body: u8 = stops_square(sar(ahead, 4), sar(px(a_y[i]) + bottom_of(k) + 1, 4));
+      if body != WALL && body != LEDGE && stopped == 0 {
+        a_x[i] = a_was_x[i];
+        turn_round(i);
+      }
+    }
+    // Up and down.
+    a_ground[i] = 0;
+    a_on[i] = 0;
+    if a_vy[i] != 0 {
+      let vy: u16 = a_vy[i];
+      let ny: u16 = a_y[i] + vy;
+      let falls: u1 = ~vy[15];
+      look_ahead(i, k, px(a_x[i]), px(ny), falls & ~a_climbs[i], px(a_y[i]) + bottom_of(k));
+      if hit == 0 {
+        a_y[i] = ny;
+      } else {
+        a_hit_y[i] = hit;
+        a_y[i] = (vy[15] == 1 ? bottom_edge(hit) + 1 - top_of(k) : top_edge(hit) - 1 - bottom_of(k)) << 4;
+        if falls == 1 && of(k, WEIGHT) != 0 {
+          a_ground[i] = 1;
+          a_climbs[i] = 0;
+          a_on[i] = hit[15] == 1 ? hit[7:0] + 1 : 0;
+        } else {
+          stopped = 1;
+        }
+        match way {
+          BOUNCES => { a_vy[i] = -vy; }
+          RISE_AND_SINK => { turn_round(i); }
+          EVERY_WAY => {
+            a_vy[i] = 0;
+            if a_vx[i] == 0 {
+              slide_x(i, k, vy);
+            }
+          }
+          _ => { a_vy[i] = 0; }
+        }
+      }
+    }
+    if a_ground[i] == 1 && way == STRAIGHT {
+      stopped = 1;
+    }
+    if way == STRAIGHT && stopped == 1 {
+      a_vx[i] = 0;
+      a_vy[i] = 0;
+    }
+    a_blocked[i] = stopped & ~a_held_up[i];
+    a_held_up[i] = stopped;
+  }
+
+  // The edges of the thing at `at` that stop others: of what is kept in a square, those of the square.
+  fn left_edge(at: u16) -> u16 {
+    return at[15] == 1 ? x_at(at) + left_of(kind_at(at)) : x_at(at);
+  }
+  fn right_edge(at: u16) -> u16 {
+    return at[15] == 1 ? x_at(at) + right_of(kind_at(at)) : x_at(at) + 15;
+  }
+  fn top_edge(at: u16) -> u16 {
+    return at[15] == 1 ? y_at(at) + top_of(kind_at(at)) : y_at(at);
+  }
+  fn bottom_edge(at: u16) -> u16 {
+    return at[15] == 1 ? y_at(at) + bottom_of(kind_at(at)) : y_at(at) + 15;
+  }
+
+  // Mover i, stopped by `hit` on its way across, pushes it when it is a crate that has room; `hit` is then 0.
+  proc push(i: u6, vx: u16) {
+    let what: u16 = hit;
+    if what[15] == 1 && of(kind_at(what), BODY) == CRATE {
+      let j: u6 = what[5:0];
+      let o: u8 = a_kind[j];
+      let nx: u16 = a_x[j] + sar(vx, 1);
+      look_ahead(j, o, px(nx), px(a_y[j]), 0, 0);
+      let in_way: u1 = hit != 0 && hit != (0x8000 | zext(i, 16));
+      let c: u16 = px(nx);
+      if in_way == 0 && sge(c + left_of(o), 0) && slt(c + right_of(o), wide() * 16) {
+        a_x[j] = nx;
+        a_hit_x[i] = what;
+      }
+      hit = what;
+    }
+  }
+
+  // A mover that every arrow moves, stopped at a corner, goes round it: towards the middle of the squares that it is beside.
+  proc slide_y(i: u6, k: u8, v: u16) {
+    let middle: u16 = px(a_y[i]) + ((top_of(k) + bottom_of(k) + 1) >> 1);
+    let r: u16 = sar(middle, 4);
+    let c: u16 = sar(px(a_x[i]) + (v[15] == 1 ? left_of(k) - 1 : right_of(k) + 1), 4);
+    let to: u16 = (r << 4) + 8;
+    let body: u8 = stops_square(c, r);
+    if body != WALL && a_hit_x[i][15] == 0 && middle != to {
+      let speed: u16 = apart(v, 0);
+      let rest: u16 = apart(middle, to) << 4;
+      let part: u16 = speed < rest ? speed : rest;
+      a_y[i] = slt(middle, to) ? a_y[i] + part : a_y[i] - part;
+    }
+  }
+  proc slide_x(i: u6, k: u8, v: u16) {
+    let middle: u16 = px(a_x[i]) + ((left_of(k) + right_of(k) + 1) >> 1);
+    let c: u16 = sar(middle, 4);
+    let r: u16 = sar(px(a_y[i]) + (v[15] == 1 ? top_of(k) - 1 : bottom_of(k) + 1), 4);
+    let to: u16 = (c << 4) + 8;
+    let body: u8 = stops_square(c, r);
+    if body != WALL && a_hit_y[i][15] == 0 && middle != to {
+      let speed: u16 = apart(v, 0);
+      let rest: u16 = apart(middle, to) << 4;
+      let part: u16 = speed < rest ? speed : rest;
+      a_x[i] = slt(middle, to) ? a_x[i] + part : a_x[i] - part;
+    }
+  }
+
+  proc turn_round(i: u6) {
+    a_way[i] = a_way[i] ^ 1;
+    a_vx[i] = -a_vx[i];
+    a_vy[i] = of(a_kind[i], WEIGHT) != 0 ? a_vy[i] : -a_vy[i];
+    a_left[i] = a_way[i] == LEFTWARDS ? 1 : a_way[i] == RIGHTWARDS ? 0 : a_left[i];
+  }
+
+  // Mover i goes a square on when an arrow is held and nothing is in the way, and pushes a crate that has room.
+  proc step_by_buttons(i: u6, k: u8, speed: u16) {
+    let b: u8 = buttons_of(k);
+    let c: u16 = (px(a_x[i]) + 8) >> 4;
+    let r: u16 = (px(a_y[i]) + 8) >> 4;
+    a_x[i] = c << 8;
+    a_y[i] = r << 8;
+    a_held_up[i] = 0;
+    if b[3:0] != 0 {
+      let way: u2 = b[0] == 1 ? LEFTWARDS : b[1] == 1 ? RIGHTWARDS : b[2] == 1 ? UPWARDS : DOWNWARDS;
+      a_way[i] = way;
+      a_left[i] = way == LEFTWARDS ? 1 : way == RIGHTWARDS ? 0 : a_left[i];
+      look_at_square(i, k, c + step_x(way), r + step_y(way));
+      let what: u16 = hit;
+      if what[15] == 1 && what != 0xFFFF && of(kind_at(what), BODY) == CRATE {
+        let j: u6 = what[5:0];
+        look_at_square(j, a_kind[j], c + step_x(way) * 2, r + step_y(way) * 2);
+        if hit == 0 && a_step[j] == 0 {
+          a_way[j] = way;
+          a_step[j] = 256;
+          a_speed[j] = speed[7:0];
+        } else {
+          hit = what;
+        }
+      }
+      if hit == 0 {
+        a_step[i] = 256;
+      } else {
+        a_hit_x[i] = what;
+        a_blocked[i] = a_had_x[i] == 0;
+        a_edge[i] = what == 0xFFFF && a_had_x[i] == 0;
+        a_hit_x[i] = what;
+      }
+    }
+  }
+
+  // Mover i chooses the next of its squares: not the one that it came from, but where every other is closed.
+  proc choose_square(i: u6, k: u8, way: u8) {
+    let c: u16 = (px(a_x[i]) + 8) >> 4;
+    let r: u16 = (px(a_y[i]) + 8) >> 4;
+    a_x[i] = c << 8;
+    a_y[i] = r << 8;
+    if way != WANDERS {
+      seek(c << 4, r << 4, of(k, TARGET), 0x8000 | zext(i, 16));
+    } else {
+      found = 0;
+    }
+    let to_x: u16 = found_x;
+    let to_y: u16 = found_y;
+    let by_chance: u1 = found == 0;
+    shuffle();
+    var best: u16 = 0xFFFF;
+    var chosen: u2 = a_way[i];
+    let behind: u2 = a_way[i] ^ 1;
+    for n: u16 in 0 .. 4 {
+      let w: u2 = n[1:0] + seed[7:6];
+      look_at_square(i, k, c + step_x(w), r + step_y(w));
+      if hit == 0 {
+        let far: u16 = apart((c + step_x(w)) << 4, to_x) + apart((r + step_y(w)) << 4, to_y);
+        let cost: u16 = w == behind ? 0xFFFE : by_chance == 1 ? n : way == FLEES ? 0x4000 - far : far;
+        if cost < best {
+          best = cost;
+          chosen = w;
+        }
+      }
+    }
+    if best != 0xFFFF {
+      a_way[i] = chosen;
+      a_left[i] = chosen == LEFTWARDS ? 1 : chosen == RIGHTWARDS ? 0 : a_left[i];
+      a_step[i] = 256;
+    }
+  }
+
+  // What mover i does at the edge of the level, or of the screen when that goes on by itself.
+  proc at_edge(i: u6, k: u8, way: u8) {
+    let x: u16 = px(a_x[i]);
+    let y: u16 = px(a_y[i]);
+    let drifts: u1 = place(PLACE_DRIFT) != 0 && by_buttons(k) == 1;
+    let first: u16 = drifts == 1 ? camera_x : 0;
+    let end: u16 = drifts == 1 ? camera_x + 320 : wide() * 16;
+    let bottom: u16 = high() * 16;
+    var there: u1 = 0;
+    match of(k, EDGE) {
+      STOPS => {
+        let was_x: u16 = x + left_of(k);
+        let was_y: u16 = y + top_of(k);
+        if slt(was_x, first) {
+          a_x[i] = (first - left_of(k)) << 4;
+          there = 1;
+        } else if sge(x + right_of(k), end) {
+          a_x[i] = (end - 1 - right_of(k)) << 4;
+          there = 1;
+        }
+        if there == 1 {
+          a_vx[i] = way == BOUNCES ? -a_vx[i] : way == STRAIGHT ? a_vx[i] : 0;
+          if way == TO_AND_FRO || way == PATROLS {
+            turn_round(i);
+          }
+        }
+        if slt(was_y, 0) {
+          a_y[i] = (-top_of(k)) << 4;
+          a_vy[i] = way == BOUNCES ? -a_vy[i] : way == STRAIGHT ? a_vy[i] : 0;
+          there = 1;
+        } else if sge(y + bottom_of(k), bottom) {
+          a_y[i] = (bottom - 1 - bottom_of(k)) << 4;
+          a_vy[i] = way == BOUNCES ? -a_vy[i] : way == STRAIGHT ? a_vy[i] : 0;
+          a_ground[i] = of(k, WEIGHT) != 0;
+          there = 1;
+        }
+        if there == 1 && way == RISE_AND_SINK {
+          turn_round(i);
+        }
+      }
+      COMES_BACK => {
+        if sle(x, first - 16) {
+          a_x[i] = a_x[i] + ((end - first) << 4);
+          there = 1;
+        } else if sge(x, end) {
+          a_x[i] = a_x[i] - ((end - first) << 4);
+          there = 1;
+        }
+        if sle(y, -16'd16) {
+          a_y[i] = a_y[i] + (bottom << 4);
+          there = 1;
+        } else if sge(y, bottom) {
+          a_y[i] = a_y[i] - (bottom << 4);
+          there = 1;
+        }
+        if there == 1 {
+          a_was_x[i] = a_x[i];
+          a_was_y[i] = a_y[i];
+        }
+      }
+      _ => {
+        there = slt(x, camera_x - 15) || sge(x, camera_x + 320) || slt(y, camera_y - 15) || sge(y, camera_y + 180)
+          || slt(x, -16'd15) || sge(x, end) || slt(y, -16'd15) || sge(y, bottom);
+      }
+    }
+    if there == 1 && a_at_edge[i] == 1 && of(k, EDGE) == VANISHES {
+      vanish(0x8000 | zext(i, 16));  // the rules saw in the frame before that it came to the edge
+    }
+    a_edge[i] = a_edge[i] | (there & ~a_at_edge[i]);
+    a_at_edge[i] = there;
+  }
+
+  // ----- what touches what ----------------------------------------------------------------------------------------------
+
+  // Whether, a frame ago, the thing of kind k that is now mover i touched thing j, then at (u, v).
+  fn touched_before(i: u6, k: u8, j: u8, u: u16, v: u16) -> u1 {
+    return a_fresh[i] == 1 ? 0 : overlap(k, px(a_was_x[i]), px(a_was_y[i]), j, u, v, 0);
+  }
+
+  // Whether mover i is within 4 pixels of what is at (u, v), and was not a frame ago, when that was at (was_u, was_v).
+  fn comes_onto(i: u6, u: u16, v: u16, was_u: u16, was_v: u16) -> u1 {
+    return apart(px(a_x[i]), u) <= 4 && apart(px(a_y[i]), v) <= 4
+      && (a_fresh[i] == 1 || apart(px(a_was_x[i]), was_u) > 4 || apart(px(a_was_y[i]), was_v) > 4);
+  }
+
+  proc note_meeting(one: u16, two: u16, begins: u1, onto: u1, one_lands: u1, two_lands: u1) {
+    if meetings < MEETINGS {
+      m_one[meetings] = one;
+      m_two[meetings] = two;
+      m_one_is[meetings] = kind_at(one);
+      m_two_is[meetings] = kind_at(two);
+      m_begins[meetings] = begins;
+      m_onto[meetings] = onto;
+      m_one_lands[meetings] = one_lands;
+      m_two_lands[meetings] = two_lands;
+      meetings = meetings + 1;
+    }
+  }
+
+  proc find_meetings() {
+    meetings = 0;
+    for i: u16 in 0 .. MOVERS {
+      let k: u8 = a_kind[i];
+      if k != 0 {
+        let x: u16 = px(a_x[i]);
+        let y: u16 = px(a_y[i]);
+        let me: u16 = 0x8000 | i;
+        let feet: u16 = px(a_was_y[i]) + bottom_of(k);
+        let sinks: u1 = sgt(a_y[i], a_was_y[i]);
+        // What is kept in the squares that its body is in.
+        let c0: u16 = sar(x + left_of(k), 4);
+        let r0: u16 = sar(y + top_of(k), 4);
+        let c1: u16 = sar(x + right_of(k), 4);
+        let r1: u16 = sar(y + bottom_of(k), 4);
+        for n: u16 in 0 .. 4 {
+          let c: u16 = n[0] == 0 ? c0 : c1;
+          let r: u16 = n[1] == 0 ? r0 : r1;
+          if c < wide() && r < high() && (n[0] == 0 || c1 != c0) && (n[1] == 0 || r1 != r0) {
+            let square: u16 = (r << 6) + c;
+            let j: u8 = now[square];
+            if j != 0 && overlap(k, x, y, j, c << 4, r << 4, 0) == 1 {
+              let before: u1 = touched_before(i[5:0], k, j, c << 4, r << 4);
+              note_meeting(me, square + 1, ~before, comes_onto(i[5:0], c << 4, r << 4, c << 4, r << 4), ~before & sinks & sle(feet, (r << 4) + top_of(j) + 6), 0);
+            }
+          }
+        }
+        // What stopped it.
+        if a_hit_x[i] != 0 && a_hit_x[i] != 0xFFFF {
+          note_meeting(me, a_hit_x[i], a_hit_x[i] != a_had_x[i], 0, 0, 0);
+        }
+        if a_hit_y[i] != 0 && a_hit_y[i] != a_hit_x[i] {
+          let begins: u1 = a_hit_y[i] != a_had_y[i];
+          note_meeting(me, a_hit_y[i], begins, 0, begins & sge(top_edge(a_hit_y[i]), y + top_of(k) + 1), 0);
+        }
+        // The other movers.
+        for j: u16 in 0 .. MOVERS {
+          let o: u8 = a_kind[j];
+          if j > i && o != 0 {
+            let u: u16 = px(a_x[j]);
+            let v: u16 = px(a_y[j]);
+            if overlap(k, x, y, o, u, v, 0) == 1 {
+              let before: u1 = a_fresh[j] == 0 && touched_before(i[5:0], k, o, px(a_was_x[j]), px(a_was_y[j])) == 1;
+              // One lands on the other when it comes from above, seen from the other.
+              let falls: u16 = (a_y[i] - a_was_y[i]) - (a_y[j] - a_was_y[j]);
+              let other_feet: u16 = px(a_was_y[j]) + bottom_of(o);
+              note_meeting(me, 0x8000 | j, ~before, comes_onto(i[5:0], u, v, px(a_was_x[j]), px(a_was_y[j])), ~before & sgt(falls, 0) & sle(feet, px(a_was_y[j]) + top_of(o) + 6),
+                ~before & slt(falls, 0) & sle(other_feet, px(a_was_y[i]) + top_of(k) + 6));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // ----- the rules ---------------------------------------------------------------------------------------------------------
+
+  // How many there are of thing k, with what counts as it.
+  fn total(k: u8, m: u2) -> u16 {
+    var sum: u16 = 0;
+    for j: u8 in 1 .. 32 {
+      if is_a(j, k) == 1 {
+        sum = sum + (m == 0 ? many[j] : m == 1 ? many_now[j] : many_before[j]);
+      }
+    }
+    return sum;
+  }
+
+  // Tries the rule at byte `r` of the content on everything that its event may be about.
+  proc try_rule(r: u32) {
+    let what: u8 = content[r];
+    let who: u8 = content[r + WHO];
+    let n: u8 = content[r + NUMBER];
+    did_all = 0;
+    if what == MEETS || what == TOUCHES || what == LANDS_ON || what == COMES_ONTO {
+      let two: u8 = content[r + OTHER];
+      for m: u16 in 0 .. MEETINGS {
+        if m < meetings && (what == TOUCHES || (what == COMES_ONTO ? m_onto[m] : m_begins[m]) == 1) && m_one_is[m] == kind_at(m_one[m]) && m_two_is[m] == kind_at(m_two[m]) {
+          if is_a(m_one_is[m], who) == 1 && is_a(m_two_is[m], two) == 1 && (what != LANDS_ON || m_one_lands[m] == 1) {
+            happen(r, m_one[m], m_two[m]);
+          } else if is_a(m_two_is[m], who) == 1 && is_a(m_one_is[m], two) == 1 && (what != LANDS_ON || m_two_lands[m] == 1) {
+            happen(r, m_two[m], m_one[m]);
+          }
+        }
+      }
+    } else if what == COMES_TO {
+      let c: u3 = content[r + COUNTER][2:0];
+      let goal: u16 = zext(n, 16);
+      if (counter_before[c] < goal && counter_now[c] >= goal) || (counter_before[c] > goal && counter_now[c] <= goal) {
+        happen(r, 0, 0);
+      }
+    } else if what == NONE_LEFT {
+      if total(who, 1) == 0 && total(who, 2) != 0 {
+        happen(r, 0, 0);
+      }
+    } else if what == LEVEL_STARTS {
+      if wait == 1 {
+        happen(r, 0, 0);
+      }
+    } else if who == 0 {
+      // Of nothing: once for the whole level.
+      shuffle();
+      if (what == EVERY && flows == 1 && n != 0 && clock % (zext(n, 16) * 6) == 0)
+        || (what == NOW_AND_THEN && flows == 1 && n != 0 && seed % (zext(n, 16) * 6) == 0)
+        || (what == PRESSED && has_button(pressed, content[r + BUTTON]) == 1) {
+        happen(r, 0, 0);
+      }
+    } else {
+      for i: u16 in 0 .. MOVERS {
+        let k: u8 = a_kind[i];
+        if is_a(k, who) == 1 && a_fresh[i] == 0 {
+          var does: u1 = 0;
+          match what {
+            IS_BEATEN => { does = a_beaten[i] == 2; }
+            IS_STOPPED => { does = a_blocked[i]; }
+            AT_EDGE => { does = a_edge[i]; }
+            PRESSED => { does = has_button(presses_of(k), content[r + BUTTON]); }
+            EVERY => { does = flows == 1 && n != 0 && is_awake(i[5:0]) == 1 && a_age[i] % (zext(n, 16) * 6) == 0; }
+            NOW_AND_THEN => {
+              shuffle();
+              does = flows == 1 && n != 0 && is_awake(i[5:0]) == 1 && seed % (zext(n, 16) * 6) == 0;
+            }
+            _ => { }
+          }
+          if does == 1 {
+            happen(r, 0x8000 | i, 0);
+          }
+        }
+      }
+    }
+  }
+
+  // The rule at byte `r` happens to `one` and `two`, when its conditions hold.
+  proc happen(r: u32, one: u16, two: u16) {
+    it = one;
+    it_is = kind_at(one);
+    it_x = x_at(one);
+    it_y = y_at(one);
+    it_way = one[15] == 1 ? a_way[one[5:0]] : RIGHTWARDS;
+    other = two;
+    other_is = kind_at(two);
+    other_x = x_at(two);
+    other_y = y_at(two);
+    var holds: u1 = 1;
+    for n: u32 in 1 .. 3 {
+      let c: u32 = r + n * 8;
+      let amount: u16 = zext(content[c + NUMBER], 16);
+      let counted: u16 = counter[content[c + COUNTER][2:0]];
+      match content[c] {
+        AT_LEAST => { holds = holds & (counted >= amount); }
+        LESS_THAN => { holds = holds & (counted < amount); }
+        THERE_ARE => { holds = holds & (total(content[c + THING], 0) >= amount); }
+        FEWER_THAN => { holds = holds & (total(content[c + THING], 0) < amount); }
+        HELD => { holds = holds & has_button(buttons_of(it_is), content[c + BUTTON]); }
+        BY_CHANCE => {
+          shuffle();
+          holds = holds & (amount == 0 || (seed >> 3) % amount == 0);
+        }
+        IS_NEAR => {
+          seek(it_x, it_y, content[c + THING], it);
+          holds = holds & (found != 0 && found_far <= amount * 16);
+        }
+        _ => { }
+      }
+    }
+    if holds == 1 {
+      for n: u32 in 3 .. 7 {
+        if content[r + n * 8] != 0 {
+          act(r + n * 8);
+        }
+      }
+      did_all = 1;
+    }
+  }
+
+  // Does the action at byte `a` of the content.
+  proc act(a: u32) {
+    let what: u8 = content[a];
+    let c: u3 = content[a + COUNTER][2:0];
+    let n: u16 = zext(content[a + NUMBER], 16);
+    let thing: u8 = content[a + THING] & 31;
+    match what {
+      APPEAR => { appear(thing); }
+      COUNT_UP => { count(c, counter[c] + n < counter[c] ? 0xFFFF : counter[c] + n); }
+      COUNT_DOWN => { count(c, counter[c] < n ? 0 : counter[c] - n); }
+      COUNT_IS => { count(c, n); }
+      PLAY_SOUND => { effect_now = (content[a + SOUND] & 15) + 1; }
+      SAY => {
+        saying = content[a + MESSAGE] & 7;
+        saying_for = 120;
+      }
+      WIN_LEVEL => {
+        if level_after(level) != 8 {
+          change_to(CLEAR);
+          say(9, CLEARED);
+          if level_after(level) > record[0] {
+            record[0] = level_after(level);
+          }
+        } else {
+          finish(END, WON, WON_TUNE);
+        }
+      }
+      TRY_AGAIN => {
+        if state == PLAY {
+          change_to(AGAIN);
+        }
+      }
+      LOSE => { finish(OVER, LOST, LOST_TUNE); }
+      WIN => { finish(END, WON, WON_TUNE); }
+      SHAKE => { shaking = 24; }
+      _ => {
+        let who: u8 = content[a + WHO];
+        if who == IT || who == THE_OTHER {
+          let at: u16 = who == IT ? it : other;
+          let was: u8 = who == IT ? it_is : other_is;
+          if what == MAKE {
+            // Also where the maker is gone since.
+            if at != 0 {
+              make(thing, who == IT ? it_x : other_x, who == IT ? it_y : other_y, who == IT ? it_way : RIGHTWARDS);
+            }
+          } else if at != 0 && kind_at(at) != 0 && (kind_at(at) == was || at[15] == 1) {
+            act_on(at, what, thing, n);
+          }
+        } else if did_all == 0 {
+          for i: u16 in 0 .. MOVERS {
+            if is_a(a_kind[i], who) == 1 && a_fresh[i] == 0 {
+              act_on(0x8000 | i, what, thing, n);
+            }
+          }
+          if many[who[4:0]] != 0 && moves_at_all(who) == 0 {
+            for square: u16 in 0 .. SQUARES {
+              if now[square] == who {
+                act_on(square + 1, what, thing, n);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  proc change_to(s: u3) {
+    state = s;
+    wait = 0;
+  }
+
+  proc finish(s: u3, line: u8, its_tune: u32) {
+    change_to(s);
+    playing = number(its_tune);
+    for i: u16 in 80 .. 880 {
+      text[i] = 0;
+    }
+    head(6, line);
+  }
+
+  proc count(c: u3, v: u16) {
+    let most: u8 = of_counter(zext(c, 8), MOST);
+    counter[c] = most != 0 && v > zext(most, 16) ? zext(most, 16) : v;
+  }
+
+  // Does what an action says to the thing at `at`.
+  proc act_on(at: u16, what: u8, thing: u8, n: u16) {
+    let i: u6 = at[5:0];
+    let mover: u1 = at[15];
+    let k: u8 = kind_at(at);
+    match what {
+      VANISH => { vanish(at); }
+      TURN_INTO => { turn_into(at, thing); }
+      MAKE => { make(thing, x_at(at), y_at(at), mover == 1 ? a_way[i] : RIGHTWARDS); }
+      HURT => {
+        if mover == 0 {
+          // From here on it is a mover, whose end the rules see in the next frame.
+          turn_mover(k, at - 1);
+          if made != 0 {
+            a_beaten[(made - 1)[5:0]] = 1;
+          }
+        } else if a_beaten[i] == 0 {
+          a_white[i] = 8;
+          a_hurt[i] = a_hurt[i] + n[7:0] < a_hurt[i] ? 255 : a_hurt[i] + n[7:0];
+          a_beaten[i] = a_hurt[i] >= of(k, STRENGTH) ? 1 : 0;
+        }
+      }
+      LEAP => {
+        if mover == 1 {
+          a_vy[i] = -n;
+          a_thrown[i] = 1;
+          a_ground[i] = 0;
+          a_climbs[i] = 0;
+        }
+      }
+      TURN_ROUND => {
+        if mover == 1 {
+          turn_round(i);
+        }
+      }
+      GO_BACK => {
+        if mover == 1 && a_home[i] != 0 {
+          move_to(i, ((a_home[i] - 1) & 63) << 8, ((a_home[i] - 1) >> 6) << 8);
+        }
+      }
+      GO_TO => {
+        if mover == 1 {
+          go_to(i, thing, at);
+        }
+      }
+      GO_DOWN => {
+        if mover == 1 {
+          a_y[i] = a_y[i] + (n << 4);
+        }
+      }
+      TAKE_SPEED => {
+        if mover == 1 {
+          a_speed[i] = n[7:0];
+          if of(k, MOVES) == STRAIGHT || of(k, MOVES) == BOUNCES {
+            // It goes on the way it goes.
+            let old: u16 = apart(a_vx[i], 0) > apart(a_vy[i], 0) ? apart(a_vx[i], 0) : apart(a_vy[i], 0);
+            if old != 0 {
+              let vx: u16 = apart(a_vx[i], 0) * n / old;
+              let vy: u16 = apart(a_vy[i], 0) * n / old;
+              a_vx[i] = a_vx[i][15] == 1 ? -vx : vx;
+              a_vy[i] = a_vy[i][15] == 1 ? -vy : vy;
+            }
+          }
+        }
+      }
+      BOUNCE_OFF => {
+        if mover == 1 {
+          bounce_off(i, k, at == it ? other_x : it_x, at == it ? other_y : it_y);
+        }
+      }
+      _ => { }
+    }
+  }
+
+  // Mover i goes away from what is at (u, v): off the side where it is, and the more to a side the farther from the middle.
+  proc bounce_off(i: u6, k: u8, u: u16, v: u16) {
+    let speed: u16 = speed_of(i, k);
+    let off_x: u16 = px(a_x[i]) - u;
+    let off_y: u16 = px(a_y[i]) - v;
+    let slant_x: u16 = sar(off_x * speed, 3);
+    let slant_y: u16 = sar(off_y * speed, 3);
+    if apart(off_y, 0) >= apart(off_x, 0) || a_hit_y[i] == other || a_hit_y[i] == it {
+      a_vy[i] = off_y[15] == 1 ? -speed : speed;
+      a_vx[i] = slt(slant_x, -speed) ? -speed : sgt(slant_x, speed) ? speed : slant_x;
+    } else {
+      a_vx[i] = off_x[15] == 1 ? -speed : speed;
+      a_vy[i] = slt(slant_y, -speed) ? -speed : sgt(slant_y, speed) ? speed : slant_y;
+    }
+  }
+
+  proc move_to(i: u6, x: u16, y: u16) {
+    a_x[i] = x;
+    a_y[i] = y;
+    a_was_x[i] = x;
+    a_was_y[i] = y;
+    a_vx[i] = 0;
+    a_vy[i] = 0;
+    a_step[i] = 0;
+    a_hit_x[i] = 0;
+    a_hit_y[i] = 0;
+    a_climbs[i] = 0;
+    a_on[i] = 0;
+    if of(a_kind[i], MOVES) == STRAIGHT || of(a_kind[i], MOVES) == BOUNCES {
+      set_off(i, a_way[i]);
+    }
+  }
+
+  // ----- making things and taking them away -----------------------------------------------------------------------------------
+
+  proc vanish(at: u16) {
+    if at[15] == 1 {
+      let i: u6 = at[5:0];
+      if a_kind[i] != 0 {
+        many[a_kind[i][4:0]] = many[a_kind[i][4:0]] - 1;
+        a_kind[i] = 0;
+      }
+    } else if at != 0 {
+      keep(0, at - 1);
+    }
+  }
+
+  // Makes what is kept in a square a mover, thing k.
+  proc turn_mover(k: u8, square: u16) {
+    keep(0, square);
+    put_mover(k, (square & 63) << 8, (square >> 6) << 8, RIGHTWARDS);
+    if made != 0 {
+      a_home[(made - 1)[5:0]] = square + 1;
+      a_fresh[(made - 1)[5:0]] = 0;
+    }
+  }
+
+  fn by_squares(k: u8) -> u1 {
+    return of(k, MOVES) == STEPS || (of(k, MOVES) >= WANDERS && of(k, MOVES) <= FLEES);
+  }
+
+  // Makes the thing at `at` thing k.
+  proc turn_into(at: u16, k: u8) {
+    let i: u6 = at[5:0];
+    if k == 0 {
+      vanish(at);
+    } else if at[15] == 0 {
+      if moves_at_all(k) == 1 {
+        turn_mover(k, at - 1);
+      } else {
+        keep(k, at - 1);
+      }
+    } else if moves_at_all(k) == 1 {
+      let old: u8 = a_kind[i];
+      many[old[4:0]] = many[old[4:0]] - 1;
+      many[k[4:0]] = many[k[4:0]] + 1;
+      a_kind[i] = k;
+      a_age[i] = 0;
+      a_hurt[i] = 0;
+      a_beaten[i] = 0;
+      a_speed[i] = of(k, MOVES) == STAYS ? a_speed[i] : 0;  // a crate on its way goes on
+      if of(old, MOVES) != of(k, MOVES) && (by_squares(old) == 0 || by_squares(k) == 0) {
+        set_off(i, a_way[i]);
+      }
+    } else {
+      // It is kept in the square that its middle is in, when nothing is there.
+      let c: u16 = (px(a_x[i]) + 8) >> 4;
+      let r: u16 = (px(a_y[i]) + 8) >> 4;
+      vanish(at);
+      if c < wide() && r < high() && now[((r << 6) + c)[10:0]] == 0 {
+        keep(k, (r << 6) + c);
+      }
+    }
+  }
+
+  // Makes a thing k at pixel (x, y), where something that goes `way` makes it.
+  proc make(k: u8, x: u16, y: u16, way: u2) {
+    if k != 0 {
+      if moves_at_all(k) == 1 {
+        put_mover(k, x << 4, y << 4, way);
+      } else {
+        let c: u16 = (x + 8) >> 4;
+        let r: u16 = (y + 8) >> 4;
+        if c < wide() && r < high() && now[((r << 6) + c)[10:0]] == 0 {
+          keep(k, (r << 6) + c);
+        }
+      }
+    }
+  }
+
+  // Makes a thing k in a square that the screen shows and that is empty, by chance.
+  proc appear(k: u8) {
+    shuffle();
+    var done: u1 = 0;
+    for n: u16 in 0 .. SQUARES {
+      let square: u16 = (n * 1021 + seed) & 2047;
+      let c: u16 = square & 63;
+      let r: u16 = square >> 6;
+      if done == 0 && c < wide() && r < high() && now[square] == 0 && sge(c * 16, camera_x) && sle(c * 16 + 15, camera_x + 319)
+        && sge(r * 16, camera_y) && sle(r * 16 + 15, camera_y + 179) {
+        var free: u1 = 1;
+        for i: u16 in 0 .. MOVERS {
+          if a_kind[i] != 0 && apart(px(a_x[i]), c * 16) < 24 && apart(px(a_y[i]), r * 16) < 24 {
+            free = 0;
+          }
+        }
+        if free == 1 {
+          done = 1;
+          make(k, c * 16, r * 16, RIGHTWARDS);
+        }
+      }
+    }
+  }
+
+  // Mover i goes to one of the things k, by chance, but for those that it is at.
+  proc go_to(i: u6, k: u8, at: u16) {
+    shuffle();
+    let here_x: u16 = px(a_x[i]);
+    let here_y: u16 = px(a_y[i]);
+    var n: u16 = 0;
+    var goal: u16 = 0;
+    // First they are counted, then the one chosen is found.
+    for turn: u16 in 0 .. 2 {
+      goal = n == 0 ? 0 : (seed >> 2) % n + 1;
+      n = 0;
+      for s: u16 in 0 .. SQUARES {
+        if now[s] == k && k != 0 && (apart((s & 63) << 4, here_x) >= 16 || apart((s >> 6) << 4, here_y) >= 16) {
+          n = n + 1;
+          if n == goal {
+            move_to(i, (s & 63) << 8, (s >> 6) << 8);
+          }
+        }
+      }
+      for j: u16 in 0 .. MOVERS {
+        if is_a(a_kind[j], k) == 1 && (0x8000 | j) != at && (apart(px(a_x[j]), here_x) >= 16 || apart(px(a_y[j]), here_y) >= 16) {
+          n = n + 1;
+          if n == goal {
+            move_to(i, a_x[j], a_y[j]);
+          }
+        }
+      }
+    }
+  }
+
+  // ----- showing ------------------------------------------------------------------------------------------------------------------
+
+  // Looks at a row of each level, and at a row of the backdrop: what a maker changed there since is changed in the game.
+  proc look_at_row() {
+    if row == 0 {
+      columns_so_far = 0;
+      rows_so_far = 0;
+      filled_so_far = 0;
+    }
+    for l: u8 in 0 .. 8 {
+      for c: u32 in 0 .. 64 {
+        if content[LEVELS + (zext(l, 32) << 11) + (zext(row, 32) << 6) + c] != 0 {
+          filled_so_far = filled_so_far | (8'd1 << l);
+        }
+      }
+    }
+    for c: u16 in 0 .. COLS {
+      let square: u16 = (zext(row, 16) << 6) + c;
+      let k: u8 = in_level(square);
+      if k != 0 {
+        columns_so_far = c + 1 > columns_so_far ? c + 1 : columns_so_far;
+        rows_so_far = zext(row, 16) + 1;
+      }
+      if drawn[square] != k {
+        drawn[square] = k;
+        for i: u16 in 0 .. MOVERS {
+          if a_kind[i] != 0 && a_home[i] == square + 1 {
+            vanish(0x8000 | i);
+          }
+        }
+        keep(0, square);
+        if k != 0 {
+          put(k, square);
+        }
+      } else if now[square] != 0 {
+        if moves_at_all(now[square]) == 1 {
+          turn_mover(now[square], square);
+        } else {
+          map[square] = of(now[square], LOOK);
+        }
+      }
+    }
+    if row < 12 {
+      let b: u8 = place(PLACE_BACKDROP);
+      for c: u16 in 0 .. 24 {
+        let cell: u16 = zext(row, 16) * 24 + c;
+        back[cell] = b == 0 ? 0 : content[BACKDROPS + zext((b - 1)[1:0], 32) * 288 + zext(cell, 32)];
+      }
+    }
+    if row == 31 {
+      columns = columns_so_far;
+      rows = rows_so_far;
+      filled = filled_so_far;
+    }
+    row = row == 31 ? 0 : row + 1;
+  }
+
+  fn sprite_at(x: u16, y: u16, picture: u8, flip: u1, white: u1) -> u43 {
+    return cat(1'b1, white, flip, picture, y, x);
+  }
+
+  proc show_movers() {
+    for i: u16 in 0 .. MOVERS {
+      let k: u8 = a_kind[i];
+      let moves: u1 = a_x[i] != a_was_x[i] || (a_y[i] != a_was_y[i] && of(k, WEIGHT) == 0) || (a_climbs[i] == 1 && a_vy[i] != 0);
+      let airborne: u1 = of(k, WEIGHT) != 0 && a_ground[i] == 0 && a_climbs[i] == 0 && state != TITLE;
+      let picture: u8 = airborne == 1 && of(k, LOOK_IN_AIR) != 0 ? of(k, LOOK_IN_AIR) : moves == 1 && of(k, LOOK_MOVING) != 0 ? of(k, LOOK_MOVING) : of(k, LOOK);
+      let blinks: u1 = state == AGAIN && by_buttons(k) == 1 && wait[2] == 1;
+      sprites[i] = k == 0 || blinks == 1 ? 0 : sprite_at(px(a_x[i]) - camera_x, px(a_y[i]) - camera_y, picture, a_left[i] == 1 && of(k, FACES) == 0, a_white[i] != 0);
+    }
+  }
+
+  // The counters that show, from left to right in the second line of text.
+  proc show_counters() {
+    blank(1);
+    for i: u16 in 64 .. 80 {
+      sprites[i] = 0;
+    }
+    var at: u16 = 1;
+    var sprite: u16 = 64;
+    for c: u8 in 0 .. 8 {
+      let shown: u8 = of_counter(c, SHOWN);
+      let v: u16 = counter[c];
+      if shown == 1 {
+        var length: u16 = 0;
+        for i: u16 in 0 .. 10 {
+          let letter: u8 = content[COUNTERS + zext(c, 32) * 16 + zext(i, 32)];
+          if letter > 0x20 {
+            length = i + 1;
+          }
+          if at + i < 40 {
+            text[40 + at + i] = letter > 0x20 ? letter : 0;
+          }
+        }
+        at = at + length + 1;
+        if at < 35 {
+          digits(40 + at, v);
+        }
+        at = at + digits_of(v) + 2;
+      } else if shown == 2 {
+        for i: u16 in 0 .. 10 {
+          if i < v && sprite < 80 {
+            sprites[sprite] = sprite_at(at * 8 + i * 13, 4, of_counter(c, SHOWN_AS), 0, 0);
+            sprite = sprite + 1;
+          }
+        }
+        at = at + ((v > 10 ? 10 : v) * 13 + 7) / 8 + 1;
+      } else if shown == 3 {
+        if sprite < 80 {
+          sprites[sprite] = sprite_at(at * 8, 4, of_counter(c, SHOWN_AS), 0, 0);
+          sprite = sprite + 1;
+        }
+        if at < 32 {
+          digits(40 + at + 2, v);
+        }
+        at = at + digits_of(v) + 4;
+      }
+    }
+  }
+
+  proc clear_text() {
+    headline = 40;
+    for i: u16 in 0 .. 880 {
+      text[i] = 0;
+    }
+    for i: u16 in 64 .. 80 {
+      sprites[i] = 0;
+    }
+  }
+
+  proc blank(r: u16) {
+    for i: u16 in 0 .. 40 {
+      text[r * 40 + i] = 0;
+    }
+  }
+
+  // Writes the characters of the content from `from` on, up to the last that is not a space of the first `size`,
+  // in the middle of the first `across` cells of row r.
+  proc centre(r: u16, from: u32, size: u16, across: u16) {
+    var length: u16 = 0;
+    for i: u16 in 0 .. 40 {
+      if i < size && content[from + zext(i, 32)] > 0x20 {
+        length = i + 1;
+      }
+    }
+    let at: u16 = (across - length) >> 1;
+    for i: u16 in 0 .. 40 {
+      text[r * 40 + i] = i >= at && i < at + length ? content[from + zext(i - at, 32)] : 0;
+    }
+  }
+
+  proc say(r: u16, line: u8) {
+    centre(r, WORDS + zext(line, 32) * 40, 40, 40);
+  }
+
+  // Shows a line of WORDS at twice the size, when that fits on the screen.
+  proc head(r: u16, line: u8) {
+    let from: u32 = WORDS + zext(line, 32) * 40;
+    headline = r[7:0];
+    for i: u32 in 20 .. 40 {
+      if content[from + i] > 0x20 {
+        headline = 40;
+      }
+    }
+    if headline == 40 {
+      say(r, line);
+    } else {
+      centre(r, from, 20, 20);
+    }
+  }
+
+  proc name_place(r: u16) {
+    centre(r, PLACES + zext(level, 32) * 32, 20, 40);
+  }
+
+  // How many decimal digits a number has.
+  fn digits_of(v: u16) -> u16 {
+    return v >= 10000 ? 5 : v >= 1000 ? 4 : v >= 100 ? 3 : v >= 10 ? 2 : 1;
+  }
+
+  // Writes a number from text cell `at` on.
+  proc digits(at: u16, v: u16) {
+    var rest: u16 = v;
+    for i: u16 in 0 .. 5 {
+      let place_of: u16 = 4 - i;
+      if place_of < digits_of(v) {
+        text[at + place_of] = 0x30 + (rest % 10)[7:0];
+        rest = rest / 10;
+      }
+    }
+  }
+}

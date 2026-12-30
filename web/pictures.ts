@@ -24,19 +24,24 @@ import { unzipFile } from './zip.ts';
 
 export type Shown = { machine: Machine; id: string; name: string; shot: Shot; game: ServedGame | null };
 
-// Every game that has a picture: those that UGM serves, and those made in UGM, each by an id that is its own on its machine.
+// Every game that has a picture: those that UGM serves, and those made in UGM, with what new games start from, each by an id that is its own on its machine.
 export const shownGames = (list: Machine[]): Shown[] => list.flatMap((machine) => [
   ...(machine.about.picture ? [{ machine, id: machine.name, name: machine.about.name, shot: machine.about.picture, game: null }] : []),
+  ...machine.about.starts.flatMap((s) => (s.picture && s.id !== machine.name ? [{ machine, id: s.id, name: s.name, shot: s.picture, game: null }] : [])),
   ...(machine.setups?.games ?? []).map((game) => ({ machine, id: game.id, name: game.name, shot: game.picture, game }))]);
 
 // The path of a game's picture from the app's directory.
 export const picturePath = (s: Shown): string => pictureOf(s.machine.name, s.id);
 
+// What fills the storages of a game made in UGM: the machine's own content, but for what a game to start from has instead.
+const contentOf = ({ machine, id }: Shown): Machine['content'] => machine.content && { ...machine.content,
+  storages: Object.fromEntries(Object.entries(machine.content.storages).map(([name, x]) => [name, { ...x, base64: machine.starts[id]?.[name] ?? x.base64 }])) };
+
 // Where a game's picture is kept: by the machine's sources, the root and what fills its storages, and the shot.
 export function keptPicture(s: Shown): string {
   const setups = s.machine.setups;
   const setup = s.game && setups!.setups.find((x) => x.name === s.game!.setup)!;
-  const media = s.game === null ? s.machine.content : [setup, setups!.served[s.game.served].file.sha256, s.game.command, s.game.values,
+  const media = s.game === null ? contentOf(s) : [setup, setups!.served[s.game.served].file.sha256, s.game.command, s.game.values,
     Object.values(setups!.served).flatMap(pinnedFiles).map((p) => p.sha256), Object.entries(setups!.made).map(([id, m]) => [id, sha256(m.bytes as Uint8Array)])];
   const key = sha256(new TextEncoder().encode(JSON.stringify([s.machine.sources, s.machine.roots[0], media, s.shot])));
   return join(root, '.cache', 'pictures', `${key}.png`);
@@ -48,7 +53,7 @@ export async function startGame(s: Shown, medium?: { path: string; bytes: Uint8A
   const { machine, game } = s;
   if (game === null) {
     const session = new Session(elaborate(machine.sources, machine.roots[0]), wasm);
-    for (const [name, x] of Object.entries(machine.content?.storages ?? {})) session.load(name, new Uint8Array(Buffer.from(x.base64, 'base64')));
+    for (const [name, x] of Object.entries(contentOf(s)?.storages ?? {})) session.load(name, new Uint8Array(Buffer.from(x.base64, 'base64')));
     return session;
   }
   const setups = machine.setups as Setups;

@@ -10,7 +10,14 @@
 //                                         ("start" defaults to 0; S may be negative)
 //   { "array": N, "offsets": [o0, ...], "of": L }   N values of layout L; value k starts at offset ok
 //   { "record": [{ "name": F, "at": B, "of": L }, ...] }   named values; field F starts at offset B
-//   { "enum": L, "names": { "<code>": "<symbol>", ... } } a number of layout L, shown as its symbol where it has one
+//                                         With "reads": { "by": F, "as": { "<symbol>": "<text>", ... } }, tools show the
+//                                         record as the text that belongs to the symbol of its field F, an enum: in the
+//                                         text, {F} stands for the field of that name, and a field that it does not
+//                                         name is not shown. A symbol without a text says that the record is not used,
+//                                         and tools offer to use it; the symbol of code 0 is one, where any is
+//   { "enum": L, "names": { "<code>": "<symbol>", ... } } a number of layout L, shown as its symbol where it has one.
+//                                         With "from": NAME, a number without a symbol picks an element of lens NAME,
+//                                         whose view is an array, and tools draw the number as "indexes" says below
 //   { "note": L, "above": M }             a musical note: a number of layout L. Number 0 is "rest"; any other number v
 //                                         is the note v semitones above note M, both numbered as MIDI numbers notes
 //                                         (69 is A4), shown by its name: "C4", "C#4" (never as a flat), "B-1"
@@ -32,7 +39,8 @@
 // name 0, a lens must fix.
 // Two optional fields of a lens relate it to another lens of the same lenses.json, whose view is an array:
 //   "indexes": NAME   each number of this lens picks an element of lens NAME, and tools draw the number as that
-//                     element (a colour, or a picture whose own numbers are drawn the same way)
+//                     element (a colour, or a picture whose own numbers are drawn the same way; a record by its first
+//                     field that can be drawn) and call it by the element's name: its first text
 //   "one_per": NAME   this lens's view is an array with one element for each element of lens NAME, and tools show
 //                     the two side by side
 // They change only how tools show a lens, never which bits it reads or writes.
@@ -48,11 +56,16 @@ export type Layout =
   | { bits: number[] }
   | { array: number; stride: number; start?: number; of: Layout }
   | { array: number; offsets: number[]; of: Layout }
-  | { record: { name: string; at: number; of: Layout }[] }
-  | { enum: Layout; names: Record<string, string> }
+  | { record: { name: string; at: number; of: Layout }[]; reads?: Reads }
+  | { enum: Layout; names: Record<string, string>; from?: string }
   | { note: Layout; above: number }
   | { rgb: number; red?: number; green?: number; blue?: number }
   | { text: number };
+
+// How a record is read as a sentence (see "record" above), and the text in its parts: words, and the names of fields.
+export type Reads = { by: string; as: Record<string, string> };
+export const sentenceOf = (text: string): ({ words: string } | { field: string })[] =>
+  text.split(/(\{[^{}]*\})/).filter((x) => x !== '').map((x) => (x.startsWith('{') ? { field: x.slice(1, -1) } : { words: x }));
 
 // The name of a note (see "note" above), and the note of a name, or null for text that names none.
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -177,7 +190,7 @@ function parseLayout(v: unknown, what: string, measures: Measure[] = [], place: 
     return { array: n, stride: size('stride'), start: v.start === undefined ? 0 : size('start'), of: parseLayout(v.of, `${what}.of`, measures, [...place, 'of']) };
   }
   if ('record' in v) {
-    keysOnly(v, ['record'], what);
+    keysOnly(v, ['record', 'reads'], what);
     if (!Array.isArray(v.record) || v.record.length < 1) fail(`${what}.record is not a list of fields`);
     const fields = (v.record as unknown[]).map((f, i) => {
       if (!isObj(f)) return fail(`${what}.record[${i}] is not an object`);
@@ -186,7 +199,7 @@ function parseLayout(v: unknown, what: string, measures: Measure[] = [], place: 
       return { name: f.name as string, at: int(f.at, `${what}.record[${i}].at`), of: parseLayout(f.of, `${what}.record[${i}].of`, measures, [...place, 'record', String(i), 'of']) };
     });
     if (new Set(fields.map((f) => f.name)).size !== fields.length) fail(`${what}.record has a field name twice`);
-    return { record: fields };
+    return { record: fields, ...(v.reads === undefined ? {} : { reads: parseReads(v.reads, fields, what) }) };
   }
   if ('text' in v) {
     keysOnly(v, ['text'], what);
@@ -204,7 +217,8 @@ function parseLayout(v: unknown, what: string, measures: Measure[] = [], place: 
     return { rgb: n, red: int(v.red, `${what}.red`), green: int(v.green, `${what}.green`), blue: int(v.blue, `${what}.blue`) };
   }
   if ('enum' in v) {
-    keysOnly(v, ['enum', 'names'], what);
+    keysOnly(v, ['enum', 'names', 'from'], what);
+    if (v.from !== undefined && (typeof v.from !== 'string' || v.from === '')) fail(`${what}.from is not the name of a lens`);
     const inner = parseLayout(v.enum, `${what}.enum`);
     if (!('uint' in inner) && !('bits' in inner)) fail(`${what}.enum is not a number layout`);
     if (!isObj(v.names)) return fail(`${what}.names is not an object`);
@@ -216,7 +230,7 @@ function parseLayout(v: unknown, what: string, measures: Measure[] = [], place: 
       names[code] = sym as string;
     }
     if (new Set(Object.values(names)).size !== Object.keys(names).length) fail(`${what}.names has a symbol twice`);
-    return { enum: inner, names };
+    return { enum: inner, names, ...(v.from === undefined ? {} : { from: v.from as string }) };
   }
   if ('note' in v) {
     keysOnly(v, ['note', 'above'], what);
@@ -228,6 +242,31 @@ function parseLayout(v: unknown, what: string, measures: Measure[] = [], place: 
     return { note: inner, above };
   }
   return fail(`${what} is not a layout`);
+}
+
+function parseReads(v: unknown, fields: { name: string; of: Layout }[], what: string): Reads {
+  if (!isObj(v) || !isObj(v.as)) return fail(`${what}.reads is not { by, as }`);
+  keysOnly(v, ['by', 'as'], `${what}.reads`);
+  const by = fields.find((f) => f.name === v.by)?.of;
+  if (!by || !('enum' in by)) return fail(`${what}.reads.by is not a field that is an enum`);
+  for (const [symbol, text] of Object.entries(v.as)) {
+    if (!Object.values(by.names).includes(symbol)) fail(`${what}.reads.as has "${symbol}", which is not a symbol of "${String(v.by)}"`);
+    if (typeof text !== 'string') return fail(`${what}.reads.as["${symbol}"] is not text`);
+    const named = sentenceOf(text).flatMap((x) => ('field' in x ? [x.field] : []));
+    for (const f of named) if (!fields.some((x) => x.name === f)) fail(`${what}.reads.as["${symbol}"] names "${f}", which is not a field`);
+    if (new Set(named).size !== named.length) fail(`${what}.reads.as["${symbol}"] names a field twice`);
+    if (!named.includes(v.by as string)) fail(`${what}.reads.as["${symbol}"] does not name "${String(v.by)}"`);
+  }
+  const unused = Object.entries(by.names).filter(([, symbol]) => !(symbol in (v.as as object)));
+  if (unused.length > 0 && !unused.some(([code]) => code === '0')) fail(`${what}.reads.as has no text for "${unused[0][1]}"`);
+  return { by: v.by as string, as: v.as as Record<string, string> };
+}
+
+// The names of the lenses that the enums of a layout pick from.
+export function picksFrom(l: Layout): string[] {
+  if ('array' in l) return picksFrom(l.of);
+  if ('record' in l) return [...new Set(l.record.flatMap((f) => picksFrom(f.of)))];
+  return 'enum' in l && l.from !== undefined ? [l.from] : [];
 }
 
 // Reads and validates lenses.json against a root Design of its machine: one whose root is the component lenses.root
@@ -289,6 +328,11 @@ export function parseLenses(data: unknown, design: Design): Lenses {
       // The count of a view's array: its number, or the sum that gives it.
       const count = (x: Lens) => JSON.stringify(x.measures?.find((m) => m.place.join('.') === 'view.array')?.sum ?? (x.view as { array: number }).array);
       if (!('array' in l.view) || count(l) !== count(lenses.find((x) => x.name === l.one_per)!)) fail(`lens "${l.name}" is one_per "${l.one_per}", but its view is not an array of as many elements`);
+    }
+    for (const from of picksFrom(l.view)) {
+      const o = lenses.find((x) => x.name === from);
+      if (!o) fail(`lens "${l.name}" picks from "${from}", which is not a lens`);
+      if (!('array' in o!.view)) fail(`lens "${l.name}" picks from "${from}", whose view is not an array`);
     }
     for (const m of l.measures ?? []) {
       for (const t of m.sum) {
@@ -576,6 +620,13 @@ export function generate(lens: Lens, next: () => number): Value {
     return l.names[String(code)] ?? code;
   };
   return gen(lens.view);
+}
+
+// What a value of layout l is called: the first text in it that is not blank, without the spaces around it; '' when it has none.
+export function nameIn(l: Layout, v: Value): string {
+  if ('text' in l) return (v as string).replace(/[\0-\x1f]/g, ' ').trim();
+  if ('record' in l) return l.record.map((f) => nameIn(f.of, (v as { [f: string]: Value })[f.name])).find((n) => n !== '') ?? '';
+  return '';
 }
 
 // The part of a value at `path` (array indices and field names), and a copy of a value with that part replaced.

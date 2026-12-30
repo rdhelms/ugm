@@ -1,0 +1,103 @@
+// Tinker: a game to start from, made in UGM, whose rules are content too. A maker says what things there are, how each of
+// them moves, and what happens when: "when Ship meets Rock, then Ship vanishes, and Lives goes down by 1". Games as unlike
+// as a shooter, a maze, a puzzle with crates and a game of bat and ball are the same description with other content.
+//
+// Everything of a game is in its content (a host media), which lenses.json shows: the colours, the pictures, the things, the
+// rules, the levels, the numbers that the game counts, the words, the tunes and the sounds. The description reads the content
+// in every frame, so a change shows at once.
+//
+// A thing that never moves, and that nothing else sets apart, is kept in its square of the level; any other is a mover,
+// of which there are up to 64 at a time. Which of the two a thing is follows from what its maker says of it (`moves_at_all`).
+//
+// Buttons (bits of `buttons`, and of `buttons2` for the second player): 0 left, 1 right, 2 up, 3 down, 4 the action button,
+// 5 the second button, 6 start.
+//
+// The game is described at two levels, linked (link.ugm): tinker, the whole game, and tinker_turns, its rules at one
+// tick per frame.
+
+const TINKER_BYTES: u32 = 49762;
+
+component tinker {
+  in buttons: u8;
+  in buttons2: u8;
+
+  mem content: u8[TINKER_BYTES];
+  mem map: u8[2048];
+  mem back: u8[288];
+  mem text: u8[880];
+  mem sprites: u43[80];
+
+  inst video: scene(
+    COLS = 64, ROWS = 32, BACK_COLS = 24, BACK_ROWS = 12, TILES = 96, SPRITES = 80,
+    palette[i] = content[tinker_rules.PALETTE + zext(i, 32)],
+    tiles[i] = content[tinker_rules.TILES + zext(i, 32)],
+    frames[i] = content[tinker_rules.FRAMES + zext(i, 32)],
+    map = map, back = back, text = text, sprites = sprites
+  );
+  inst band: music(
+    TUNES = 6, STEPS = 64, EFFECTS = 16,
+    tunes[i] = content[tinker_rules.TUNES + zext(i, 32)],
+    tempos[i] = content[tinker_rules.TEMPOS + zext(i, 32)],
+    voices[i] = content[tinker_rules.VOICES + zext(i, 32)],
+    effects[i] = content[tinker_rules.EFFECTS + zext(i, 32) + zext(i, 32) / 5 * 11]  // a sound's name is after its 5 bytes
+  );
+  inst audio: sound(TICKS = 48000, RATE = 24000);
+  inst input: pad;
+  inst input2: pad;
+  inst rules: tinker_rules(content = content, map = map, back = back, text = text, sprites = sprites);
+
+  join video, input;
+  join video, input2;
+  join video, band;
+  join video, rules;
+  join band, rules;
+  join audio, band;
+
+  host clock main(ticks = 48000);  // 800 ticks per frame, 60 frames per second
+  host video screen(memory = video.fb, width = 320, height = 180, frame = video.frame);
+  host audio speaker(samples = 24000, strobe = audio.strobe, channels = [audio.level]);
+  host media content(memory = content);
+  host save record(memory = rules.record);
+  host pad player(input = buttons, left = 0, right = 1, up = 2, down = 3, buttons = [4, 5, 6], labels = ["Action", "Second", "Start"]);
+  host pad player2(input = buttons2, left = 0, right = 1, up = 2, down = 3, buttons = [4, 5], labels = ["Action", "Second"]);
+
+  comb {
+    input.held = buttons;
+    input2.held = buttons2;
+    rules.held = buttons;
+    rules.held2 = buttons2;
+    rules.pressed = input.pressed;
+    rules.pressed2 = input2.pressed;
+  }
+}
+
+// The rules at one tick per frame: every tick is the tick in which the whole game takes its turn.
+component tinker_turns {
+  in buttons: u8;
+  in buttons2: u8;
+
+  mem content: u8[TINKER_BYTES];
+  mem map: u8[2048];
+  mem back: u8[288];
+  mem text: u8[880];
+  mem sprites: u43[80];
+  reg last: u8;   // `buttons` in the previous frame
+  reg last2: u8;
+
+  inst rules: tinker_rules(content = content, map = map, back = back, text = text, sprites = sprites);
+
+  host media content(memory = content);
+
+  comb {
+    rules.frame = 1;
+    rules.held = buttons;
+    rules.held2 = buttons2;
+    rules.pressed = buttons & ~last;
+    rules.pressed2 = buttons2 & ~last2;
+  }
+
+  tick {
+    last = buttons;
+    last2 = buttons2;
+  }
+}
