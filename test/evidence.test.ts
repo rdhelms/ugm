@@ -72,6 +72,15 @@ test('the shares of a division hold every unit once, and judged share by share g
   for (const [m, failing] of [[claims(23, 23), []], [claims(23, 23), ['u7']], [claims(22, 22), []], [claims(24, 24), []]] as [Claims[], string[]][]) {
     assert.equal(byShares(m, (share) => run(share, failing)), whole(m, run(units, failing)));
   }
+  // A claim that names the units that fail holds, whole and by shares, when exactly those fail.
+  const naming = (total: number, failing: string[]): Claims[] => [{ machine: 'm', original: false, claims: [{ ...claim('a', 0), expect: { unit: 'opcode', total, passing: total - failing.length, failing } }] }];
+  for (const [m, failing, holds] of [
+    [naming(23, ['u7', 'u8']), ['u7', 'u8'], true], [naming(23, ['u7', 'u8']), ['u7', 'u9'], false], [naming(23, ['u7', 'u8']), ['u7'], false],
+    [naming(23, ['u7']), ['u7', 'u8'], false], [naming(23, ['u99']), ['u7'], false], [naming(23, ['u99']), [], false], [naming(24, ['u7']), ['u7'], false],
+  ] as [Claims[], string[], boolean][]) {
+    assert.equal(whole(m, run(units, failing)), holds);
+    assert.equal(byShares(m, (share) => run(share, failing)), holds);
+  }
   // A unit lost from a share's run, or one added to it, fails the share.
   const share = shareOf(units, 2, 3);
   assert.match(judgeShare(claims(23, 23), check, units, share, run(share.slice(1)))[0].problem ?? '', /not the share's units/);
@@ -86,6 +95,12 @@ test('claims.json is validated', () => {
   assert.throws(() => parseClaims({ ...good, extra: 1 }), /unknown field "extra"/);
   assert.throws(() => parseClaims({ ...good, claims: [{ ...claim('a', 1), evidence: 'prose' }] }), /evidence is not one of/);
   assert.throws(() => parseClaims({ ...good, claims: [claim('a', 3)] }), /passing is more than its total/);
+  const naming = (failing: unknown) => ({ ...good, claims: [{ ...claim('a', 1), expect: { unit: 'opcode', total: 2, passing: 1, failing } }] });
+  assert.deepEqual(parseClaims(naming(['x'])).claims[0].expect.failing, ['x']);
+  assert.throws(() => parseClaims(naming('x')), /failing is not a list of unit ids/);
+  assert.throws(() => parseClaims(naming([''])), /failing is not a list of unit ids/);
+  assert.throws(() => parseClaims(naming([])), /does not name each of the 1 units/);
+  assert.throws(() => parseClaims(naming(['x', 'x'])), /does not name each of the 1 units/);
   const withOrigin = (origin: unknown, evidence = 'corpus') => ({ ...good, claims: [{ ...claim('a', 1), evidence, source: { ...claim('a', 1).source, origin } }] });
   assert.deepEqual(parseClaims(withOrigin({ kind: 'generated-by-implementation', from: 'X', url: 'o' })).claims[0].source.origin, { kind: 'generated-by-implementation', from: 'X', url: 'o' });
   assert.deepEqual(parseClaims(withOrigin({ kind: 'generated-by-implementation', url: 'o' })).claims[0].source.origin, { kind: 'generated-by-implementation', url: 'o' });
