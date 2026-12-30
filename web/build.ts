@@ -20,7 +20,7 @@ import { elaborate, parseLenses, parseRoot } from '../src/index.ts';
 import { judge, parseClaims, parseRuns, recordedResult, runBasis, type Claim } from '../src/evidence.ts';
 import { sourcesFor } from '../src/sources.ts';
 import { programModule } from '../src/compile.ts';
-import { cataloguedFor, labelsFor, listingFor, parseAbout, shelfOf, type About, type Listing, type Shelf } from './listing.ts';
+import { cataloguedFor, labelsFor, listingFor, startsOf, parseAbout, shelfOf, type About, type Listing, type Shelf } from './listing.ts';
 import { bunzip2 } from './bzip2.ts';
 import { cArray, compressedOnSite, MAX_FILE, optionRom, parseSetups, pinnedFiles, servedModule, servedProblems, sitePath, type Pinned, type Setups, type Step, type Upstream } from './setup.ts';
 import { parseSets } from './sets.ts';
@@ -68,6 +68,7 @@ export type Machine = {
   original: boolean; // its claims.json says it was made in UGM
   claims: Claim[]; // the claims of its claims.json
   about: About; // its about.json
+  starts: Record<string, Record<string, string>>; // what fills storages for each game of about.starts, by its id: storage name -> bytes in base64
   shelf: Shelf; // what a person can do with its first root (shelfOf)
   setups: Setups | null; // its setups.json (setup.ts)
   drives: string[]; // the storages of its own components whose media a person changes while it runs (ir.ts, `removable`)
@@ -100,6 +101,11 @@ export function readMachines(wanted: (name: string) => boolean): Machine[] {
           [storage, { file, base64: readFileSync(join(dir, d, file)).toString('base64') }])),
       };
       const claims = claimsOf(join(dir, d));
+      const about = aboutOf(join(dir, d));
+      const starts = Object.fromEntries(about.starts.map((s) => [s.id, Object.fromEntries(Object.entries(s.content).map(([storage, file]) => {
+        if (!content?.storages[storage]) throw new Error(`machines/${d}/about.json: ${s.id} fills "${storage}", which has no content of the machine's own`);
+        return [storage, readFileSync(join(dir, d, file)).toString('base64')];
+      }))]));
       const lensFile = join(dir, d, 'lenses.json');
       const lenses = existsSync(lensFile) ? { file: `machines/${d}/lenses.json`, text: readFileSync(lensFile, 'utf8') } : null;
       const setups = setupsOf(join(dir, d));
@@ -110,7 +116,7 @@ export function readMachines(wanted: (name: string) => boolean): Machine[] {
       const kept = content?.root === rootNames[0] ? content.storages : {};
       return {
         name: d, sources, roots: rootNames, content, lenses, original: claims?.original ?? false, claims: claims?.claims ?? [],
-        about: aboutOf(join(dir, d)), shelf: shelfOf(host, kept, setups !== null), setups, drives: drivesOf(own),
+        about, starts, shelf: shelfOf(host, kept, setups !== null), setups, drives: drivesOf(own),
       };
     });
 }
@@ -201,13 +207,16 @@ export function machineModules(): Map<string, string> {
   out.set('catalog.js', constant('catalogued', cataloguedFor(entries, new Set(list.map((m) => m.name)))));
   const used = new Map(list.flatMap((m) => m.sources).map((s) => [s.file, s]));
   const dirOf = (file: string): string => file.split('/')[1];
-  for (const { name, sources, roots, content, lenses, original, claims, about, drives, setups } of list) {
+  for (const { name, sources, roots, content, lenses, original, claims, about, starts, drives, setups } of list) {
     out.set(`sources/${name}.js`, constant('sources', Object.fromEntries([...used].filter(([file]) => dirOf(file) === name))) + constant('about', about));
     const dirs = [...new Set(sources.map((s) => dirOf(s.file)))];
     out.set(`machines/${name}.js`, `import { about } from '../sources/${name}.js';\n`
       + dirs.map((d, k) => `import { sources as from${k} } from '../sources/${d}.js';\n`).join('')
       + `const sources = [${sources.map((s) => `from${dirs.indexOf(dirOf(s.file))}[${text(s.file)}]`).join(', ')}];\n`
       + `export const machine = { ...${text({ name, roots, content, lenses, original, claims, drives })}, about, sources };\n`);
+    for (const s of startsOf(about)) {
+      if (s.module) out.set(s.module, constant('deflated', Object.fromEntries(Object.entries(starts[s.id]).map(([storage, base64]) => [storage, deflateRawSync(Buffer.from(base64, 'base64')).toString('base64')]))));
+    }
     if (!setups) continue;
     const made = Object.entries(setups.made).map(([id, f]) => {
       const module = `made/${name}/${id}.js`;

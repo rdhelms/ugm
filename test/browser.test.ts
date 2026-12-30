@@ -2686,8 +2686,8 @@ describe('playing with less of one\'s hands or eyes', () => {
     test(`${look}: the player, with every panel open, meets the accessibility guidelines that can be checked by a program`, async () => {
       const context = await browser.newContext(options);
       const found: string[] = [];
-      // A game made in UGM, a machine that waits for a game, and a machine with a keyboard.
-      for (const machine of ['ramble', 'nes', 'chip8']) {
+      // Games made in UGM, a machine that waits for a game, and a machine with a keyboard.
+      for (const machine of ['ramble', 'tinker', 'nes', 'chip8']) {
         const page = await openApp(context, `?machine=${machine}`);
         await page.click('#pause', { force: true }).catch(() => {}); // a machine that waits has no such button
         for (const view of ['play', 'change', 'inside']) {
@@ -2695,6 +2695,15 @@ describe('playing with less of one\'s hands or eyes', () => {
           await page.$$eval('details', (all) => { for (const d of all) d.open = true; });
           await page.waitForTimeout(500);
           found.push(...await faults(page, `${machine}, ${view}`));
+          // Each editor of a game whose rules, things and levels are all shown in ways of their own. The cells of a picture and of
+          // a backdrop are smaller on a phone than the guidelines ask for, so that all of it is in sight there.
+          if (machine === 'tinker' && view === 'change') {
+            for (const chip of await page.locator('#lens-chips button').all()) {
+              await chip.click();
+              const small = /: All touch targets must be .*: <button class="lens-cell"/;
+              found.push(...(await faults(page, `${machine}, ${await chip.textContent()}`)).filter((f) => !small.test(f)));
+            }
+          }
         }
         if (machine === 'chip8') {
           await page.click('#controls-choose');
@@ -3891,7 +3900,7 @@ describe('making a new game in the browser', () => {
     const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
     const page = await context.newPage();
     await page.goto(`${server.url}play/`);
-    await page.click(`.card[data-template="${template}"]`);
+    await page.click(`.card[data-start="${template}"]`);
     await page.waitForURL(/\?work=[0-9a-f]{16}$/);
     await ready(page);
     await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 3 * 27258);
@@ -3918,7 +3927,7 @@ describe('making a new game in the browser', () => {
     const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
     const page = await context.newPage();
     await page.goto(`${server.url}play/`);
-    await page.click('.card[data-template="hop"]');
+    await page.click('.card[data-start="hop"]');
     await page.waitForURL(/\?work=[0-9a-f]{16}$/);
     await ready(page);
     await page.selectOption('#lens', 'sounds');
@@ -3938,7 +3947,7 @@ describe('making a new game in the browser', () => {
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(`${server.url}play/`);
-    await page.click('.card[data-template="ramble"]');
+    await page.click('.card[data-start="ramble"]');
     await page.waitForURL(/\?work=[0-9a-f]{16}$/);
     await ready(page);
     // The board: a stroke paints every cell it passes, however fast, and a box fills in one step of undo.
@@ -4031,7 +4040,7 @@ describe('making a new game in the browser', () => {
     const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
     const page = await context.newPage();
     await page.goto(`${server.url}play/`);
-    await page.click('.card[data-template="hop"]');
+    await page.click('.card[data-start="hop"]');
     await page.waitForURL(/\?work=[0-9a-f]{16}$/);
     await ready(page);
     await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 3 * 27258);
@@ -4076,7 +4085,7 @@ describe('making a new game in the browser', () => {
     page.on('pageerror', (e) => errors.push(e.message));
     await page.goto(`${server.url}play/`);
     // The library offers each template; one becomes a new game of the person's own, kept in this browser.
-    await page.click('.card[data-template="hop"]');
+    await page.click('.card[data-start="hop"]');
     await page.waitForURL(/\?work=[0-9a-f]{16}$/);
     await ready(page);
     assert.equal(await page.textContent('#name'), 'My game from Hop');
@@ -4219,6 +4228,91 @@ describe('making a new game in the browser', () => {
     assert.match((await theirs.textContent('#error'))!, /^The game in this link can’t be played: it is damaged/);
     assert.deepEqual(theirErrors, []);
     await other.close();
+  });
+
+  test('makes a game out of an empty one: a new thing, its place in the level and the rules about it are chosen, not programmed', async () => {
+    const context = await browser.newContext({ viewport: { width: 1400, height: 1000 } });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(`${server.url}play/`);
+    // The shelf offers each game that a template can start from as a card of its own.
+    await page.click('.card[data-start="empty"]');
+    await page.waitForURL(/\?work=[0-9a-f]{16}$/);
+    await ready(page);
+    const lens = (name: string) => page.click(`#lens-chips [data-lens="${name}"]`);
+    // A thing gets a name, which is ready to type over, and a picture.
+    await lens('things');
+    assert.deepEqual(await page.$$eval('#lens-editor .lens-thumb:not([hidden])', (all) => all.map((b) => b.textContent)), ['nothing', 'Hero']);
+    await page.click('#lens-editor .lens-add');
+    await page.keyboard.type('Coin');
+    assert.equal(await page.textContent('#lens-editor .lens-chosen-title'), 'Coin');
+    const picture = '#lens-editor .lens-chosen .lens-field:has(> .lens-name:text-is("picture"))';
+    await page.click(`${picture} summary`);
+    await page.click(`${picture} .lens-brush[data-value="16"]`);
+    // The level is painted with the things by name.
+    await lens('levels');
+    await page.click('#lens-editor .lens-brush:has-text("Coin")');
+    const board = page.locator('.lens-board-picture');
+    const cell = await board.evaluate((c) => c.getBoundingClientRect().width / 64);
+    await board.click({ position: { x: 12.5 * cell, y: 5.5 * cell } });
+    assert.equal(await page.textContent('.lens-board-place'), 'column 12, row 5: Coin');
+    // The running game shows it before the backdrop, whose colour is the same all along a line.
+    const shown = () => page.waitForFunction(([x, y]) => {
+      const at = (document.querySelector('canvas[data-name="screen"]') as HTMLCanvasElement).getContext('2d')!;
+      return at.getImageData(x, y, 1, 1).data.join() !== at.getImageData(0, y, 1, 1).data.join();
+    }, [12 * 16 + 8, 5 * 16 + 12]);
+    await shown();
+    // A rule is a sentence, chosen word by word: when Hero meets Coin, then the other vanishes, and the game is won.
+    await lens('rules');
+    const pick = (what: string, label: string) => page.selectOption(`#lens-editor [aria-label="${what}"]`, { label });
+    const rules = () => page.$$eval('#lens-editor .lens-rule', (all) => all.map((r) => [...r.querySelectorAll('.lens-before, select, input, .lens-words')]
+      .map((e) => (e instanceof HTMLSelectElement ? e.selectedOptions[0].textContent : e instanceof HTMLInputElement ? e.value : e.textContent)).filter((w) => w).join(' ')));
+    assert.deepEqual(await rules(), []);
+    await page.click('#lens-editor .lens-add');
+    await pick('1 when who', 'Hero');
+    await pick('1 when other', 'Coin');
+    await page.click('#lens-editor .lens-rule button:text-is("+ then")');
+    await pick('1 then 1 who', 'the other');
+    await page.click('#lens-editor .lens-rule button:text-is("+ then")');
+    await pick('1 then 2 what', 'the game is won');
+    const RULE = 'when Hero meets Coin then the other vanishes and the game is won';
+    assert.deepEqual(await rules(), [RULE]);
+    // Another rule, moved before it, taken away, and brought back.
+    await page.click('#lens-editor .lens-rules > .lens-add');
+    await pick('2 when who', 'Hero');
+    await pick('2 when what', 'comes to the edge');
+    await page.click('#lens-editor [aria-label="Move rule 2 up"]');
+    assert.deepEqual(await rules(), ['when Hero comes to the edge', RULE]);
+    await page.waitForTimeout(700); // changes soon after each other are one step of undo (app.ts, LENS_STROKE_MS)
+    await page.click('#lens-editor [aria-label="Take away rule 1"]');
+    assert.deepEqual(await rules(), [RULE]);
+    await page.click('#lens-undo');
+    assert.deepEqual(await rules(), ['when Hero comes to the edge', RULE]);
+    await page.click('#lens-redo');
+    assert.deepEqual(await rules(), [RULE]);
+    // What the game says when it is won, in a line that the page can read from the picture (reader.ts).
+    const WON = 'THE COIN IS YOURS AND SO IS THE GAME';
+    await lens('words');
+    await page.fill('#lens-editor label:has(.lens-name:text-is("when the game is won")) input', WON);
+    // Kept with the game: opened again, it has the rule, and the game is won by it.
+    await page.reload();
+    await ready(page);
+    await lens('rules');
+    assert.deepEqual(await rules(), [RULE]);
+    await shown();
+    await page.click('#views [data-view="play"]');
+    await page.click('#telling-toggle');
+    const says = (line: string) => page.waitForFunction((x) => [...document.querySelectorAll('#telling-text p')].some((p) => p.textContent === x), line);
+    await says('PRESS ACTION TO START');
+    await page.keyboard.down('Space');
+    await says('YOUR LEVEL');
+    await page.keyboard.up('Space');
+    await page.keyboard.down('ArrowRight');
+    await says(WON);
+    await page.keyboard.up('ArrowRight');
+    assert.deepEqual(errors, []);
+    await context.close();
   });
 
   test('on a phone: a game starts from a template and its level is painted by touch', async () => {
@@ -4681,14 +4775,14 @@ describe('the site', () => {
     const listed = machines();
     const titles = { ready: 'Ready to play', supply: 'Bring your own game', inspect: 'Without a screen' } as const;
     // What plays at once comes first, the games that UGM serves among it (setup.ts, `games`), each once; then the games that their owners let anyone download (setup.ts, `offered`), each a link to
-    // the owners' page; then the templates (listing.ts `About.template`) together under Make a game;
+    // the owners' page; then the templates (listing.ts `About.starts`) together under Make a game;
     // then the other shelves.
-    const onShelf = (k: keyof typeof titles) => [titles[k], listed.filter((m) => m.shelf === k && !m.about.template).map((m) => m.about.name).sort()] as [string, string[]];
+    const onShelf = (k: keyof typeof titles) => [titles[k], listed.filter((m) => m.shelf === k && m.about.starts.length === 0).map((m) => m.about.name).sort()] as [string, string[]];
     const offered: [string, string[]] = ['Free to download', listed.flatMap((m) => m.setups?.offered ?? []).map((g) => g.name)];
     const served = [...new Set(listed.flatMap((m) => m.setups?.games ?? []).map((g) => g.name))];
     const ready: [string, string[]] = [titles.ready, [...onShelf('ready')[1], ...served].sort()];
     for (const s of shelves) if ((Object.values(titles) as string[]).includes(s[0] as string)) (s[1] as string[]).sort();
-    const expected = [ready, offered, ['Make a game', listed.filter((m) => m.about.template).map((m) => m.about.name)],
+    const expected = [ready, offered, ['Make a game', [...listed].sort((a, b) => b.about.starts.length - a.about.starts.length).flatMap((m) => m.about.starts.map((s) => s.name))],
       ...(['supply', 'inspect'] as const).map(onShelf)].filter(([, names]) => names.length > 0);
     assert.deepEqual(shelves, expected);
     // A game of each machine comes before the second of any. The first cards are in sight, and a press shows the rest.
@@ -4886,15 +4980,15 @@ describe('the site', () => {
     await context.close();
   });
 
-  test('the library shows a card for every description in machines/, and a card opens its description', async () => {
+  test('the library shows a card for every description in machines/, or for each game to start from that one has, and a card opens its description', async () => {
     const context = await browser.newContext();
     const { page, errors } = await visit(context, 'play/');
     await page.waitForSelector('#library:not([hidden]) .card');
     const listed = machines();
     const cards = await page.$$eval('.card:not([target]) h3', (hs) => hs.map((h) => h.textContent));
     const served = new Set(listed.flatMap((m) => m.setups?.games ?? []).map((g) => g.name));
-    assert.deepEqual([...cards].sort(), [...listed.map((m) => m.about.name), ...served].sort());
-    assert.equal(await page.locator('.kicker.original').count(), listed.filter((m) => m.original).length);
+    assert.deepEqual([...cards].sort(), [...listed.flatMap((m) => (m.about.starts.length > 0 ? m.about.starts : [m.about]).map((x) => x.name)), ...served].sort());
+    assert.equal(await page.locator('.kicker.original').count(), listed.filter((m) => m.original).reduce((n, m) => n + Math.max(1, m.about.starts.length), 0));
     await page.fill('#search', 'square');
     await page.click('.card:has(h3:text-is("Square"))');
     await ready(page);

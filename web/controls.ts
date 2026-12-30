@@ -8,7 +8,8 @@
 // with a shift bit held). Its `host pad` declarations (`HostInfo.pads`) say which bits are directions and which are
 // buttons: by default the directions of the first pad are the arrow keys. A button of the first pad whose label
 // NAMED_BUTTONS names takes that key, when no bit has taken it; its other buttons, in the order declared, take the keys of
-// DEFAULT_KEYS after the arrows. Every other bit of an input that has no places, in port order and then bit order, takes
+// DEFAULT_KEYS after the arrows. When that leaves W, A, S and D, they are the directions of the second pad, and its buttons take the
+// next keys, so that two people can play at one keyboard. Every other bit of an input that has no places, in port order and then bit order, takes
 // the next key of DEFAULT_KEYS that no bit has yet; DEFAULT_KEYS leaves out every key that is a place of a bit and, when
 // the description declares a keyboard, the keys that type characters (TYPING).
 //
@@ -35,6 +36,7 @@ export type Pad = { input: string; directions: Directions | null; buttons: { bit
 export type Stick = { x: { name: string; width: number }; y: { name: string; width: number } };
 export const DIRECTIONS = ['up', 'down', 'left', 'right'] as const;
 const ARROWS = { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight' };
+const SECOND_ARROWS = { up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD' };
 
 // The KeyboardEvent.code of each usage ID of the USB HID Keyboard/Keypad page, as the W3C's "UI Events KeyboardEvent
 // code Values" maps them.
@@ -77,7 +79,7 @@ const SAME_EVERYWHERE = /^(Numpad.*|Space|Enter|Tab|Backspace|Escape)$/;
 // The key (KeyboardEvent.code) that people expect for a button of each of these labels, whatever the machine. Only labels
 // with one meaning are here: a label such as "A" names a face button on one machine and a hexadecimal key on another, so it
 // takes its keys in order.
-const NAMED_BUTTONS: Record<string, string> = { Start: 'Enter', Select: 'ShiftRight', Jump: 'Space', Fire: 'Space' };
+const NAMED_BUTTONS: Record<string, string> = { Start: 'Enter', Select: 'ShiftRight', Jump: 'Space', Fire: 'Space', Action: 'Space' };
 
 // What a press of a control does: the machine has it held for as long as the person holds it, or, with `stays`, from one
 // press to the next; and with `repeats` it is pressed over and over for that long, for a person who cannot hold a button or
@@ -111,7 +113,7 @@ export function labelled(bindings: Binding[], pads: Pad[]): Binding[] {
   });
 }
 
-// byName: buttons whose label NAMED_BUTTONS names take its keys; false gives the defaults from before it existed.
+// byName: buttons whose label NAMED_BUTTONS names take its keys, and a second pad W, A, S and D; false gives the defaults from before it existed.
 export function defaultBindings(ports: { name: string; width: number }[], keyboards: Keyboard[] = [], pads: Pad[] = [], places: Places[] = [], byName = true): Binding[] {
   const at = (port: string, bit: number) => `${port}/${bit}`;
   const placesOf = new Map<string, string[]>();
@@ -126,13 +128,13 @@ export function defaultBindings(ports: { name: string; width: number }[], keyboa
   // The first pad's controls, and the label of every pad's controls.
   const given = new Map<string, string | null>();
   const labels = labelsOf(pads);
-  const first = pads[0];
+  const [first, second] = pads;
+  const take = <T>(list: T[], x: T): T => {
+    const k = list.indexOf(x);
+    if (k >= 0) list.splice(k, 1);
+    return x;
+  };
   if (first) {
-    const take = <T>(list: T[], x: T): T => {
-      const k = list.indexOf(x);
-      if (k >= 0) list.splice(k, 1);
-      return x;
-    };
     for (const d of DIRECTIONS) {
       const bit = first.directions?.[d];
       if (bit != null) given.set(at(first.input, bit), take(keys, ARROWS[d]));
@@ -150,6 +152,13 @@ export function defaultBindings(ports: { name: string; width: number }[], keyboa
         if (key !== null) take(keys, key);
       }
       given.set(at(first.input, b.bit), key);
+    }
+  }
+  if (byName && second?.directions && second.input !== first.input && DIRECTIONS.every((d) => second.directions![d] !== null && keys.includes(SECOND_ARROWS[d]))) {
+    for (const d of DIRECTIONS) given.set(at(second.input, second.directions[d]!), take(keys, SECOND_ARROWS[d]));
+    for (const b of second.buttons) {
+      const key = keys.find((k) => !k.startsWith('Arrow') && k !== 'Enter');
+      if (key !== undefined && !placesOf.has(at(second.input, b.bit))) given.set(at(second.input, b.bit), take(keys, key));
     }
   }
   const out: Binding[] = [];

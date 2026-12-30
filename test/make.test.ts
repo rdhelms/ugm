@@ -146,7 +146,23 @@ const RAMBLE: Game = {
     assert.deepEqual([...s.read('record')], [3, 4, 5, 8, 8, 0, 0, 0, 0], 'the furthest level, and the most treasures taken in each');
   },
 };
-GAMES.push(HOP, VAULT, RAMBLE);
+// Tinker, whose content also holds what its things are and what its rules say; as it comes, it is a shooter.
+const TINKER: Game = {
+  // Start, then shoot every imp of the first level.
+  dir: 'tinker',
+  script: held(`
+    -10 J2 -1 L6 J12 L12 J12 L12 LJ12 R12 J6 RJ12 J12 R12 RJ24 R12 RJ6 -6 L24 R12 J6 R12 RJ12 J12 L6 LJ12 R12
+    L12 LJ36 L12 LJ12 L18 R24 RJ6 R12 J12 RJ12 R24 RJ12 R12 L6 J12 RJ12 R12 J6 J6 -6 L30 R6 L6 LJ6 J6 L30 R6 L6
+    R6 L78 RJ6 R18 L18 J6 LJ6 J12 R12 -40 J2 -1 R24 RJ6 R12 J12 R6
+  `),
+  frames: 900,
+  hash: '9db509e3425617dc9ca3df71d4a9afc6489d321dff0ee1ece00b62fe071dc5a5',
+  check: (s) => {
+    assert.equal(s.machine.reg('rules.state'), 2n, 'the game is being played');
+    assert.equal(s.machine.reg('rules.level'), 1n, 'in its second level');
+  },
+};
+GAMES.push(HOP, VAULT, RAMBLE, TINKER);
 
 // The machine's own content, which the host loads before the first tick (lens.ts `Lenses.content`).
 function contentOf(dir: string): { name: string; bytes: Uint8Array }[] {
@@ -625,12 +641,138 @@ test('glide: the boards lens shows the five boards from power-on, and a mod made
   assert.deepEqual([...s.read('record')].slice(0, 1), [1], 'in one move');
 });
 
+// ----- tinker's games ------------------------------------------------------------------------------------------------
+
+// What presses the buttons of each game that a person can start from: a script, or, where a ball decides, a player who looks
+// at the game before each turn of 2 frames. It gives `buttons` and `buttons2`.
+type Look = { of: (name: string) => { x: number; y: number } | null; frame: number };
+const after = (at: number, want: number, less: number, more: number): number => (want < at - 3 ? less : want > at + 3 ? more : 0);
+const TINKER_PLAY: Record<string, Script | ((l: Look) => [number, number])> = {
+  imps: held(`
+    -10 J2 -1 L6 J12 L12 J12 L12 LJ12 R12 J6 RJ12 J12 R12 RJ24 R12 RJ6 -6 L24 R12 J6 R12 RJ12 J12 L6 LJ12 R12
+    L12 LJ36 L12 LJ12 L18 R24 RJ6 R12 J12 RJ12 R24 RJ12 R12 L6 J12 RJ12 R12 J6 J6 -6 L30 R6 L6 LJ6 J6 L30 R6 L6
+    R6 L78 RJ6 R18 L18 J6 LJ6 J12 R12 -40 J2 -1 R24 RJ6 R12 J12 R6 L18 R12 L12 LJ6 L12 LJ6 L18 LJ6 RJ6 L6 LJ6
+    L12 J6 LJ12 L18 R18 RJ12 R18 RJ12 R30 RJ12 L24 LJ12 L12 LJ12 R12 L24 LJ12 L12 R12 L36 R6 RJ12 L12 R60 RJ6
+    R24 RJ12 LJ12 J6 -6 L12 LJ12 L18 R18 RJ6 LJ6 RJ6 L36 RJ12 R12 RJ12 R24 RJ12 LJ12 L72 LJ12 L96 R18 J12 R48
+    RJ12 R12 L36 R12 L24 R24 J12 L18 RJ24 R24 RJ12 L42 R12 L18 R6 L90 RJ6 J6 L30 R6 L6 J12 L90 R24 L54 J6 RJ6
+    L30 R18 RJ6 R12 RJ12 R24 L54 R6 L6 J6 R6 L24 R6 L102 R18 -6 R30 RJ12 R42 RJ6 L60 R6 J6 L174 R6 RJ12 R24 RJ6
+    J12 R12 -40 J2 -1 L6 J6 RJ12 R6 RJ12 R12 RJ12 R12 RJ6 L72 LJ6 L12 J6 L12 J6 J6 -6 L12 R6 RJ18 R24 L12 R6
+    RJ12 L18 R6 L6 R24 RJ12 L78 R30 RJ12 R6 LJ6 R6 RJ12 L18 J6 L12 R12 RJ12 J12 L18 R6 L24 R6 L18 R6 L36 R24
+    RJ12 R12 RJ12 R12 RJ12 R12 L6 LJ12 L48 R12 RJ6 L24 R12 RJ12 L42 R18 RJ12 R48 RJ12 L18 R12 L6 J12 L90 R24
+    RJ12 L36 R12 L30 R6 L36 J6 R12 L36 R6 L12 R6 L6 J12 L96 R12 RJ12 R12 RJ12 R12 RJ12 R12 RJ12 R6 RJ12 L12 R6
+    L54 R6 J6 L30 R36 L60 R12 RJ12 L12 R12 L6 J6 R12 RJ12 L36 R36 J6 J6 LJ6 L162 R6 L30 R6 L42 R30 RJ24 R90 J6
+    J6 RJ6 L6 RJ12 L42 R6 L60 R12 L6 J6 L48 R6 L6 J6 L12 RJ6 R12 LJ12 R18 RJ12 R18 RJ12 L12 R6 RJ12 L42 R6 L6 R6
+    L12 J6 LJ6 L36 R12 L54 R6 L78 R6 L102 R6 L6 R12 L6 J12 R6 RJ12 R18 RJ12 R18 RJ12 L30 R30 RJ6 J6 J6 L114 R24
+    RJ6 R18 RJ6 L6 -6 L18 LJ6 J12
+  `),
+  isles: held(`
+    -10 J2 -1 RJ24 R48 RJ24 R96 RJ24 R6 RJ24 R24 RJ24 R36 -40 J2 -1 R24 RJ24 U30 LJ24 R24 RJ24 R60 LJ6 R126 RJ6
+    R96 -40 J2 -1 RJ24 L6 -6 RJ12 R24 LJ18 R6 L12 LJ24 L12 RJ12 R24 LJ24 R12 LJ24 R12 J12 R24 J12 L24 RJ30 R6
+    RJ18 L6 J12 R24 J12 R24 J12 R6 J12 -12 J6 J12 R24 J12 J12 R12 RJ48 R18 LJ12 R24 RJ6 J24 R6 RJ12 L24 R24 RJ24
+    L24 RJ24 R24 RJ24 R72 RJ30
+  `),
+  crumbs: held(`
+    -10 J2 -1 L10 U20 R20 L40 D20 L50 U40 L10 U40 L30 D20 R20 D40 L10 D20 L20 U20 L20 R20 U40 L70 U20 L50 D40
+    R20 D20 U40 R20 U20 R20 D40 L10 R20 L10 U20 R20 U20 R30 D20 R20 U20 L10 R20 D20 R10 D20 R10 L20 R20 D40 L50
+    U40 L10 R10 D20 L20 D20 L30 U20 L20 U10 D40 L20 U20 D20 U20 L10 U20 L10 U10 L20 U40 L60 D40 R10 -40 J2 -1
+    L20 R10 U40 R50 U40 R60 L20 U20 R40 D40 L20 D20 L20 R60 D20 R20 D20 R20 U20 R20 U20 L20 U20 L20 U20 R60 D10
+    R30 U10 R40 U20 L110 D20 L20 U20 L40 D40 R20 D20 L50 D20 L40 D20 L20 U20 L20 U20 L20 D40 R60 U40 L30 R10 U20
+    R30 U20 R20 D40 R50 U20 R20 U20 R60 D40 L40 D20 L40 D20 R10 U10 L10 U20 R20 U20 L70 D20 R20 D20 L20 R10 U20
+    L40 D20 R20 L40 U10 L90 R30 U40 L20 U40 L20 U30 R50 D10 R10 L10 U10 L50 D20 L30 U10 L10 D60 L20 D20 R20
+  `),
+  shove: held(`
+    -10 J2 -1 L1 -11 L1 -11 R1 -11 R1 -11 U1 -11 D1 -11 D1 -11 U1 -11 R1 -11 R1 -61 J2 -5 L1 -11 L1 -11 U1 -11
+    R1 -11 D1 -11 R1 -11 U1 -11 R1 -11 D1 -11 D1 -11 R1 -11 D1 -11 L1 -61 J2 -5 R1 -11 R1 -11 R1 -11 L1 -11 L1
+    -11 L1 -11 L1 -11 U1 -11 U1 -11 R1 -11 R1 -11 R1 -11 R1 -11 D1 -11 R1 -11 U1 -11 L1 -11 D1 -11 D1 -11 L1 -11
+    L1 -11 U1 -11 D1 -11 L1 -11 L1 -11 U1 -11 U1 -11 R1 -11 R1 -11 R1 -11 R1 -61 J2 -5 L1 -11 U1 -11 R1 -11 U1
+    -11 U1 -11 L1 -11 L1 -11 U1 -11 U1 -11 R1 -11 D1 -11 R1 -11 R1 -11 R1 -11 R1 -11 R1 -11 L1 -11 L1 -11 L1 -11
+    L1 -11 L1 -11 L1 -11 D1 -11 R1 -11 D1 -11 R1 -11 U1 -11 L1 -11 U1 -11 R1 -11 R1 -11 R1 -11 R1 -11 D1 -11 R1
+    -11 R1 -11 U1 -11 D1 -11 L1 -11 U1 -11 L1 -11 L1 -11 L1 -11 L1 -11 D1 -11 D1 -11 D1 -11 D1 -11 L1 -11 U1 -11
+    U1 -11 U1 -11 L1 -11 U1 -11 R1 -11 R1 -11 R1 -11 R1 -11 R1 -11 R1 -11 L1 -11 L1 -11 D1 -11 D1 -11 D1 -11 L1
+    -11 D1 -11 L1 -11 U1 -11 U1 -11 U1 -11 L1 -11 U1 -11 R1 -11 R1 -11 R1 -11 R1 -21
+  `),
+  road: held(`
+    -10 J2 -1 R16 U32 L16 U16 L32 U16 L8 U16 -16 R16 U16 L8 U16 L8 U56 R24 U16 R16 U16 D8 -40 J2 -1 R24 U32 R16
+    U16 R8 U16 R16 U16 L16 -8 U32 L16 U16 R16 U8 R16 U32 R16 U16 L8 U24 L32 U32 L24 U32 -8
+  `),
+  night: held(`
+    -10 J2 -1 U24 -12 D6 U6 D6 U6 D6 U6 D12 RD12 R24 D6 U24 D12 U6 D12 R36 D12 R12 U24 -12 U12 D12 -12 U12 D12
+    U12 D12 UJ12 -12 U12 D12 U12 DJ6 -24 D30 U30 D12 -12 D6 -36 LD12 D12 U12 -6 RD12 D12 U6 D18 U24 D6 U24 D12
+    UJ12 J12 D12 U12 -12 UJ12 U12 D12 U12 D12 U6 -18 D12 U12 L6 D6 LU6 -18 J6 D6 RU6 L6 U12 -12 LU12 U6 -24 D12
+    R6 UJ6 D12 R12 RD36 D6 R30 -40 J2 -1 U18 D18 R24 RU12 D12 UJ12 U6 RD12 R36 U18 LD12 DJ12 R12 J12 D18 UJ12
+    R12 L12 U6 D12 U12 J12 -12 D12 U24 LU12 DJ12 D6 LU12 RU12 LU6 DJ6 -12 R6 LU12 D12 R12 -12 RU6 D24 UJ12 DJ12
+    UJ12 -12 D12 DJ12 -12 UJ12 U6 D12 U12 D12 U36 DJ12 -18 DJ12 -36 DJ24 LD12 RU12 -24 U12 LU12 J12 RU12 R24
+    RD12 R12
+  `),
+  // The bat stays under the ball, a little to one side, which changes, so that the ball goes to other bricks.
+  bricks: ({ of, frame }) => {
+    const [bat, ball] = [of('Bat'), of('Ball')];
+    return bat && ball ? [after(bat.x, ball.x + [-5, -3, -1, 1, 3, 5, 0][Math.floor(frame / 600) % 7], 1, 2), 0] : [0, 0];
+  },
+  // Both follow the ball, and the right one looks away for some of the time.
+  rally: ({ of, frame }) => {
+    const [left, right, ball] = [of('Left Bat'), of('Right Bat'), of('Ball')];
+    if (!left || !right || !ball) return [0, 0];
+    const aside = 2 * ((Math.floor(frame / 512) % 5) - 2);
+    return [after(left.y, ball.y + aside, 4, 8), Math.floor(frame / 256) % 3 === 0 ? 0 : after(right.y, ball.y - aside, 4, 8)];
+  },
+};
+
+// A new game that somebody starts from has to be one that can be won; what is made of it is theirs.
+const starts = (JSON.parse(readFileSync(join(root, 'machines/tinker/about.json'), 'utf8')) as { template: { id: string; content?: { content: string } }[] }).template;
+
+test('tinker: each game to start from but the empty one is played to its end here', () => {
+  assert.deepEqual(starts.map((x) => x.id).filter((id) => id !== 'empty').sort(), Object.keys(TINKER_PLAY).sort());
+});
+
+for (const { id, content } of starts.filter((x) => x.id in TINKER_PLAY)) {
+  test(`tinker: ${id} can be won, the same on the compiled and WebAssembly tiers`, (t) => {
+    const d = machineDesign('tinker_turns', 'tinker');
+    const lenses = lensesOf('tinker', machineDesign('tinker', 'tinker'));
+    const bytes = new Uint8Array(readFileSync(join(root, 'machines/tinker', content?.content ?? 'content.bin')));
+    const things = (decode(lenses.lenses.find((l) => l.name === 'things')!, bytes) as { name: string }[]).map((x) => x.name.trimEnd());
+    const tiers = [compiled(d), wasm(d)];
+    for (const m of tiers) bytes.forEach((v, i) => m.setMemValue(m.memSlot('content'), i, BigInt(v)));
+    const [m] = tiers;
+    const slots = new Map(['kind', 'x', 'y'].map((n) => [n, m.memSlot(`rules.a_${n}`)]));
+    const reg = (name: string) => Number(m.reg(`rules.${name}`));
+    const of = (name: string) => {
+      const field = (n: string, i: number) => Number(BigInt.asIntN(16, m.memValue(slots.get(n)!, i)));
+      const i = Array.from({ length: 64 }, (_, k) => k).find((k) => field('kind', k) === things.indexOf(name));
+      return i === undefined ? null : { x: field('x', i) / 16, y: field('y', i) / 16 };
+    };
+    const turn = (buttons: number, buttons2: number, frames: number) => {
+      for (const x of tiers) {
+        x.setInput('buttons', BigInt(buttons));
+        x.setInput('buttons2', BigInt(buttons2));
+        for (let n = 0; n < frames; n++) x.step();
+      }
+    };
+    const player = TINKER_PLAY[id];
+    let frame = 0;
+    if (typeof player === 'function') {
+      for (; frame < 40000 && reg('state') !== 6; frame += 2) {
+        // The title, and the words after each level, wait for the button.
+        const [a, b] = reg('state') === 2 ? player({ of, frame }) : [frame % 64 === 0 ? 16 : 0, 0];
+        turn(a, b, 2);
+      }
+    } else {
+      player.forEach(([from, buttons], k) => turn(buttons, 0, (player[k + 1]?.[0] ?? from + 60) - from));
+      frame = player.at(-1)![0] + 60;
+    }
+    assert.equal(reg('state'), 6, `the game is won: level ${reg('level')}, frame ${frame}`);
+    assert.deepEqual(sha256(snapshot(tiers[0])), sha256(snapshot(tiers[1])));
+    t.diagnostic(`won in ${frame} frames, ${(frame / 60).toFixed(0)} s`);
+  });
+}
+
 // Every template's words are its content: a lens "words" shows them, and a mod made through it changes what the game
 // shows on its title screen, whose text is in the memory named, from the element given.
 for (const [dir, name, memory, at] of [
   ['hop', '        HOP         ', 'rules.map', 0],
   ['vault', '       VAULT        ', 'rules.map', 0],
   ['ramble', 'RAMBLE'.padEnd(40), 'text', 160],
+  ['tinker', 'IMPS'.padEnd(40), 'text', 160],
 ] as const) {
   test(`${dir}: the words lens shows the game's lines of text, and a mod made through it changes what the game shows`, () => {
     const d = machineDesign(dir, dir);
