@@ -203,6 +203,7 @@ export const LICENCES: Record<string, { name: string; phrases: string[]; source:
   'Amstrad-ROMs': { name: 'Amstrad\'s permission for the ROMs of its computers', phrases: ['Amstrad are happy for emulator writers to include images of our copyrighted', 'as long as the (c)opyright messages are not altered'], source: false },
   'Public-Domain': { name: 'its authors’ statement that it is in the public domain', phrases: ['Public Domain'], source: false },
   'Sharp-X-Series': { name: 'the terms of the Sharp Products Users Forum: free of charge, for Sharp X computers and their emulators only', phrases: ['リーズ上及びそのエミュレータ上でのみ使用できます', '営利を目的 とするいかなる行為も禁止します', '本文書の添付を必ず行って下さい'], source: false, encoding: 'shift_jis' },
+  'PSF-2.0': { name: 'the Python Software Foundation License, version 2', phrases: ['PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2', 'a brief summary of the changes made to Python'], source: false },
   'Unicode-3.0': { name: 'the Unicode License, version 3', phrases: ['UNICODE LICENSE V3', 'this copyright and permission notice appear with all copies of the Data Files or Software'], source: false },
   'W3C-20150513': { name: 'the W3C Software and Document Notice and License of 13 May 2015', phrases: ['Permission to copy, modify, and distribute this work, with or without modification,', 'The full text of this NOTICE in a location viewable to users'], source: false },
   'LicenseRef-public-domain': { name: 'a statement that the work is in the public domain', phrases: ['are in the public domain'], source: false },

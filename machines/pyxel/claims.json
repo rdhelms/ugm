@@ -1,0 +1,73 @@
+{
+  "machine": "pyxel",
+  "original": false,
+  "claims": [
+    {
+      "id": "pictures-as-the-original",
+      "subject": "pyxel",
+      "statement": "On the WebAssembly tier (src/wasm.ts), 26 programs that come with Pyxel, 19 of its examples and 7 whole games, show on pyxel in all of 400 pictures the same colour as on Pyxel 3.0.8 at every dot. Of an example, every 6th of the first 60 pictures is compared, and of a game every 20th of the first 600. Both runs get the same keys, chosen once by chance, and the same start of the pseudo-random numbers. The music that Pyxel composes by itself (gen_bgm) is left out in both, the mouse is not moved, and one more example, which starts the others by Pyxel's command line, is not among the 19. The first 48 bits of the SHA-256 of each picture's colours are compared.",
+      "evidence": "trace",
+      "source": {
+        "name": "What Pyxel 3.0.8 draws for the programs that checks/pyxel.ts names, recorded by test/pyxel.test.ts, which runs it",
+        "url": "https://github.com/kitao/pyxel/releases/tag/v3.0.8",
+        "revision": "3.0.8, SHA-256 8db5fedbe090798887127d40317d54e9c46f19de2045f4add1e17848dd508882 of its package",
+        "licence": "Pyxel, its examples and the games that come with it: MIT, fetched when a test or a check runs and never stored here. UGM's sounds: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/kitao/pyxel/releases/tag/v3.0.8"
+        }
+      },
+      "check": "pyxel-pictures",
+      "expect": {
+        "unit": "picture",
+        "total": 400,
+        "passing": 400
+      }
+    },
+    {
+      "id": "sounds-as-the-original",
+      "subject": "pyxel",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the first two seconds of each of 13 sounds that pyxel makes differ from those that Pyxel 3.0.8 makes by less than a hundredth of the sound, both as root mean square. The sounds are UGM's own; they use Pyxel's tones, volumes, effects, tempos, music language (MML), and sounds of several voices. Every 47th sample is compared.",
+      "evidence": "trace",
+      "source": {
+        "name": "What Pyxel 3.0.8 sounds like for the programs SOUNDS of checks/pyxel.ts, recorded by test/pyxel.test.ts, which runs it",
+        "url": "https://github.com/kitao/pyxel/releases/tag/v3.0.8",
+        "revision": "3.0.8, SHA-256 8db5fedbe090798887127d40317d54e9c46f19de2045f4add1e17848dd508882 of its package",
+        "licence": "Pyxel, its examples and the games that come with it: MIT, fetched when a test or a check runs and never stored here. UGM's sounds: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/kitao/pyxel/releases/tag/v3.0.8"
+        }
+      },
+      "check": "pyxel-sounds",
+      "expect": {
+        "unit": "sound",
+        "total": 13,
+        "passing": 13
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "pyxel",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), pyxel runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that pyxel uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs pyxel). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "pyxel-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

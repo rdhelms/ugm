@@ -1,0 +1,52 @@
+// Python's machine alone, for programs that only calculate and print.
+
+component python_bench(HEAP: u32 = 524288) { // words
+  in given_n: u32;                // bytes of the program, which are in vm.given; it waits until there are some
+  in time: u64;                   // the seconds since 1970 when it begins, a float
+  in files_given: u32;            // how many files it was given: while `doing` is ASK and `asked` 3, it waits for one more in vm.given,
+  in file_n: u32;                 // which has so many bytes, or 32'hFFFFFFFF where there is none
+  out resting: u1;
+  mem heap: u64[HEAP];
+  mem stack: u64[262144];
+  mem printed: u32[1048576];      // the characters that the program printed last
+  reg printed_n: u32;             // how many it ever printed
+  reg files_n: u32;               // how many it has taken
+  reg slept: u64;                 // how many seconds went by since, a float: as many as the program slept
+  reg doing: u4;
+  reg asked: u8;
+  reg ask_at: u32;
+  reg answer: u64;
+  inst vm: python(STEPS = 256, HEAP = HEAP, heap = heap, stack = stack, doing = doing, asked = asked, ask_at = ask_at, answer = answer);
+  comb {
+    vm.wake = 0;
+    resting = doing == python.REST || doing == python.FAILED;
+  }
+  fn unit(p: u32, i: u32) -> u32 {
+    if heap[p][63:56] == python.STR8 { return zext((heap[p + 2 + (i >> 3)] >> cat(i[2:0], 3'd0))[7:0], 32); }
+    return (heap[p + 2 + (i >> 1)] >> cat(i[0], 5'd0))[31:0];
+  }
+  proc print(p: u32, n: u32) { for i: u32 in 0..1048576 { if i >= n { return; } printed[(printed_n + i)[19:0]] = unit(p, i); } }
+  tick {
+    if doing == python.ASK {
+      answer = python.NONE;
+      match asked {
+        0 => { if given_n == 0 { return; } answer = cat(python.INT, 16'd0, given_n); }
+        1 | 5 => { // print a string
+          let p: u32 = stack[ask_at][31:0];
+          let n: u32 = zext(heap[p + 1][23:0], 32);
+          print(p, n);
+          printed_n = printed_n + n;
+        }
+        2 => { answer = f64_add(time, slept); }
+        3 => {
+          if files_given == files_n { return; }
+          files_n = files_given;
+          if file_n != 32'hFFFFFFFF { answer = cat(python.INT, 16'd0, file_n); }
+        }
+        6 => { slept = f64_add(slept, stack[ask_at]); }
+        _ => { }
+      }
+      doing = python.ANSWERED;
+    }
+  }
+}

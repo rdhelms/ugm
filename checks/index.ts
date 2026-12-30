@@ -58,6 +58,8 @@ import { javascriptTest262 } from './javascript-test262.ts';
 import { webPageCanvas } from './web-page-canvas.ts';
 import { webPageDatabases, webPageWebassembly } from './web-page-programs.ts';
 import { webPageWebgl } from './web-page-webgl.ts';
+import { pythonLanguageTests, pythonModuleTests, pythonTypeTests } from './python-tests.ts';
+import { pyxelPictures, pyxelSounds } from './pyxel.ts';
 import { luaCompiler } from './lua-compiler.ts';
 import { luaLuajit } from './lua-luajit.ts';
 import { loveAnswers, loveGames, loveScenes } from './love.ts';
@@ -484,7 +486,7 @@ export const CHECKS: Check[] = [
   colecovisionWiring, sharedComponentCheck('colecovision-z80-of-master-system', 'colecovision', 'master-system', 'z80'),
   gameGearWiring, sharedComponentCheck('game-gear-z80-of-master-system', 'game-gear', 'master-system', 'z80'),
   uxnOpctest, uxnSystemTest, uxnConsoleTest, uxnFileTest,
-  flashRuffle, flashRuffle3, flashShumway, flashAdobeEcma3, flashAdobeAs3, flashAdobeOther, scratchRecorded, windowsRecorded, windowsOpengl, windowsDirect3d, javaPrograms, javaPhonePictures, androidRecorded, javascriptTest262, webPageCanvas, webPageWebassembly, webPageDatabases, webPageWebgl, luaCompiler, luaPrograms, luaTestsuite, luaLuajit, glslFunctions, loveAnswers, loveScenes, loveGames, truetypeLetters, luaPico8, luaPico8Angles, tic80Core,
+  flashRuffle, flashRuffle3, flashShumway, flashAdobeEcma3, flashAdobeAs3, flashAdobeOther, scratchRecorded, windowsRecorded, windowsOpengl, windowsDirect3d, javaPrograms, javaPhonePictures, androidRecorded, javascriptTest262, webPageCanvas, webPageWebassembly, webPageDatabases, webPageWebgl, pythonLanguageTests, pythonTypeTests, pythonModuleTests, pyxelPictures, pyxelSounds, luaCompiler, luaPrograms, luaTestsuite, luaLuajit, glslFunctions, loveAnswers, loveScenes, loveGames, truetypeLetters, luaPico8, luaPico8Angles, tic80Core,
   pico8Recordings, pico8Zepto8, pico8Fake08, webassemblyTestsuite, wasm4Runtime, wasm4Sound,
   v20SingleStep, v20SingleStepClocks, i8088SingleStep, sharedComponentCheck('x86-x86-of-i8088', 'x86', 'i8088', 'x86'),
   i386SingleStep,

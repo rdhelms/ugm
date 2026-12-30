@@ -1,0 +1,710 @@
+// Pyxel's drawing: on a canvas, which is an Image of dots or a Tilemap of tiles, inside its clip rectangle, moved by its camera, and, with
+// dither, only on some of the dots.
+//
+// A canvas is a value of the program's: an OTHER whose first value is a bytearray. Its bytes are, in words of 64 bits:
+//   0        width (31..0) and height (63..32)
+//   1        1 if it holds tiles; 63..32: words in a row
+//   2, 3     the clip rectangle: left and top, right and bottom, each 32 bits in two's complement. Empty if right is left of left
+//   4        the camera's x and y
+//   5        dither: how many of 16 dots are drawn
+//   6        1 if the colours are changed by the following table
+//   8..39    the table
+//   40..     the rows: a dot has 8 bits, a tile 32, its y in the upper half. The first is in the lowest bits
+// The second value of a Tilemap is where its tiles are: an Image, or the number of one.
+//
+// Coordinates further from 0 than 2^29 are taken to be there. Where shapes reach further than 2^22, the original computes their edges
+// with more bits than here.
+
+extend pyxel {
+  const HEAD: u32 = 40;
+  const NO_KEY: u32 = 0x80000000;
+
+  // ----- numbers
+
+  fn below(a: u32, b: u32) -> u1 { return (a ^ 0x80000000) < (b ^ 0x80000000); }     // of numbers in two's complement
+  fn least(a: u32, b: u32) -> u32 { return below(a, b) == 1 ? a : b; }
+  fn most(a: u32, b: u32) -> u32 { return below(a, b) == 1 ? b : a; }
+  fn size_of(a: u32) -> u32 { return a[31] == 1 ? 0 - a : a; }
+  fn single(v: u32) -> u32 { return f32_from_int(v[31], zext(size_of(v), 64)); }
+  fn f32_sub(a: u32, b: u32) -> u32 { return f32_add(a, f32_neg(b)); }
+  fn f32_abs(a: u32) -> u32 { return cat(1'd0, a[30:0]); }
+  fn limited(v: u32) -> u32 { return v[31] == 1 ? (v < 0xE0000000 ? 0xE0000000 : v) : (v > 0x20000000 ? 0x20000000 : v); }
+  // The nearest whole number, halves away from 0.
+  fn nearest(a: u32) -> u32 {
+    let e: u32 = zext(a[30:23], 32);
+    if e < 126 || f32_nan(a) == 1 { return 0; }
+    if e >= 156 { return a[31] == 1 ? 0xE0000000 : 0x20000000; }
+    let m: u64 = zext(cat(1'd1, a[22:0]), 64) << 8;                   // with 32 bits behind the point after the shift below
+    let n: u32 = ((m << (e - 126)[5:0]) + 0x80000000 >> 32)[31:0];
+    return limited(a[31] == 1 ? 0 - n : n);
+  }
+  fn is_number(v: u64) -> u1 { return v[63:48] <= python.INT || v[63:1] == python.FALSE[63:1]; }
+  fn double_of(v: u64) -> u64 { return v[63:48] == python.INT ? f64_from_int(v[47], v[47] == 1 ? 0 - sext(v[47:0], 64) : zext(v[47:0], 64)) : (v[63:48] < python.INT ? v : f64_from_int(0, zext(v[0], 64))); }
+  fn single_of(v: u64) -> u32 { return f32_from_f64(double_of(v)); }
+  fn whole_of(v: u64) -> u32 {
+    if v[63:48] == python.INT && (v[47:24] == 0 || v[47:24] == 0xFFFFFF) { return v[31:0]; }
+    return nearest(single_of(v));
+  }
+  // The arguments of the call; of a method, those after the canvas.
+  fn arg(i: u32) -> u64 { return i + skipped < asked_n ? stack[ask_at + i + skipped] : python.NONE; }
+  fn whole(i: u32) -> u32 { return whole_of(arg(i)); }
+  fn count(i: u32) -> u32 { let n: u32 = whole(i); return n[31] == 1 ? 0 : n; }
+  fn num32(i: u32) -> u32 { return single_of(arg(i)); }
+  fn num32_or(i: u32, other: u32) -> u32 { return arg(i) == python.NONE ? other : num32(i); }
+  fn numbers(a: u32, b: u32) -> u1 { for i: u32 in 0..16 { if i >= a && i < b && is_number(arg(i)) == 0 { return 0; } } return 1; }
+  fn numbers_or_none(a: u32, b: u32) -> u1 { for i: u32 in 0..16 { if i >= a && i < b && is_number(arg(i)) == 0 && arg(i) != python.NONE { return 0; } } return 1; }
+  fn is_colour(v: u64) -> u1 { return v[63:48] == python.INT && v[47:8] == 0; }
+
+  // ----- the canvas that is drawn on
+
+  reg to: u32;                    // where its words are,
+  reg to_dots: u32;               // and its rows
+  reg to_row: u32;                // words in one
+  reg tiles: u1;
+  reg left: u32;
+  reg top: u32;
+  reg right: u32;
+  reg bottom: u32;
+  reg eye_x: u32;
+  reg eye_y: u32;
+  reg level: u32;
+  reg maps: u1;
+  // The canvas that is copied from.
+  reg from: u32;
+  reg from_dots: u32;
+  reg from_row: u32;
+  reg from_w: u32;
+  reg from_h: u32;
+
+  // Where the words of the canvas v are, or 0.
+  fn canvas_at(v: u64) -> u32 {
+    if v[63:48] != python.OBJ || heap[v[31:0]][63:56] != python.OTHER { return 0; }
+    let b: u64 = heap[v[31:0] + 2];
+    if b[63:48] != python.OBJ || heap[b[31:0]][63:56] != python.BYTES || heap[b[31:0] + 2][31:0] < HEAD * 8 { return 0; }
+    return heap[b[31:0] + 2][63:32] + 1;
+  }
+  proc draw_on(c: u32) {
+    to = c;
+    to_dots = c + HEAD;
+    tiles = heap[c + 1][0];
+    to_row = heap[c + 1][63:32];
+    left = heap[c + 2][31:0];
+    top = heap[c + 2][63:32];
+    right = heap[c + 3][31:0];
+    bottom = heap[c + 3][63:32];
+    eye_x = heap[c + 4][31:0];
+    eye_y = heap[c + 4][63:32];
+    level = heap[c + 5][31:0];
+    maps = heap[c + 6][0];
+  }
+  proc draw_from(c: u32) {
+    from = c;
+    from_dots = c + HEAD;
+    from_row = heap[c + 1][63:32];
+    from_w = heap[c][31:0];
+    from_h = heap[c][63:32];
+  }
+  fn mapped(c: u32) -> u32 { return zext((heap[to + 8 + (c >> 3)] >> cat(c[2:0], 3'd0))[7:0], 32); }
+  fn dot_at(dots: u32, row: u32, x: u32, y: u32) -> u32 { return zext((heap[dots + y * row + (x >> 3)] >> cat(x[2:0], 3'd0))[7:0], 32); }
+  fn tile_at(dots: u32, row: u32, x: u32, y: u32) -> u32 { return (heap[dots + y * row + (x >> 1)] >> cat(x[0], 5'd0))[31:0]; }
+  fn seen(x: u32, y: u32) -> u1 { return !below(x, left) && !below(right, x) && !below(y, top) && !below(bottom, y); }
+  const DITHER: u8[16] = [1, 9, 3, 11, 13, 5, 15, 7, 3, 11, 1, 9, 15, 7, 13, 5];
+  fn passes(x: u32, y: u32) -> u1 { return level >= 16 || zext(DITHER[cat(y[1:0], x[1:0])], 32) < level; }
+  proc put(x: u32, y: u32, v: u32) {
+    if tiles == 1 {
+      let a: u32 = to_dots + y * to_row + (x >> 1);
+      heap[a] = x[0] == 1 ? cat(v, heap[a][31:0]) : cat(heap[a][63:32], v);
+    } else {
+      let a: u32 = to_dots + y * to_row + (x >> 3);
+      let s: u6 = cat(x[2:0], 3'd0);
+      heap[a] = heap[a] & ~(64'd255 << s) | zext(v[7:0], 64) << s;
+    }
+  }
+  proc dot(x: u32, y: u32, v: u32) { if seen(x, y) == 1 && passes(x, y) == 1 { put(x, y, v); } }
+  fn all_bytes(v: u32) -> u64 { return zext(v[7:0], 64) * 0x0101010101010101; }
+  // Which bits of a word of row y are drawn.
+  fn dithered(y: u32) -> u64 {
+    if level >= 16 { return 0xFFFFFFFFFFFFFFFF; }
+    let i: u4 = cat(y[1:0], 2'd0);
+    let m: u32 = cat(zext(DITHER[i + 3], 32) < level ? 8'd255 : 8'd0, zext(DITHER[i + 2], 32) < level ? 8'd255 : 8'd0,
+      zext(DITHER[i + 1], 32) < level ? 8'd255 : 8'd0, zext(DITHER[i], 32) < level ? 8'd255 : 8'd0);
+    return cat(m, m);
+  }
+  // The dots from x1 to x2 in row y.
+  proc row_of(x1: u32, x2: u32, y: u32, v: u32) {
+    let a: u32 = most(x1, left);
+    let b: u32 = least(x2, right);
+    if below(b, a) == 1 || below(y, top) == 1 || below(bottom, y) == 1 { return; }
+    if tiles == 1 { row_of_tiles(a, b, y, v); return; }
+    let at: u32 = to_dots + y * to_row;
+    let all: u64 = all_bytes(v);
+    let m: u64 = dithered(y);
+    let first: u64 = m & 0xFFFFFFFFFFFFFFFF << cat(a[2:0], 3'd0);
+    let last: u64 = 0xFFFFFFFFFFFFFFFF >> cat(~b[2:0], 3'd0);
+    let i1: u32 = at + (a >> 3);
+    let i2: u32 = at + (b >> 3);
+    if i1 == i2 { heap[i1] = heap[i1] & ~(first & last) | all & first & last; return; }
+    heap[i1] = heap[i1] & ~first | all & first;
+    heap[i2] = heap[i2] & ~(m & last) | all & m & last;
+    words_of(i1 + 1, i2, m, all);
+  }
+  proc words_of(i1: u32, i2: u32, m: u64, all: u64) {
+    for i: u32 in 0..65536 { if i1 + i >= i2 { return; } heap[i1 + i] = heap[i1 + i] & ~m | all & m; }
+  }
+  proc row_of_tiles(a: u32, b: u32, y: u32, v: u32) {
+    for i: u32 in 0..1048576 { if a + i > b { return; } if passes(a + i, y) == 1 { put(a + i, y, v); } }
+  }
+  proc column_of(y1: u32, y2: u32, x: u32, v: u32) {
+    let a: u32 = most(y1, top);
+    let b: u32 = least(y2, bottom);
+    if below(b, a) == 1 || below(x, left) == 1 || below(right, x) == 1 { return; }
+    for i: u32 in 0..1048576 { if a + i > b { return; } if passes(x, a + i) == 1 { put(x, a + i, v); } }
+  }
+
+  // ----- shapes
+
+  proc clear(v: u32) {
+    let n: u32 = to_row * heap[to][63:32];
+    let all: u64 = tiles == 1 ? cat(v, v) : all_bytes(v);
+    for i: u32 in 0..16777216 { if i >= n { return; } heap[to_dots + i] = all; }
+  }
+  proc line(ax: u32, ay: u32, bx: u32, by: u32, v: u32) {
+    if level == 0 { return; }
+    if ay == by { row_of(least(ax, bx), most(ax, bx), ay, v); return; }
+    if ax == bx { column_of(least(ay, by), most(ay, by), ax, v); return; }
+    if size_of(ax - bx) > size_of(ay - by) {
+      if below(ax, bx) == 1 { line_across(ax, ay, bx, by, v); } else { line_across(bx, by, ax, ay, v); }
+    } else {
+      if below(ay, by) == 1 { line_down(ax, ay, bx, by, v); } else { line_down(bx, by, ax, ay, v); }
+    }
+  }
+  proc line_across(ax: u32, ay: u32, bx: u32, by: u32, v: u32) {
+    let steep: u32 = f32_div(single(by - ay), single(bx - ax));
+    let start: u32 = most(left - ax, 0);
+    let end: u32 = least(right - ax, bx - ax);
+    for i: u32 in 0..1048576 {
+      if below(end, start + i) == 1 { return; }
+      dot(ax + start + i, ay + nearest(f32_mul(steep, single(start + i))), v);
+    }
+  }
+  proc line_down(ax: u32, ay: u32, bx: u32, by: u32, v: u32) {
+    let steep: u32 = f32_div(single(bx - ax), single(by - ay));
+    let start: u32 = most(top - ay, 0);
+    let end: u32 = least(bottom - ay, by - ay);
+    for i: u32 in 0..1048576 {
+      if below(end, start + i) == 1 { return; }
+      dot(ax + nearest(f32_mul(steep, single(start + i))), ay + start + i, v);
+    }
+  }
+  proc rect(x: u32, y: u32, w: u32, h: u32, v: u32) {
+    if w == 0 || h == 0 || level == 0 { return; }
+    let a: u32 = most(y, top);
+    let b: u32 = least(y + h - 1, bottom);
+    for i: u32 in 0..1048576 { if below(b, a + i) == 1 { return; } row_of(x, x + w - 1, a + i, v); }
+  }
+  proc rect_border(x: u32, y: u32, w: u32, h: u32, v: u32) {
+    if w == 0 || h == 0 || level == 0 { return; }
+    row_of(x, x + w - 1, y, v);
+    row_of(x, x + w - 1, y + h - 1, v);
+    column_of(y, y + h - 1, x, v);
+    column_of(y, y + h - 1, x + w - 1, v);
+  }
+  // Two ranges, joined if they meet; an empty one begins after its end.
+  reg range_a: u32;
+  reg range_b: u32;
+  reg range_c: u32;
+  reg range_d: u32;
+  proc ranges(a: u32, b: u32, c: u32, d: u32) {
+    range_a = a;
+    range_b = b;
+    range_c = c;
+    range_d = d;
+    if below(b, a) == 1 { range_a = c; range_b = d; range_c = 1; range_d = 0; return; }
+    if below(d, c) == 1 { return; }
+    if below(c, a) == 1 { range_a = c; range_b = d; range_c = a; range_d = b; }
+    if below(range_b + 1, range_c) == 0 { range_b = most(range_b, range_d); range_c = 1; range_d = 0; }
+  }
+  // Of an ellipse around (cx, cy) with radii ra and rb: the dots at x, and on the other side.
+  reg near_x: u32;
+  reg near_y: u32;
+  reg far_x: u32;
+  reg far_y: u32;
+  const EDGE: u32 = 0x3C23D70A;        // 0.01
+  proc ellipse_at(cx: u32, cy: u32, ra: u32, rb: u32, x: u32) {
+    let dx: u32 = f32_sub(single(x), cx);
+    let dy: u32 = f32_lt(0, ra) == 1 ? f32_mul(rb, f32_sqrt(f32_sub(0x3F800000, f32_div(f32_mul(dx, dx), f32_mul(ra, ra))))) : rb;
+    near_x = nearest(f32_sub(f32_sub(cx, dx), EDGE));
+    near_y = nearest(f32_sub(f32_sub(cy, dy), EDGE));
+    far_x = nearest(f32_add(f32_add(cx, dx), EDGE));
+    far_y = nearest(f32_add(f32_add(cy, dy), EDGE));
+  }
+  fn axis_start(l: u32, h: u32) -> u32 { return below(0, l) == 0 && below(h, 0) == 0 ? 0 : (size_of(l) < size_of(h) ? size_of(l) : size_of(h)); }
+  fn axis_end(l: u32, h: u32, r: u32) -> u32 { let m: u32 = size_of(l) < size_of(h) ? size_of(h) : size_of(l); return m < r ? m : r; }
+  proc circle(x: u32, y: u32, r: u32, border: u1, v: u32) {
+    if level == 0 || below(right, left) == 1 || below(x + r, left) == 1 || below(right, x - r) == 1 || below(y + r, top) == 1 || below(bottom, y - r) == 1 { return; }
+    ranges(axis_start(left - x, right - x), axis_end(left - x, right - x, r), axis_start(top - y, bottom - y), axis_end(top - y, bottom - y, r));
+    circle_part(x, y, r, border, v, range_a, range_b);
+    circle_part(x, y, r, border, v, range_c, range_d);
+  }
+  proc circle_part(x: u32, y: u32, r: u32, border: u1, v: u32, start: u32, end: u32) {
+    let radius: u32 = single(r);
+    for i: u32 in 0..1048576 {
+      if below(end, start + i) == 1 { return; }
+      ellipse_at(0, 0, radius, radius, start + i);
+      if border == 1 {
+        dot(x + near_x, y + near_y, v);
+        dot(x + far_x, y + near_y, v);
+        dot(x + near_x, y + far_y, v);
+        dot(x + far_x, y + far_y, v);
+        dot(x + near_y, y + near_x, v);
+        dot(x + near_y, y + far_x, v);
+        dot(x + far_y, y + near_x, v);
+        dot(x + far_y, y + far_x, v);
+      } else {
+        column_of(y + near_y, y + far_y, x + near_x, v);
+        column_of(y + near_y, y + far_y, x + far_x, v);
+        row_of(x + near_y, x + far_y, y + near_x, v);
+        row_of(x + near_y, x + far_y, y + far_x, v);
+      }
+    }
+  }
+  proc ellipse(x: u32, y: u32, w: u32, h: u32, border: u1, v: u32) {
+    let x2: u32 = x + w - 1;
+    let y2: u32 = y + h - 1;
+    if w == 0 || h == 0 || level == 0 || below(right, left) == 1 || below(x2, left) == 1 || below(right, x) == 1 || below(y2, top) == 1 || below(bottom, y) == 1 { return; }
+    let ra: u32 = f32_mul(single(w - 1), 0x3F000000);
+    let rb: u32 = f32_mul(single(h - 1), 0x3F000000);
+    let cx: u32 = f32_add(single(x), ra);
+    let cy: u32 = f32_add(single(y), rb);
+    ranges(most(x, left), least(x + (w >> 1), right), most(x, x + x2 - right), least(x + (w >> 1), x + x2 - left));
+    ellipse_across(cx, cy, ra, rb, border, v, range_a, range_b);
+    ellipse_across(cx, cy, ra, rb, border, v, range_c, range_d);
+    ranges(most(y, top), least(y + (h >> 1), bottom), most(y, y + y2 - bottom), least(y + (h >> 1), y + y2 - top));
+    ellipse_down(cx, cy, ra, rb, border, v, range_a, range_b);
+    ellipse_down(cx, cy, ra, rb, border, v, range_c, range_d);
+  }
+  proc ellipse_across(cx: u32, cy: u32, ra: u32, rb: u32, border: u1, v: u32, start: u32, end: u32) {
+    for i: u32 in 0..1048576 {
+      if below(end, start + i) == 1 { return; }
+      ellipse_at(cx, cy, ra, rb, start + i);
+      if border == 1 {
+        dot(near_x, near_y, v);
+        dot(far_x, near_y, v);
+        dot(near_x, far_y, v);
+        dot(far_x, far_y, v);
+      } else {
+        column_of(near_y, far_y, near_x, v);
+        column_of(near_y, far_y, far_x, v);
+      }
+    }
+  }
+  proc ellipse_down(cx: u32, cy: u32, ra: u32, rb: u32, border: u1, v: u32, start: u32, end: u32) {
+    for i: u32 in 0..1048576 {
+      if below(end, start + i) == 1 { return; }
+      ellipse_at(cy, cx, rb, ra, start + i);
+      if border == 1 {
+        dot(near_y, near_x, v);
+        dot(near_y, far_x, v);
+        dot(far_y, near_x, v);
+        dot(far_y, far_x, v);
+      } else {
+        row_of(near_y, far_y, near_x, v);
+        row_of(near_y, far_y, far_x, v);
+      }
+    }
+  }
+  fn rise(d: u32, n: u32) -> u32 { return n == 0 ? 0 : f32_div(single(d), single(n)); }
+  proc triangle(ax: u32, ay: u32, bx: u32, by: u32, cx: u32, cy: u32, v: u32) {
+    if level == 0 { return; }
+    if below(by, ay) == 1 { triangle_2(bx, by, ax, ay, cx, cy, v); } else { triangle_2(ax, ay, bx, by, cx, cy, v); }
+  }
+  proc triangle_2(ax: u32, ay: u32, bx: u32, by: u32, cx: u32, cy: u32, v: u32) {
+    if below(cy, ay) == 1 { triangle_3(cx, cy, bx, by, ax, ay, v); } else { triangle_3(ax, ay, bx, by, cx, cy, v); }
+  }
+  proc triangle_3(ax: u32, ay: u32, bx: u32, by: u32, cx: u32, cy: u32, v: u32) {
+    if below(cy, by) == 1 { triangle_down(ax, ay, cx, cy, bx, by, v); } else { triangle_down(ax, ay, bx, by, cx, cy, v); }
+  }
+  // Of three points from the upper to the lower.
+  proc triangle_down(ax: u32, ay: u32, bx: u32, by: u32, cx: u32, cy: u32, v: u32) {
+    if ay == cy { row_of(least(least(ax, bx), cx), most(most(ax, bx), cx), ay, v); return; }
+    let long: u32 = rise(cx - ax, cy - ay);
+    let split: u32 = nearest(f32_add(single(ax), f32_mul(long, single(by - ay))));
+    triangle_part(split, long, bx, rise(bx - ax, by - ay), by, most(ay, top), least(by, bottom), v);
+    triangle_part(split, long, bx, rise(cx - bx, cy - by), by, most(by + 1, top), least(cy, bottom), v);
+  }
+  proc triangle_part(split: u32, long: u32, bx: u32, other: u32, by: u32, start: u32, end: u32, v: u32) {
+    for i: u32 in 0..1048576 {
+      let y: u32 = start + i;
+      if below(end, y) == 1 { return; }
+      let d: u32 = single(y - by);
+      let p: u32 = nearest(f32_add(single(split), f32_mul(long, d)));
+      let q: u32 = nearest(f32_add(single(bx), f32_mul(other, d)));
+      if below(split, bx) == 1 { row_of(p, q, y, v); } else { row_of(q, p, y, v); }
+    }
+  }
+  // The dots around (x, y) that have its colour.
+  const VISITS: u32 = 65536;
+  mem visits: u32[VISITS];
+  reg visits_n: u32;
+  mem spans: u64[VISITS];         // where dither will leave dots as they were
+  reg spans_n: u32;
+  fn is_old(x: u32, y: u32, old: u32) -> u1 { return (tiles == 1 ? tile_at(to_dots, to_row, x, y) : dot_at(to_dots, to_row, x, y)) == old; }
+  proc fill(x: u32, y: u32, v: u32) {
+    if level == 0 || seen(x, y) == 0 { return; }
+    let old: u32 = tiles == 1 ? tile_at(to_dots, to_row, x, y) : dot_at(to_dots, to_row, x, y);
+    if old == v { return; }
+    visits[0] = cat(y[15:0], x[15:0]);
+    visits_n = 1;
+    spans_n = 0;
+    fill_all(v, old);
+    if level < 16 { fill_back(old); }
+  }
+  fn end_left(x: u32, y: u32, old: u32) -> u32 { for i: u32 in 0..65536 { if x - i == left || is_old(x - i - 1, y, old) == 0 { return x - i; } } return x; }
+  fn end_right(x: u32, y: u32, old: u32) -> u32 { for i: u32 in 0..65536 { if x + i == right || is_old(x + i + 1, y, old) == 0 { return x + i; } } return x; }
+  proc fill_all(v: u32, old: u32) {
+    for i: u32 in 0..16777216 {
+      if visits_n == 0 { return; }
+      visits_n = visits_n - 1;
+      let x: u32 = zext(visits[visits_n][15:0], 32);
+      let y: u32 = zext(visits[visits_n][31:16], 32);
+      if is_old(x, y, old) == 1 {
+        let a: u32 = end_left(x, y, old);
+        let b: u32 = end_right(x, y, old);
+        let l: u32 = level;
+        level = 16;
+        row_of(a, b, y, v);
+        level = l;
+        if l < 16 && spans_n < VISITS { spans[spans_n] = cat(16'd0, y[15:0], b[15:0], a[15:0]); spans_n = spans_n + 1; }
+        if y > top { look_along(a, b, y - 1, old); }
+        if y < bottom { look_along(a, b, y + 1, old); }
+      }
+    }
+  }
+  proc look_along(a: u32, b: u32, y: u32, old: u32) {
+    var inside: u1 = 0;
+    for i: u32 in 0..65536 {
+      if a + i > b { return; }
+      let is: u1 = is_old(a + i, y, old);
+      if is == 1 && inside == 0 && visits_n < VISITS { visits[visits_n] = cat(y[15:0], (a + i)[15:0]); visits_n = visits_n + 1; }
+      inside = is;
+    }
+  }
+  proc fill_back(old: u32) { for i: u32 in 0..VISITS { if i >= spans_n { return; } span_back(zext(spans[i][15:0], 32), zext(spans[i][31:16], 32), zext(spans[i][47:32], 32), old); } }
+  proc span_back(a: u32, b: u32, y: u32, old: u32) { for i: u32 in 0..65536 { if a + i > b { return; } if passes(a + i, y) == 0 { put(a + i, y, old); } } }
+
+  // ----- copies of a part of a canvas
+
+  // What is left of the part of w by h at (sx, sy), of a whole of sw by sh, that goes to (x, y), in the clip rectangle. A negative size
+  // turns it round.
+  reg part_x: u32;
+  reg part_y: u32;
+  reg part_sx: u32;
+  reg part_sy: u32;
+  reg part_w: u32;
+  reg part_h: u32;
+  proc cut(x: u32, y: u32, sx: u32, sy: u32, w: u32, h: u32, sw: u32, sh: u32) {
+    let aw: u32 = size_of(w);
+    let ah: u32 = size_of(h);
+    let l: u32 = 0 - sx;
+    let r: u32 = sx + aw - sw;
+    let t: u32 = 0 - sy;
+    let b: u32 = sy + ah - sh;
+    let cut_l: u32 = most(most(left - x, w[31] == 1 ? r : l), 0);
+    let cut_r: u32 = most(most(x + aw - 1 - right, w[31] == 1 ? l : r), 0);
+    let cut_t: u32 = most(most(top - y, h[31] == 1 ? b : t), 0);
+    let cut_b: u32 = most(most(y + ah - 1 - bottom, h[31] == 1 ? t : b), 0);
+    part_w = most(aw - cut_l - cut_r, 0);
+    part_h = most(ah - cut_t - cut_b, 0);
+    part_x = x + cut_l;
+    part_y = y + cut_t;
+    part_sx = sx + (w[31] == 1 ? cut_r : cut_l);
+    part_sy = sy + (h[31] == 1 ? cut_b : cut_t);
+  }
+  // n dots from (sx, row `at` of the source) to (x, y), eight at a time.
+  proc copy_dots(at: u32, sx: u32, x: u32, y: u32, n: u32, key: u32) {
+    let i1: u32 = x >> 3;
+    let i2: u32 = x + n - 1 >> 3;
+    let shift: u32 = sx - x;            // from a dot's place in its row to that in the source's
+    let first: u64 = 0xFFFFFFFFFFFFFFFF << cat(x[2:0], 3'd0);
+    let last: u64 = 0xFFFFFFFFFFFFFFFF >> cat(~(x + n - 1)[2:0], 3'd0);
+    let row: u32 = to_dots + y * to_row;
+    let m: u64 = dithered(y);
+    let key_dots: u64 = all_bytes(key);
+    let s: u6 = cat(shift[2:0], 3'd0);
+    for i: u32 in 0..65536 {
+      if i1 + i > i2 { return; }
+      let a: u32 = at + (sext(shift[31:3], 32) + i1 + i);
+      let got: u64 = s == 0 ? heap[a] : heap[a] >> s | heap[a + 1] << (6'd0 - s);
+      var w: u64 = m;
+      if i == 0 { w = w & first; }
+      if i1 + i == i2 { w = w & last; }
+      if key != NO_KEY {
+        let d: u64 = got ^ key_dots;
+        w = w & (((d & 0x7F7F7F7F7F7F7F7F) + 0x7F7F7F7F7F7F7F7F | d) >> 7 & 0x0101010101010101) * 255;
+      }
+      heap[row + i1 + i] = heap[row + i1 + i] & ~w | got & w;
+    }
+  }
+  proc place(x: u32, y: u32, v: u32, key: u32) {
+    if v != key && passes(x, y) == 1 { put(x, y, maps == 1 && tiles == 0 ? mapped(v) : v); }
+  }
+  fn source(x: u32, y: u32) -> u32 { return tiles == 1 ? tile_at(from_dots, from_row, x, y) : dot_at(from_dots, from_row, x, y); }
+  proc copy_each(sx: u32, sy: u32, x: u32, y: u32, n: u32, back: u1, key: u32) {
+    for i: u32 in 0..65536 { if i >= n { return; } place(x + i, y, source(back == 1 ? sx + n - 1 - i : sx + i, sy), key); }
+  }
+  proc copy(x: u32, y: u32, sx: u32, sy: u32, w: u32, h: u32, key: u32) {
+    cut(x, y, sx, sy, w, h, from_w, from_h);
+    if part_w == 0 || part_h == 0 || level == 0 { return; }
+    for i: u32 in 0..65536 {
+      if i >= part_h { return; }
+      let from_y: u32 = h[31] == 1 ? part_sy + part_h - 1 - i : part_sy + i;
+      if tiles == 0 && w[31] == 0 && maps == 0 { copy_dots(from_dots + from_y * from_row, part_sx, part_x, part_y + i, part_w, key); }
+      else { copy_each(part_sx, from_y, part_x, part_y + i, part_w, w[31], key); }
+    }
+  }
+
+  // The tiles of a Tilemap, whose rows are at map_dots; the dots of the tiles are the canvas that is copied from.
+  reg map_dots: u32;
+  reg map_row: u32;
+  reg map_w: u32;
+  reg map_h: u32;
+  proc tiles_from(c: u32) {
+    map_dots = c + HEAD;
+    map_row = heap[c + 1][63:32];
+    map_w = heap[c][31:0];
+    map_h = heap[c][63:32];
+  }
+  const CLEAR: u32 = 0xFFFFFFFF;       // no dot
+  fn tile_dot(x: u32, y: u32) -> u32 {
+    let t: u32 = tile_at(map_dots, map_row, x >> 3, y >> 3);
+    let px: u32 = zext(cat(t[15:0], x[2:0]), 32);
+    let py: u32 = zext(cat(t[31:16], y[2:0]), 32);
+    return px < from_w && py < from_h ? dot_at(from_dots, from_row, px, py) : CLEAR;
+  }
+  proc copy_tiles(x: u32, y: u32, sx: u32, sy: u32, w: u32, h: u32, key: u32) {
+    cut(x, y, sx, sy, w, h, map_w << 3, map_h << 3);
+    if part_w == 0 || part_h == 0 || level == 0 { return; }
+    for i: u32 in 0..65536 {
+      if i >= part_h { return; }
+      let from_y: u32 = h[31] == 1 ? part_sy + part_h - 1 - i : part_sy + i;
+      if w[31] == 0 && maps == 0 { row_of_map(from_y, part_y + i, key); } else { each_of_map(from_y, part_y + i, w[31], key); }
+    }
+  }
+  proc row_of_map(sy: u32, y: u32, key: u32) {
+    var at: u32 = 0;
+    for i: u32 in 0..65536 {
+      if at >= part_w { return; }
+      let x: u32 = part_sx + at;
+      let some: u32 = least(8 - zext(x[2:0], 32), part_w - at);
+      let t: u32 = tile_at(map_dots, map_row, x >> 3, sy >> 3);
+      let px: u32 = zext(cat(t[15:0], x[2:0]), 32);
+      let py: u32 = zext(cat(t[31:16], sy[2:0]), 32);
+      if px < from_w && py < from_h { copy_dots(from_dots + py * from_row, px, part_x + at, y, least(some, from_w - px), key); }
+      at = at + some;
+    }
+  }
+  proc each_of_map(sy: u32, y: u32, back: u1, key: u32) {
+    for i: u32 in 0..65536 {
+      if i >= part_w { return; }
+      let v: u32 = tile_dot(back == 1 ? part_sx + part_w - 1 - i : part_sx + i, sy);
+      if v != CLEAR { place(part_x + i, y, v, key); }
+    }
+  }
+
+  // ----- copies that are turned and scaled, and those of a plane in space
+
+  reg spin_cx: u32;               // the middle of the part,
+  reg spin_cy: u32;
+  reg spin_dx: u32;               // and that of where it goes
+  reg spin_dy: u32;
+  reg spin_back: u1;
+  reg spin_down: u1;
+  reg spin_cos: u32;
+  reg spin_sin: u32;
+  reg area_l: u32;                // the dots of the source that belong to it
+  reg area_t: u32;
+  reg area_r: u32;
+  reg area_b: u32;
+  reg off_x: u32;                 // of a Tilemap: where the part begins
+  reg off_y: u32;
+  reg of_map: u1;
+  const HALF_32: u32 = 0x3F000000;
+  const DEGREE: u64 = 0x3F91DF46A2529D39;
+  fn f32_sin_of(a: u32) -> u32 { return f32_from_f64(f64_sin(f64_from_f32(a))); }
+  fn f32_cos_of(a: u32) -> u32 { return f32_from_f64(f64_cos(f64_from_f32(a))); }
+  fn turned(a: u32) -> u32 { return f32_div(f32_mul(a, 0x40490FDB), 0x43340000); }      // degrees, times pi, by 180
+  fn sided(a: u32, minus: u1) -> u32 { return minus == 1 ? f32_neg(a) : a; }
+  proc place_sample(x: u32, y: u32, sx: u32, sy: u32, key: u32) {
+    if passes(x, y) == 0 || below(sx, area_l) == 1 || below(area_r, sx) == 1 || below(sy, area_t) == 1 || below(area_b, sy) == 1 { return; }
+    let v: u32 = of_map == 1 ? tile_dot(sx + off_x, sy + off_y) : source(sx, sy);
+    if v != CLEAR || of_map == 0 { place(x, y, v, key); }
+  }
+  proc spin(x: u32, y: u32, sx: u32, sy: u32, fw: u32, fh: u32, rotate: u32, scale: u32, key: u32) {
+    let w: u32 = size_of(nearest(fw));
+    let h: u32 = size_of(nearest(fh));
+    if f32_lt(scale, 0x34000000) == 1 || w == 0 || h == 0 || level == 0 { return; }
+    // The dots of the source that belong to the part.
+    if of_map == 1 {
+      off_x = sx;
+      off_y = sy;
+      area_l = most(0 - sx, 0);
+      area_t = most(0 - sy, 0);
+      area_r = least((map_w << 3) - sx, w) - 1;
+      area_b = least((map_h << 3) - sy, h) - 1;
+    } else {
+      area_l = most(sx, 0);
+      area_t = most(sy, 0);
+      area_r = least(sx + w, from_w) - 1;
+      area_b = least(sy + h, from_h) - 1;
+    }
+    if below(area_r, area_l) == 1 || below(area_b, area_t) == 1 { return; }
+    let half_w: u32 = f32_mul(single(w - 1), HALF_32);
+    let half_h: u32 = f32_mul(single(h - 1), HALF_32);
+    spin_cx = f32_add(of_map == 1 ? 0 : single(sx), half_w);
+    spin_cy = f32_add(of_map == 1 ? 0 : single(sy), half_h);
+    spin_dx = f32_add(single(x), half_w);
+    spin_dy = f32_add(single(y), half_h);
+    spin_back = f32_lt(fw, 0);
+    spin_down = f32_lt(fh, 0);
+    let a: u32 = turned(rotate);
+    let sin: u32 = f32_neg(f32_sin_of(a));
+    let cos: u32 = f32_cos_of(a);
+    let bx: u32 = f32_mul(f32_add(f32_add(f32_mul(half_w, f32_abs(cos)), f32_mul(half_h, f32_abs(sin))), 0x3F800000), scale);
+    let by: u32 = f32_mul(f32_add(f32_add(f32_mul(half_w, f32_abs(sin)), f32_mul(half_h, f32_abs(cos))), 0x3F800000), scale);
+    spin_cos = f32_div(cos, scale);
+    spin_sin = f32_div(sin, scale);
+    spin_rows(most(nearest(f32_sub(spin_dx, bx)), 0), least(nearest(f32_add(spin_dx, bx)), right),
+      most(nearest(f32_sub(spin_dy, by)), top), least(nearest(f32_add(spin_dy, by)), bottom), key);
+  }
+  proc spin_rows(row_x: u32, x2: u32, y1: u32, y2: u32, key: u32) {
+    let x1: u32 = most(row_x, left);
+    if below(x2, x1) == 1 { return; }
+    let dx: u32 = sided(spin_cos, spin_back);
+    let dy: u32 = sided(spin_sin, spin_back);
+    let start: u32 = x1 - (x1 - row_x & 31);
+    for i: u32 in 0..65536 {
+      let y: u32 = y1 + i;
+      if below(y2, y) == 1 { return; }
+      let oy: u32 = sided(f32_sub(single(y), spin_dy), spin_down);
+      spin_row(start, x1, x2, y, oy, dx, dy, key);
+    }
+  }
+  proc spin_row(start: u32, x1: u32, x2: u32, y: u32, oy: u32, dx: u32, dy: u32, key: u32) {
+    var sx: u32 = 0;
+    var sy: u32 = 0;
+    for i: u32 in 0..65536 {
+      let x: u32 = start + i;
+      if below(x2, x) == 1 { return; }
+      if i & 31 == 0 {
+        let ox: u32 = sided(f32_sub(single(x), spin_dx), spin_back);
+        sx = f32_sub(f32_add(spin_cx, f32_mul(ox, spin_cos)), f32_mul(oy, spin_sin));
+        sy = f32_add(f32_add(spin_cy, f32_mul(ox, spin_sin)), f32_mul(oy, spin_cos));
+      }
+      if below(x, x1) == 0 { place_sample(x, y, nearest(sx), nearest(sy), key); }
+      sx = f32_add(sx, dx);
+      sy = f32_add(sy, dy);
+    }
+  }
+
+  mem eye: u32[6];                // where the eye is, and how it is turned
+  mem turn: u32[9];               // r00 r01 r02 r10 r11 r12 r21 r22
+  reg tan_half: u32;
+  reg aspect: u32;
+  reg half_x: u32;
+  reg half_y: u32;
+  reg sin_z: u32;
+  reg cos_z: u32;
+  fn f32_mla(a: u32, b: u32, c: u32) -> u32 { return f32_add(a, f32_mul(b, c)); }
+  proc plane(x: u32, y: u32, w: u32, h: u32, fov: u32, key: u32) {
+    if f32_lt(f32_abs(eye[2]), 0x34000000) == 1 || w == 0 || h == 0 || w[31] == 1 || h[31] == 1 || level == 0 { return; }
+    tan_half = f32_from_f64(f64_tan(f64_from_f32(f32_div(f32_mul(fov, 0x40490FDB), 0x43B40000))));
+    if tan_half[30:23] == 255 || f32_lt(f32_abs(tan_half), 0x34000000) == 1 { return; }
+    let sx: u32 = f32_sin_of(turned(eye[3]));
+    let cx: u32 = f32_cos_of(turned(eye[3]));
+    let sy: u32 = f32_sin_of(turned(eye[4]));
+    let cy: u32 = f32_cos_of(turned(eye[4]));
+    sin_z = f32_sin_of(turned(eye[5]));
+    cos_z = f32_cos_of(turned(eye[5]));
+    turn[0] = cy;
+    turn[1] = f32_mul(sy, cx);
+    turn[2] = f32_mul(f32_neg(sy), sx);
+    turn[3] = sy;
+    turn[4] = f32_mul(f32_neg(cy), cx);
+    turn[5] = f32_mul(cy, sx);
+    turn[6] = sx;
+    turn[7] = cx;
+    aspect = f32_div(single(w), single(h));
+    half_x = f32_mul(single(w), HALF_32);
+    half_y = f32_mul(single(h), HALF_32);
+    let x1: u32 = most(x, left);
+    let y1: u32 = most(y, top);
+    let x2: u32 = least(x + w - 1, right);
+    let y2: u32 = least(y + h - 1, bottom);
+    if below(x2, x1) == 1 { return; }
+    let row_x: u32 = most(x, 0);
+    for i: u32 in 0..65536 {
+      if below(y2, y1 + i) == 1 { return; }
+      let ndc: u32 = f32_div(f32_sub(f32_add(single(y1 + i - y), HALF_32), half_y), half_y);
+      plane_row(x, x1 - (x1 - row_x & 31), x1, x2, y1 + i, f32_mul(f32_neg(ndc), tan_half), key);
+    }
+  }
+  proc plane_row(x: u32, start: u32, x1: u32, x2: u32, y: u32, vy: u32, key: u32) {
+    let step: u32 = f32_div(f32_mul(tan_half, aspect), half_x);
+    let step_x: u32 = f32_mul(step, cos_z);
+    let step_y: u32 = f32_mul(f32_neg(step), sin_z);
+    let dx: u32 = f32_mla(f32_mul(turn[0], step_x), turn[1], step_y);
+    let dy: u32 = f32_mla(f32_mul(turn[3], step_x), turn[4], step_y);
+    let dz: u32 = f32_mul(turn[6], step_y);
+    var wx: u32 = 0;
+    var wy: u32 = 0;
+    var wz: u32 = 0;
+    for i: u32 in 0..65536 {
+      let px: u32 = start + i;
+      if below(x2, px) == 1 { return; }
+      if i & 31 == 0 {
+        let ndc: u32 = f32_div(f32_sub(f32_add(single(px - x), HALF_32), half_x), half_x);
+        let vx: u32 = f32_mul(f32_mul(ndc, tan_half), aspect);
+        let vx2: u32 = f32_mla(f32_mul(vx, cos_z), vy, sin_z);
+        let vy2: u32 = f32_mla(f32_mul(f32_neg(vx), sin_z), vy, cos_z);
+        wx = f32_sub(f32_mla(f32_mul(turn[0], vx2), turn[1], vy2), turn[2]);
+        wy = f32_sub(f32_mla(f32_mul(turn[3], vx2), turn[4], vy2), turn[5]);
+        wz = f32_sub(f32_mul(turn[6], vy2), turn[7]);
+      }
+      if below(px, x1) == 0 && f32_lt(f32_abs(wz), 0x34000000) == 0 && passes(px, y) == 1 {
+        let t: u32 = f32_div(f32_neg(eye[2]), wz);
+        if f32_lt(0, t) == 1 {
+          place_sample(px, y, nearest(f32_mla(eye[0], t, wx)), nearest(f32_mla(eye[1], t, wy)), key);
+        }
+      }
+      wx = f32_add(wx, dx);
+      wy = f32_add(wy, dy);
+      wz = f32_add(wz, dz);
+    }
+  }
+
+  // ----- letters: those of the Image that is copied from, 4 dots wide and 6 high, 16 in a row
+
+  fn unit(p: u32, i: u32) -> u32 {
+    if heap[p][63:56] == python.STR8 { return zext((heap[p + 2 + (i >> 3)] >> cat(i[2:0], 3'd0))[7:0], 32); }
+    return (heap[p + 2 + (i >> 1)] >> cat(i[0], 5'd0))[31:0];
+  }
+  proc letters(x0: u32, y0: u32, p: u32, v: u32) {
+    var x: u32 = x0;
+    var y: u32 = y0;
+    let n: u32 = zext(heap[p + 1][23:0], 32);
+    if level == 0 { return; }
+    for i: u32 in 0..16777216 {
+      if i >= n { return; }
+      let c: u32 = unit(p, i);
+      if c == 10 { x = x0; y = y + 6; }
+      else if c >= 32 && c < 128 {
+        for k: u32 in 0..24 {
+          let kx: u32 = k & 3;
+          let ky: u32 = k >> 2;
+          if dot_at(from_dots, from_row, (c - 32 & 15) * 4 + kx, (c - 32 >> 4) * 6 + ky) != 0 { dot(x + kx, y + ky, v); }
+        }
+        x = x + 4;
+      }
+    }
+  }
+}

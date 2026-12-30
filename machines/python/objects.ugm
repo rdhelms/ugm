@@ -1,0 +1,807 @@
+// Objects, their attributes, classes, dictionaries and sets.
+//
+// A shape is a number. It adds one attribute to another shape, or it is the first one of a class, without attributes. The values of an
+// object's attributes are in a row, the first one added in word 1. An object of shape 0 has a dictionary in place of the row.
+//
+// A TYPE has, from its third word on: its name, its classes in the order in which attributes are looked for in them (a tuple that begins
+// with itself), its attributes (a dictionary), what its objects are (an INT, whose bits stand below), the first shape of its objects
+// (an INT), the classes that it was made of (a tuple), 0, and the function that a call of the
+// class calls, or None.
+//
+// A DICT has, from its third word on: how many entries it has (63..32), and up to where its entries are used (31..0); its row of
+// ENTRIES (31..0) and that of places (63..32), 0 while it has few entries. An entry is three words: the key, HOLE where it is gone;
+// the value; and the key's hash. Entries are in the order in which they came. A place has the number of an entry, counted from 1
+// (31..0), and half of its key's hash (63..32); where two keys want the same, the next free one is taken.
+//
+// A SET is Python's own table, so that programs go through a set in the same order: from its third word on, how many keys
+// it has (63..32), and how many places were ever used (31..0); the table (31..0); and the hash of a frozenset, once it was asked for. The
+// table is a row with two words for each place, the key and its hash: HOLE where there never was one, GONE where one was removed.
+
+extend python {
+  // Which class the values of each kind have. The library gives them to $types in this order.
+  const TYPES: u32 = 64;
+  mem types: u32[TYPES];
+  const T_OBJECT: u32 = 0;
+  const T_TYPE: u32 = 1;
+  const T_INT: u32 = 2;
+  const T_BOOL: u32 = 3;
+  const T_FLOAT: u32 = 4;
+  const T_STR: u32 = 5;
+  const T_NONE: u32 = 6;
+  const T_NOT_DONE: u32 = 7;
+  const T_ELLIPSIS: u32 = 8;
+  const T_LIST: u32 = 9;
+  const T_TUPLE: u32 = 10;
+  const T_DICT: u32 = 11;
+  const T_SET: u32 = 12;
+  const T_FROZENSET: u32 = 13;
+  const T_FUNCTION: u32 = 14;
+  const T_NATIVE: u32 = 15;
+  const T_METHOD: u32 = 16;
+  const T_GENERATOR: u32 = 17;
+  const T_ITERATOR: u32 = 18;
+  const T_CELL: u32 = 19;
+  const T_RANGE: u32 = 20;
+  const T_SLICE: u32 = 21;
+  const T_BYTES: u32 = 22;
+  const T_BYTEARRAY: u32 = 23;
+  const T_MODULE: u32 = 24;
+  const T_PROPERTY: u32 = 25;
+  const T_STATIC: u32 = 26;
+  const T_OF_CLASS: u32 = 27;
+  const T_SUPER: u32 = 28;
+  const T_KEYS: u32 = 29;
+  const T_VALUES: u32 = 30;
+  const T_ITEMS: u32 = 31;
+  const T_COROUTINE: u32 = 32;
+  const T_ASYNC_GENERATOR: u32 = 33;
+  const T_ENUMERATE: u32 = 34;
+  const T_ZIP: u32 = 35;
+
+  // What the objects of a class are (word 5 of a TYPE): 7..0 the kind of their rows, and
+  const PLAIN_NEW: u32 = 256;     // calling the class makes an INSTANCE and calls its __init__, and nothing else
+  const HAS_CALL: u32 = 512;      // the class has a function of its own to make objects: its attribute __new__ or the library's
+  const DATA: u32 = 1024;         // a class whose objects are descriptors that also take values
+  const GETS: u32 = 2048;         // a class whose objects are descriptors: it has __get__
+  const ASKS_ALL: u32 = 4096;     // the class has a __getattribute__ of its own
+  const TAKES: u32 = 8192;        // ... or a __setattr__ or __delattr__
+  const FIXED: u32 = 16384;       // the class is the machine's: programs cannot change it
+  const HASHED: u32 = 32768;      // it or a class before `object` has __eq__ or __hash__: a program says what is equal
+
+  fn class_of(v: u64) -> u32 {
+    match v[63:48] {
+      INT => { return types[T_INT]; }
+      STR => { return types[T_STR]; }
+      OBJ => { return heap[v[31:0] + 1][31:0]; }
+      ONE => {
+        match v[2:0] {
+          0 => { return types[T_NONE]; }
+          2 | 3 => { return types[T_BOOL]; }
+          5 => { return types[T_NOT_DONE]; }
+          _ => { return types[T_ELLIPSIS]; }
+        }
+      }
+      _ => { return types[T_FLOAT]; }
+    }
+  }
+  fn is_type(v: u64) -> u1 { return is_kind(v, TYPE); }
+  fn mro_of(c: u32) -> u32 { return heap[c + 3][31:0]; }
+  fn names_of(c: u32) -> u32 { return heap[c + 4][31:0]; }
+  fn traits(c: u32) -> u32 { return heap[c + 5][31:0]; }
+  // Whether class c is d or inherits from it.
+  fn inherits(c: u32, d: u32) -> u1 {
+    if c == d { return 1; }
+    let m: u32 = mro_of(c);
+    let n: u32 = heap[m + 2][31:0];
+    for i: u32 in 1..4096 {
+      if i >= n { return 0; }
+      if heap[m + 3 + i][31:0] == d { return 1; }
+    }
+    return 0;
+  }
+  fn attrs_of(p: u32) -> u32 { return heap[p + 1][63:32]; }
+  proc set_attrs(p: u32, a: u32) { heap[p + 1] = cat(a, heap[p + 1][31:0]); }
+
+  // ----- shapes
+
+  const SHAPES: u32 = 65536;
+  mem shape_info: u64[SHAPES];    // the class (63..40), how many attributes (39..24), the shape that it adds to (23..0)
+  mem shape_prop: u64[SHAPES];    // the name (63..32), the next shape with the same place in shape_first (31..0)
+  mem shape_first: u32[SHAPES];
+  reg shape_n: u32;
+  const MOST_SHAPED: u32 = 64;    // attributes of an object that has a shape
+
+  reg shape: u32;
+  // The shape that adds a name to shape s: `shape`, 0 if there can be no more.
+  proc shape_with(s: u32, key: u32) {
+    let k: u32 = mixed(s, zext(key, 64)) & (SHAPES - 1);
+    shape = shape_first[k];
+    for i: u32 in 0..SHAPES {
+      if shape == 0 {
+        if shape_n == SHAPES { return; }
+        shape = shape_n;
+        shape_n = shape_n + 1;
+        shape_info[shape] = cat(shape_info[s][63:40], shape_info[s][39:24] + 1, s[23:0]);
+        shape_prop[shape] = cat(key, shape_first[k]);
+        shape_first[k] = shape;
+        return;
+      }
+      if shape_prop[shape][63:32] == key && shape_info[shape][23:0] == s[23:0] { return; }
+      shape = shape_prop[shape][31:0];
+    }
+  }
+  proc shape_of_class(c: u32) { // a new one: 0 if there can be no more
+    shape = 0;
+    if shape_n == SHAPES { return; }
+    shape = shape_n;
+    shape_n = shape_n + 1;
+    shape_info[shape] = cat(c[23:0], 40'd0);
+    shape_prop[shape] = 0;
+  }
+  // Which attribute of shape s has the name: counted from 1, 0: none.
+  fn shape_place(s0: u32, key: u32) -> u32 {
+    var s: u32 = s0;
+    for i: u32 in 0..MOST_SHAPED + 1 {
+      let w: u64 = shape_info[s];
+      if w[39:24] == 0 { return 0; }
+      if shape_prop[s][63:32] == key { return zext(w[39:24], 32); }
+      s = zext(w[23:0], 32);
+    }
+    return 0;
+  }
+
+  // ----- making objects
+
+  // An object of class c with `size` words, for which there is room.
+  proc make_object(kind: u8, size: u32, c: u32) {
+    make(kind, 0, size, heap[c + 6][31:0]);
+    heap[made + 1] = zext(c, 64);
+    if size[0] == 1 { heap[made + size] = NONE; }
+  }
+  proc make_other(kind: u8, size: u32, t: u32) { make_object(kind, size, types[t]); }
+  // A tuple of n items that are not set yet.
+  proc make_tuple(n: u32) {
+    make_object(TUPLE, 3 + n, types[T_TUPLE]);
+    heap[made + 2] = zext(n, 64);
+  }
+  // A list with room for `most` items, and none yet.
+  proc make_list(most: u32) {
+    make_object(LIST, 3, types[T_LIST]);
+    let l: u32 = made;
+    heap[l + 2] = 0;
+    if most != 0 {
+      make_filled(VALUES, most + 1, NONE);
+      heap[l + 2] = cat(made, 32'd0);
+    }
+    made = l;
+  }
+  fn list_room(most: u32) -> u32 { return most + 8; }
+  fn list_n(p: u32) -> u32 { return heap[p + 2][31:0]; }
+  fn list_row(p: u32) -> u32 { return heap[p + 2][63:32]; }
+  proc set_list_n(p: u32, n: u32) { heap[p + 2] = cat(heap[p + 2][63:32], n); }
+  // List p gets room for n items in all. It can make room, and then what is only in registers may be gone.
+  proc widen(p: u32, n: u32) {
+    let r: u32 = list_row(p);
+    if r != 0 && size_of(r) > n { return; }
+    let more: u32 = n + (n >> 1) + 6;
+    room(more + 2);
+    if short == 1 { no_room(); return; }
+    make_filled(VALUES, more + 1, NONE);
+    if r != 0 { copy_words(made + 1, r + 1, list_n(p)); }
+    heap[p + 2] = cat(made, heap[p + 2][31:0]);
+  }
+  proc copy_words(to: u32, from: u32, n: u32) { // to lower places or other ones
+    for i: u32 in 0..HEAP { if i >= n { return; } heap[to + i] = heap[from + i]; }
+  }
+  proc copy_words_up(to: u32, from: u32, n: u32) { // to higher places, the last one first
+    for i: u32 in 0..HEAP { if i >= n { return; } heap[to + n - 1 - i] = heap[from + n - 1 - i]; }
+  }
+  // The items of a list or tuple begin after this word.
+  fn items_of(p: u32) -> u32 { return kind_of(p) == LIST ? list_row(p) + 1 : p + 3; }
+
+  // ----- attributes of an object itself
+
+  // Its attribute `key` gets value v. There is room for ATTRIBUTE_ROOM words.
+  const ATTRIBUTE_ROOM: u32 = 512;
+  proc put_own(p: u32, key: u32, v: u64) {
+    let s: u32 = low_of(p);
+    let a: u32 = attrs_of(p);
+    if s == 0 {
+      if a == 0 { make_dict(); set_attrs(p, made); }
+      dict_put(attrs_of(p), str(key), v);
+      return;
+    }
+    let k: u32 = shape_place(s, key);
+    if k != 0 { heap[a + k] = v; return; }
+    let n: u32 = zext(shape_info[s][39:24], 32);
+    if n + 1 < MOST_SHAPED {
+      shape_with(s, key);
+      if shape != 0 {
+        let c: u32 = heap[p + 1][31:0];
+        if a == 0 || n + 1 >= size_of(a) {
+          let had: u32 = heap[c + 8][31:0];
+          make_filled(VALUES, (had > n ? had : n + 4) + 1, NONE);
+          if a != 0 { copy_words(made + 1, a + 1, n); }
+          set_attrs(p, made);
+        }
+        if heap[c + 8][31:0] < n + 1 { heap[c + 8] = int_of(n + 1); }
+        heap[attrs_of(p) + n + 1] = v;
+        set_low(p, shape);
+        return;
+      }
+    }
+    unshape(p);
+    dict_put(attrs_of(p), str(key), v);
+  }
+  // The object's attributes go to a dictionary. There is room for ATTRIBUTE_ROOM words.
+  proc unshape(p: u32) {
+    let s: u32 = low_of(p);
+    let a: u32 = attrs_of(p);
+    if s == 0 { if a == 0 { make_dict(); set_attrs(p, made); } return; }
+    let n: u32 = zext(shape_info[s][39:24], 32);
+    make_dict();
+    let d: u32 = made;
+    gather_shape(s, n);
+    for i: u32 in 0..MOST_SHAPED { if i < n { dict_put(d, str(shape_names[i]), heap[a + 1 + i]); } }
+    set_attrs(p, d);
+    set_low(p, 0);
+  }
+  mem shape_names: u32[64];
+  proc gather_shape(s0: u32, n: u32) {
+    var s: u32 = s0;
+    for i: u32 in 0..MOST_SHAPED {
+      if i >= n { return; }
+      shape_names[n - 1 - i] = shape_prop[s][63:32];
+      s = zext(shape_info[s][23:0], 32);
+    }
+  }
+
+  // ----- hashes and keys
+
+  reg hash: u64;                  // what `hash_of` found, two's complement
+  reg hash_way: u2;               // 0: that is it, 1: the program says it, 2: it has none
+  const HASH_MODULUS: u64 = 0x1FFFFFFFFFFFFFFF;
+  fn reduced(v: u64) -> u64 { // modulo 2^61 - 1
+    let r: u64 = (v & HASH_MODULUS) + (v >> 61);
+    return r >= HASH_MODULUS ? r - HASH_MODULUS : r;
+  }
+  fn hash_long(v: u64) -> u64 {
+    let r: u64 = reduced(v[63] == 1 ? 0 - v : v);
+    let s: u64 = v[63] == 1 ? 0 - r : r;
+    return s == 0xFFFFFFFFFFFFFFFF ? 0xFFFFFFFFFFFFFFFE : s;
+  }
+  fn hash_float(v: u64) -> u64 {
+    if v[62:52] == 0x7FF { return v[51:0] != 0 ? 0 : (v[63] == 1 ? 0 - 64'd314159 : 64'd314159); }
+    if v[62:0] == 0 { return 0; }
+    // m * 2^e, m of 53 bits
+    let m: u64 = zext(cat(v[62:52] != 0, v[51:0]), 64);
+    let e: u32 = zext(v[62:52] == 0 ? 1 : v[62:52], 32) - 1075 + 61 * 32;
+    let t: u32 = e % 61;
+    let r: u64 = t == 0 ? m : ((m << t) & HASH_MODULUS) | (m >> (61 - t));
+    let q: u64 = reduced(r);
+    let s: u64 = v[63] == 1 ? 0 - q : q;
+    return s == 0xFFFFFFFFFFFFFFFF ? 0xFFFFFFFFFFFFFFFE : s;
+  }
+  fn hash_text(p: u32) -> u64 { // (of a string whose hash is there)
+    let h: u32 = heap[p + 1][63:32];
+    return zext(cat(h[28:0], h), 64);
+  }
+  proc hash_plain(v: u64) { // of what is no tuple
+    hash_way = 0;
+    match v[63:48] {
+      INT => { hash = hash_long(whole(v)); }
+      STR => { hash_string(v[31:0]); hash = hash_text(v[31:0]); }
+      ONE => { hash = is_bool(v) == 1 ? zext(v[0], 64) : (v == NONE ? 0xFCA86420 : 0xE5C1F + zext(v[2:0], 64)); }
+      OBJ => {
+        let p: u32 = v[31:0];
+        let k: u8 = kind_of(p);
+        if heap[p + 1][31:0] == types[T_LIST] || heap[p + 1][31:0] == types[T_DICT] || heap[p + 1][31:0] == types[T_SET] || heap[p + 1][31:0] == types[T_BYTEARRAY] { hash_way = 2; return; }
+        if traits(heap[p + 1][31:0]) & HASHED != 0 || k == LIST || k == DICT || k == BIGINT || k == BYTES || k == SET || k == TUPLE || k == RANGE || k == SLICE || k == BOXED || k == METHOD { hash_way = 1; return; }
+        hash = zext(p, 64);
+      }
+      _ => { hash = hash_float(v); }
+    }
+  }
+  proc hash_of(v: u64) {
+    if v[63:48] == OBJ && kind_of(v[31:0]) == TUPLE && traits(heap[v[31:0] + 1][31:0]) & HASHED == 0 { hash_tuple(v[31:0]); return; }
+    hash_plain(v);
+  }
+  proc hash_tuple(p: u32) {
+    let n: u32 = heap[p + 2][31:0];
+    var a: u64 = 0x27D4EB2F165667C5;
+    for i: u32 in 0..HEAP {
+      if i >= n {
+        a = a + (zext(n, 64) ^ 0x27D4EB2F165667C5 ^ 3527539);
+        hash = a == 0xFFFFFFFFFFFFFFFF ? 1546275796 : a;
+        return;
+      }
+      hash_plain(heap[p + 3 + i]);
+      if hash_way != 0 { hash_way = 1; return; } // (a tuple in it, or what the program says: the library finds it)
+      a = a + hash * 0xC2B2AE3D27D4EB4F;
+      a = (a << 31) | (a >> 33);
+      a = a * 0x9E3779B185EBCA87;
+    }
+  }
+  // As entries keep it: without the two upper bits, which are the same as the one below them, so that it is no value to the marking. (A tuple's
+  // hash can have others; they are lost for the order in a set of tuples only where it is larger than 2^61.)
+  fn kept_hash(h: u64) -> u64 { return zext(h[61:0], 64); }
+
+  // Whether two keys are equal: 1 yes, 0 no, 2: only the program can say, or the library.
+  fn simple_equal(a: u64, b: u64) -> u2 {
+    if a == b { return 1; }
+    let x: u16 = a[63:48];
+    let y: u16 = b[63:48];
+    if x == STR && y == STR { return equal_text(a[31:0], b[31:0]) == 1 ? 1 : 0; }
+    if x == OBJ {
+      let k: u8 = kind_of(a[31:0]);
+      if k == INSTANCE && traits(heap[a[31:0] + 1][31:0]) & HASHED == 0 && y != OBJ { return 0; }
+      if y != OBJ && (k == TUPLE || k == FUNCTION || k == TYPE) && traits(heap[a[31:0] + 1][31:0]) & HASHED == 0 { return 0; }
+      if y == OBJ && (k == INSTANCE || k == TYPE) && traits(heap[a[31:0] + 1][31:0]) & HASHED == 0 {
+        if (kind_of(b[31:0]) == INSTANCE || kind_of(b[31:0]) == TYPE) && traits(heap[b[31:0] + 1][31:0]) & HASHED == 0 { return 0; }
+      }
+      return 2;
+    }
+    if y == OBJ { return simple_equal_other(b, x); }
+    if x == STR || y == STR { return 0; }
+    // Numbers, and what is one of a kind.
+    if x == ONE && a[1] == 0 || y == ONE && b[1] == 0 || a[2] == 1 && x == ONE || b[2] == 1 && y == ONE { return 0; }
+    if x == INT && y == INT || x == ONE && y == ONE { return 0; }
+    return f64_eq(as_float(a), as_float(b)) == 1 ? 1 : 0;
+  }
+  fn simple_equal_other(b: u64, x: u16) -> u2 {
+    let k: u8 = kind_of(b[31:0]);
+    if (k == INSTANCE || k == TUPLE || k == FUNCTION || k == TYPE || k == LIST || k == DICT) && traits(heap[b[31:0] + 1][31:0]) & HASHED == 0 { return 0; }
+    return 2;
+  }
+  fn as_float(v: u64) -> u64 { // of an INT, bool or float
+    if v[63:48] == INT { return f64_from_long(whole(v)); }
+    if v[63:48] == ONE { return v[0] == 1 ? 0x3FF0000000000000 : 0; }
+    return v;
+  }
+  fn f64_from_long(v: u64) -> u64 { return f64_from_int(v[63], v[63] == 1 ? 0 - v : v); }
+  fn equal_text(a: u32, b: u32) -> u1 {
+    if a == b { return 1; }
+    if heap[a + 1][23:0] != heap[b + 1][23:0] || kind_of(a) != kind_of(b) || (has_mark(a, ATOM) == 1 && has_mark(b, ATOM) == 1) { return 0; }
+    let n: u32 = string_words(is_wide(a), len_of(a));
+    for i: u32 in 2..HEAP {
+      if i >= n { return 1; }
+      if heap[a + i] != heap[b + i] { return 0; }
+    }
+    return 1;
+  }
+  // The same for keys, which can be tuples of what is simple.
+  reg equal: u2;
+  proc compare_keys(a: u64, b: u64) {
+    if a == b { equal = 1; return; }
+    if a[63:48] == OBJ && b[63:48] == OBJ && kind_of(a[31:0]) == TUPLE && kind_of(b[31:0]) == TUPLE { compare_tuples(a[31:0], b[31:0]); return; }
+    equal = simple_equal(a, b);
+  }
+  proc compare_tuples(a: u32, b: u32) {
+    if (traits(heap[a + 1][31:0]) | traits(heap[b + 1][31:0])) & HASHED != 0 { equal = 2; return; }
+    let n: u32 = heap[a + 2][31:0];
+    equal = 0;
+    if n != heap[b + 2][31:0] { return; }
+    for i: u32 in 0..HEAP {
+      if i >= n { equal = 1; return; }
+      equal = simple_equal(heap[a + 3 + i], heap[b + 3 + i]);
+      if equal != 1 { return; }
+    }
+  }
+
+  // ----- dictionaries
+
+  const FEW: u32 = 8;             // entries without places
+  proc make_dict() {
+    make_object(DICT, 4, types[T_DICT]);
+    heap[made + 2] = 0;
+    heap[made + 3] = 0;
+  }
+  fn dict_n(d: u32) -> u32 { return heap[d + 2][63:32]; }     // entries that it has
+  fn dict_end(d: u32) -> u32 { return heap[d + 2][31:0]; }    // up to where they are used
+  fn entries_of(d: u32) -> u32 { return heap[d + 3][31:0]; }
+  fn places_of(d: u32) -> u32 { return heap[d + 3][63:32]; }
+  fn entry_at(d: u32, e: u32) -> u32 { return entries_of(d) + 1 + e * 3; } // the first word of entry e, counted from 0
+  fn entries_most(r: u32) -> u32 { return r == 0 ? 0 : (size_of(r) - 1) / 3; }
+
+  reg at_entry: u32;              // the entry that was found, counted from 1; 0: none
+  // Looks for a key whose hash is in `hash`. `equal` is 2 where the library must compare it with entry at_entry.
+  proc dict_seek(d: u32, key: u64) {
+    at_entry = 0;
+    equal = 0;
+    if dict_n(d) == 0 { return; }
+    let r: u32 = entries_of(d);
+    let h: u64 = kept_hash(hash);
+    let q: u32 = places_of(d);
+    if q == 0 {
+      let n: u32 = dict_end(d);
+      for i: u32 in 0..FEW + 1 {
+        if i >= n { return; }
+        if heap[r + 3 + i * 3] == h && heap[r + 1 + i * 3] != HOLE {
+          compare_keys(heap[r + 1 + i * 3], key);
+          if equal != 0 { at_entry = i + 1; return; }
+        }
+      }
+      return;
+    }
+    let m: u32 = heap[q + 1][31:0];
+    let f: u32 = folded(h);
+    var k: u32 = f & m;
+    for i: u32 in 0..HEAP {
+      let w: u64 = heap[q + 2 + k];
+      if w == 0 { return; }
+      if w[63:32] == f {
+        let e: u32 = r + 1 + (w[31:0] - 1) * 3;
+        if heap[e] != HOLE && heap[e + 2] == h {
+          compare_keys(heap[e], key);
+          if equal != 0 { at_entry = w[31:0]; return; }
+        }
+      }
+      k = k + 1 & m;
+    }
+  }
+  fn folded(h: u64) -> u32 {
+    let x: u32 = (h[31:0] ^ zext(h[61:32], 32)) * 0x9E3779B1;
+    return x ^ (x >> 15);
+  }
+  // Looks for an atom.
+  proc dict_seek_name(d: u32, key: u32) {
+    let q: u32 = places_of(d);
+    let r: u32 = entries_of(d);
+    let v: u64 = str(key);
+    at_entry = 0;
+    if q == 0 {
+      let n: u32 = dict_end(d);
+      for i: u32 in 0..FEW + 1 {
+        if i >= n { return; }
+        let e: u64 = heap[r + 1 + i * 3];
+        if e == v || (e[63:48] == STR && equal_text(e[31:0], key) == 1) { at_entry = i + 1; return; }
+      }
+      return;
+    }
+    let m: u32 = heap[q + 1][31:0];
+    let f: u32 = folded(hash_text(key));
+    var k: u32 = f & m;
+    for i: u32 in 0..HEAP {
+      let w: u64 = heap[q + 2 + k];
+      if w == 0 { return; }
+      if w[63:32] == f {
+        let e: u64 = heap[r + 1 + (w[31:0] - 1) * 3];
+        if e == v || (e[63:48] == STR && equal_text(e[31:0], key) == 1) { at_entry = w[31:0]; return; }
+      }
+      k = k + 1 & m;
+    }
+  }
+  // Another entry, at the end: the key is not there. There is room for `dict_room`.
+  fn dict_room(d: u32) -> u32 {
+    let n: u32 = dict_end(d);
+    return n < entries_most(entries_of(d)) ? 0 : 32 + 16 * (dict_n(d) + 4);
+  }
+  proc dict_add(d: u32, key: u64, h: u64, v: u64) {
+    if dict_end(d) >= entries_most(entries_of(d)) { dict_grow(d); }
+    let e: u32 = dict_end(d);
+    let a: u32 = entry_at(d, e);
+    heap[a] = key;
+    heap[a + 1] = v;
+    heap[a + 2] = kept_hash(h);
+    heap[d + 2] = cat(dict_n(d) + 1, e + 1);
+    if places_of(d) != 0 { place_entry(places_of(d), kept_hash(h), e + 1); }
+    if has_mark(d, NAMES_OF) == 1 { names_added = names_added + 1; }
+  }
+  reg names_added: u32;           // counts what variables modules get
+  proc place_entry(q: u32, h: u64, e: u32) {
+    let m: u32 = heap[q + 1][31:0];
+    let f: u32 = folded(h);
+    var k: u32 = f & m;
+    for i: u32 in 0..HEAP {
+      if heap[q + 2 + k] == 0 { heap[q + 2 + k] = cat(f, e); return; }
+      k = k + 1 & m;
+    }
+  }
+  // Without the entries that are gone, and with room for as many again.
+  proc dict_grow(d: u32) {
+    let n: u32 = dict_n(d);
+    dict_resize(d, n < 4 ? 4 : (n < FEW ? FEW : n * 2));
+  }
+  proc dict_resize(d: u32, most: u32) { // (with room for 3 + 3 * most, and 5 + 4 * most words more if that is more than FEW)
+    let old: u32 = entries_of(d);
+    let end: u32 = dict_end(d);
+    make_filled(ENTRIES, 1 + 3 * most, 0);
+    let r: u32 = made;
+    var n: u32 = 0;
+    for i: u32 in 0..HEAP {
+      if i >= end { finish_resize(d, r, n, most); return; }
+      let a: u32 = old + 1 + i * 3;
+      if heap[a] != HOLE {
+        let b: u32 = r + 1 + n * 3;
+        heap[b] = heap[a];
+        heap[b + 1] = heap[a + 1];
+        heap[b + 2] = heap[a + 2];
+        n = n + 1;
+      }
+    }
+  }
+  proc finish_resize(d: u32, r: u32, n: u32, most: u32) {
+    var q: u32 = 0;
+    if most > FEW {
+      var m: u32 = 16;
+      for i: u32 in 0..28 { if m * 3 < most * 4 { m = m << 1; } }
+      make_filled(RAW, m + 2, 0);
+      q = made;
+      heap[q + 1] = zext(m - 1, 64);
+      place_all(q, r, n);
+    }
+    heap[d + 2] = cat(n, n);
+    heap[d + 3] = cat(q, r);
+  }
+  proc place_all(q: u32, r: u32, n: u32) {
+    for i: u32 in 0..HEAP { if i >= n { return; } place_entry(q, heap[r + 3 + i * 3], i + 1); }
+  }
+  proc dict_remove(d: u32, e: u32) { // entry e, counted from 1
+    let a: u32 = entry_at(d, e - 1);
+    heap[a] = HOLE;
+    heap[a + 1] = NONE;
+    let n: u32 = dict_n(d) - 1;
+    heap[d + 2] = cat(n, dict_end(d));
+    if n == 0 && has_mark(d, NAMES_OF) == 0 { heap[d + 2] = 0; heap[d + 3] = 0; }
+  }
+  // Key `key` whose hash is simple gets value v. There is room for `dict_room`.
+  proc dict_put(d: u32, key: u64, v: u64) {
+    hash_of(key);
+    dict_seek(d, key);
+    if at_entry != 0 { heap[entry_at(d, at_entry - 1) + 1] = v; } else { dict_add(d, key, hash, v); }
+  }
+  fn dict_value(d: u32) -> u64 { return heap[entry_at(d, at_entry - 1) + 1]; } // of the entry that was found
+
+  // ----- sets, as Python's own setobject.c has them
+
+  fn set_n(p: u32) -> u32 { return heap[p + 2][63:32]; }
+  fn set_fill(p: u32) -> u32 { return heap[p + 2][31:0]; }
+  fn set_table(p: u32) -> u32 { return heap[p + 3][31:0]; }
+  fn set_mask(p: u32) -> u32 { return (size_of(set_table(p)) - 2 >> 1) - 1; }
+  const SET_ROOM: u32 = 24;
+  proc make_set(c: u32) { // an empty one
+    make_object(SET, 5, c);
+    let s: u32 = made;
+    heap[s + 2] = 0;
+    heap[s + 4] = NONE;
+    make_set_table(8);
+    heap[s + 3] = zext(made, 64);
+    made = s;
+  }
+  proc make_set_table(n: u32) { // its places are at words 2, 4 ...
+    make(VALUES, 0, 2 + 2 * n, 0);
+    let t: u32 = made;
+    heap[t + 1] = 0;
+    for i: u32 in 0..HEAP { if i >= n { return; } heap[t + 2 + 2 * i] = HOLE; heap[t + 3 + 2 * i] = 0; }
+  }
+  fn full_hash(h: u64) -> u64 { return sext(h[61:0], 64); }
+  reg set_place: u32;             // the place that was found: of the key, or where it goes
+  // Looks for a key: at_entry is 1 if it is there, and `equal` 2 if the library must compare it with what is at set_place.
+  proc set_seek(p: u32, key: u64) {
+    let t: u32 = set_table(p) + 2;
+    let mask: u32 = set_mask(p);
+    let h: u64 = kept_hash(hash);
+    var perturb: u64 = full_hash(h);
+    var i: u32 = perturb[31:0] & mask;
+    at_entry = 0;
+    equal = 0;
+    for turn_n: u32 in 0..HEAP {
+      let more: u32 = i + 9 <= mask ? 10 : 1;
+      for j: u32 in 0..10 {
+        if j < more {
+          let a: u32 = t + 2 * (i + j);
+          let k: u64 = heap[a];
+          if k == HOLE { set_place = a; return; }
+          if heap[a + 1] == h && k != GONE {
+            compare_keys(k, key);
+            if equal != 0 { set_place = a; at_entry = 1; return; }
+          }
+        }
+      }
+      perturb = perturb >> 5;
+      i = i * 5 + 1 + perturb[31:0] & mask;
+    }
+  }
+  proc set_put_clean(t0: u32, mask: u32, key: u64, h: u64) { // into a table without removed keys, where it is not
+    let t: u32 = t0 + 2;
+    var perturb: u64 = full_hash(h);
+    var i: u32 = perturb[31:0] & mask;
+    for turn_n: u32 in 0..HEAP {
+      let more: u32 = i + 9 <= mask ? 10 : 1;
+      for j: u32 in 0..10 {
+        if j < more && heap[t + 2 * (i + j)] == HOLE { heap[t + 2 * (i + j)] = key; heap[t + 2 * (i + j) + 1] = h; return; }
+      }
+      perturb = perturb >> 5;
+      i = i * 5 + 1 + perturb[31:0] & mask;
+    }
+  }
+  // Adds a key that set_seek did not find. There is room for `set_room`.
+  fn set_room(p: u32) -> u32 { return set_fill(p) * 5 >= set_mask(p) * 3 - 5 ? 16 + 20 * (set_n(p) + 4) : 0; }
+  proc set_add(p: u32, key: u64) {
+    heap[set_place] = key;
+    heap[set_place + 1] = kept_hash(hash);
+    heap[p + 2] = cat(set_n(p) + 1, set_fill(p) + 1);
+    if set_fill(p) * 5 >= set_mask(p) * 3 { set_resize(p, set_n(p) > 50000 ? set_n(p) * 2 : set_n(p) * 4); }
+  }
+  proc set_resize(p: u32, least: u32) {
+    var n: u32 = 8;
+    for i: u32 in 0..28 { if n <= least { n = n << 1; } }
+    let old: u32 = set_table(p);
+    let m: u32 = set_mask(p) + 1;
+    make_set_table(n);
+    let t: u32 = made;
+    for i: u32 in 0..HEAP {
+      if i >= m { heap[p + 3] = zext(t, 64); heap[p + 2] = cat(set_n(p), set_n(p)); return; }
+      let k: u64 = heap[old + 2 + 2 * i];
+      if k != HOLE && k != GONE { set_put_clean(t, n - 1, k, heap[old + 3 + 2 * i]); }
+    }
+  }
+  proc set_remove(p: u32) { // what is at set_place
+    heap[set_place] = GONE;
+    heap[set_place + 1] = 0;
+    heap[p + 2] = cat(set_n(p) - 1, set_fill(p));
+  }
+
+  // ----- finding an attribute
+
+  // What was found, and where: `spot` is a word of the heap.
+  reg way: u4;
+  reg spot: u32;
+  const W_NONE: u4 = 0;           // there is none
+  const W_VALUE: u4 = 1;          // the value there
+  const W_FUNC: u4 = 2;           // the function there, as a method of the object
+  const W_PROPERTY: u4 = 3;       // the PROPERTY there
+  const W_CLASS: u4 = 4;          // the function there, as a method of the class (OF_CLASS)
+  const W_STATIC: u4 = 5;         // the function in the STATIC there
+  const W_GETS: u4 = 6;           // the object there has a __get__
+  const W_ENTRY: u4 = 7;          // of a module: the value of entry `spot`, counted from 0
+
+  const W_ASK: u4 = 9;            // the class has a function for all attributes, __getattribute__
+  reg plainly: u1;                // but that is not asked now
+
+  const FOUND: u32 = 16384;
+  mem found_key: u64[FOUND];      // the shape, or with bit 63 the number of a class or module (62..32), and the name
+  mem found_at: u64[FOUND];       // `way` (63..60), `changes` then (59..32), `spot`; for the object's own values that is the word of their row
+  const W_OWN: u4 = 8;            // (only there) the object's own value
+  reg changes: u28;               // counts the changes of classes
+  proc count_change() {
+    changes = changes + 1;
+    if changes == 0 { for i: u32 in 0..FOUND { found_key[i] = 0; } }
+  }
+  fn found_slot(s: u32, key: u32) -> u14 { return (s * 0x9E3B ^ (key >> 1) ^ (key >> 13))[13:0]; }
+
+  // Where class c or one of its own has the name: a word of the heap, 0: nowhere.
+  reg class_spot: u32;
+  proc class_seek(c: u32, key: u32, from: u32) { // from: how many classes of its order are left out
+    let m: u32 = mro_of(c);
+    let n: u32 = heap[m + 2][31:0];
+    class_spot = 0;
+    for i: u32 in 0..4096 {
+      if i + from >= n { return; }
+      let d: u32 = names_of(heap[m + 3 + from + i][31:0]);
+      dict_seek_name(d, key);
+      if at_entry != 0 { class_spot = entry_at(d, at_entry - 1) + 1; return; }
+    }
+  }
+  // How a value that a class has is an attribute of its objects.
+  fn way_of(v: u64) -> u4 {
+    if v[63:48] != OBJ { return W_VALUE; }
+    match kind_of(v[31:0]) {
+      FUNCTION => { return W_FUNC; }
+      NATIVE => { return heap[v[31:0] + 6][32] == 1 ? W_FUNC : W_VALUE; } // (a function of a module does not become a method)
+      PROPERTY => { return W_PROPERTY; }
+      OF_CLASS => { return W_CLASS; }
+      STATIC => { return W_STATIC; }
+      _ => { return traits(heap[v[31:0] + 1][31:0]) & GETS != 0 ? W_GETS : W_VALUE; }
+    }
+  }
+  fn comes_first(v: u64) -> u1 { // whether it is asked for a value before the object's own attributes
+    return v[63:48] == OBJ && (kind_of(v[31:0]) == PROPERTY || traits(heap[v[31:0] + 1][31:0]) & (DATA | GETS) == DATA | GETS);
+  }
+  fn takes_values(v: u64) -> u1 { // whether it gets the values that the attribute is given
+    return v[63:48] == OBJ && (kind_of(v[31:0]) == PROPERTY || traits(heap[v[31:0] + 1][31:0]) & DATA != 0);
+  }
+
+  // Attribute `key` of v: way and spot.
+  proc find(v: u64, key: u32) {
+    if v[63:48] == OBJ {
+      let p: u32 = v[31:0];
+      let h: u64 = heap[p];
+      let k: u8 = h[63:56];
+      if k == TYPE || k == MODULE { find_of_type(p, k, key); return; }
+      if h[23:0] != 0 {
+        let q: u64 = cat(8'd0, h[23:0], key);
+        let c: u14 = found_slot(q[63:32], key);
+        let f: u64 = found_at[c];
+        if found_key[c] == q && f[59:32] == changes {
+          if f[63:60] == W_OWN { way = W_VALUE; spot = heap[p + 1][63:32] + f[31:0]; return; }
+          way = f[63:60];
+          spot = f[31:0];
+          return;
+        }
+        find_shaped(p, key);
+        found_key[c] = q;
+        if way == W_OWN { found_at[c] = cat(W_OWN, changes, spot); way = W_VALUE; spot = spot + heap[p + 1][63:32]; }
+        else { found_at[c] = cat(way, changes, spot); }
+        return;
+      }
+      find_unshaped(p, key);
+      return;
+    }
+    let t: u32 = class_of(v);
+    find_in_class(t, key);
+  }
+  proc find_in_class(t: u32, key: u32) { // of a value that has no attributes of its own
+    let q: u64 = cat(1'd1, 1'd1, t[29:0], key);
+    let c: u14 = found_slot(q[63:32], key);
+    let f: u64 = found_at[c];
+    if found_key[c] == q && f[59:32] == changes { way = f[63:60]; spot = f[31:0]; return; }
+    class_seek(t, key, 0);
+    spot = class_spot;
+    way = class_spot == 0 ? W_NONE : way_of(heap[class_spot]);
+    found_key[c] = q;
+    found_at[c] = cat(way, changes, spot);
+  }
+  proc find_shaped(p: u32, key: u32) {
+    class_seek(heap[p + 1][31:0], key, 0);
+    if class_spot == 0 || comes_first(heap[class_spot]) == 0 {
+      let k: u32 = shape_place(low_of(p), key);
+      if k != 0 { way = W_OWN; spot = k; return; }
+    }
+    spot = class_spot;
+    way = class_spot == 0 ? W_NONE : way_of(heap[class_spot]);
+  }
+  proc find_unshaped(p: u32, key: u32) {
+    if plainly == 0 && traits(heap[p + 1][31:0]) & ASKS_ALL != 0 { way = W_ASK; return; }
+    find_in_class(heap[p + 1][31:0], key);
+    if way != W_NONE && comes_first(heap[spot]) == 1 { return; }
+    let a: u32 = attrs_of(p);
+    if a != 0 {
+      dict_seek_name(a, key);
+      if at_entry != 0 { way = W_VALUE; spot = entry_at(a, at_entry - 1) + 1; }
+    }
+  }
+  proc find_of_type(p: u32, k: u8, key: u32) {
+    if plainly == 0 && traits(heap[p + 1][31:0]) & ASKS_ALL != 0 { way = W_ASK; return; }
+    let q: u64 = cat(2'd2, p[29:0], key);
+    let c: u14 = found_slot(q[63:32], key);
+    let f: u64 = found_at[c];
+    if found_key[c] == q {
+      if f[63:60] == W_ENTRY {
+        let d: u32 = heap[p + 3][31:0];
+        if f[31:0] < dict_end(d) && heap[entry_at(d, f[31:0])] == str(key) { way = W_VALUE; spot = entry_at(d, f[31:0]) + 1; return; }
+      } else if f[59:32] == changes { way = f[63:60]; spot = f[31:0]; return; }
+    }
+    if k == MODULE {
+      let d: u32 = heap[p + 3][31:0];
+      dict_seek_name(d, key);
+      if at_entry != 0 {
+        way = W_VALUE;
+        spot = entry_at(d, at_entry - 1) + 1;
+        found_key[c] = q;
+        found_at[c] = cat(W_ENTRY, changes, at_entry - 1);
+        return;
+      }
+      find_in_class(heap[p + 1][31:0], key);
+      return;
+    }
+    // A class: what the class of the class has and takes values, what the class has, what the class of the class has.
+    class_seek(heap[p + 1][31:0], key, 0);
+    let above_it: u32 = class_spot;
+    if above_it == 0 || comes_first(heap[above_it]) == 0 {
+      class_seek(p, key, 0);
+      if class_spot != 0 {
+        spot = class_spot;
+        way = way_of(heap[spot]);
+        if way == W_FUNC || way == W_PROPERTY { way = W_VALUE; }
+        found_key[c] = q;
+        found_at[c] = cat(way, changes, spot);
+        return;
+      }
+    }
+    spot = above_it;
+    way = above_it == 0 ? W_NONE : way_of(heap[above_it]);
+    found_key[c] = q;
+    found_at[c] = cat(way, changes, spot);
+  }
+}

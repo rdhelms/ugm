@@ -1,0 +1,443 @@
+// The tokens of a program's text (The Python Language Reference, 2).
+
+extend python {
+  mem source: u32[SOURCE];        // the texts of all programs, one after another
+  reg source_n: u32;
+
+  // The token that is looked at.
+  reg tok: u8;
+  reg tok_atom: u32;              // T_NAME, T_STRING, T_BYTE_STRING, T_BIG: its text
+  reg tok_word: u8;               // T_NAME: its number in NAMES if it is reserved, else 0
+  reg tok_number: u64;            // T_NUMBER: a value
+  reg tok_from: u32;              // where it begins
+  reg tok_at: u32;                // its line
+  reg src_at: u32;                // where the next one begins
+  reg src_end: u32;
+  reg line: u32;                  // the line of src_at
+  reg nest: u32;                  // how many brackets are open
+  reg line_begins: u1;
+  reg dedents: u32;               // how many T_DEDENT are still to come
+  reg last_end: u32;              // where the token before ended
+  mem indents: u32[128];
+  reg indent_n: u32;
+  reg field_nest: u32;            // how many brackets were open where a replacement field of a formatted string began, and 1 more; 0: none
+
+  const T_END: u8 = 0;
+  const T_NAME: u8 = 1;
+  const T_NUMBER: u8 = 2;
+  const T_STRING: u8 = 3;
+  const T_BYTE_STRING: u8 = 4;
+  const T_FORMATTED: u8 = 5;      // the beginning of a formatted string, up to its quotes: quote_* say which
+  const T_BIG: u8 = 6;            // an int that needs more than 48 bits, or a complex number
+  const T_NEWLINE: u8 = 7;
+  const T_INDENT: u8 = 8;
+  const T_DEDENT: u8 = 9;
+  const T_OPEN: u8 = 10;          // {
+  const T_CLOSE: u8 = 11;         // }
+  const T_LEFT: u8 = 12;          // (
+  const T_RIGHT: u8 = 13;         // )
+  const T_SQUARE: u8 = 14;        // [
+  const T_SQUARE_END: u8 = 15;    // ]
+  const T_DOT: u8 = 16;
+  const T_DOTS: u8 = 17;          // ...
+  const T_SEMI: u8 = 18;
+  const T_COMMA: u8 = 19;
+  const T_COLON: u8 = 22;
+  const T_ARROW: u8 = 23;         // ->
+  const T_FLIP: u8 = 25;          // ~
+  const T_WALRUS: u8 = 26;        // :=
+  const T_BANG: u8 = 27;          // !
+  const T_MACHINE: u8 = 28;       // $name, in the library: what the machine itself does
+  // Operators with two operands, which are also those of the tree and of the code.
+  const O_ADD: u8 = 32;
+  const O_SUB: u8 = 33;
+  const O_MUL: u8 = 34;
+  const O_DIV: u8 = 35;
+  const O_FLOOR: u8 = 36;
+  const O_REM: u8 = 37;
+  const O_POW: u8 = 38;
+  const O_SHL: u8 = 39;
+  const O_SHR: u8 = 40;
+  const O_AND: u8 = 41;
+  const O_OR: u8 = 42;
+  const O_XOR: u8 = 43;
+  const O_AT: u8 = 44;
+  const O_LT: u8 = 45;
+  const O_LE: u8 = 46;
+  const O_EQ: u8 = 47;
+  const O_NE: u8 = 48;
+  const O_GT: u8 = 49;
+  const O_GE: u8 = 50;
+  const O_IS: u8 = 51;
+  const O_IS_NOT: u8 = 52;
+  const O_IN: u8 = 53;
+  const O_NOT_IN: u8 = 54;
+  // Assignments: = and, 32 above their operator, the others.
+  const O_SET: u8 = 63;
+  const SETS: u8 = 32;
+
+  fn unit_at(i: u32) -> u32 { return i < src_end ? source[i] : 0; }
+  fn is_letter(c: u32) -> u1 { return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 || (c >= 0xAA && is_space(c) == 0 && !(c >= 0x2010 && c <= 0x206F) && c != 0xD7 && c != 0xF7 && c != 0xAB && c != 0xBB && !(c >= 0x3001 && c <= 0x3020) && !(c >= 0xFF01 && c <= 0xFF0F)); }
+  fn is_digit(c: u32) -> u1 { return c >= 48 && c <= 57; }
+
+  const M_TOKEN: u8 = 1;          // it cannot stand there
+  const M_TARGET: u8 = 2;         // nothing can be assigned to it
+  const M_INDENT: u8 = 3;         // the line begins at a place where none can
+  const M_ESCAPE: u8 = 4;
+  const M_TWICE: u8 = 5;          // two parameters with one name, or a name that is used before it is said to be global
+  const M_LONG: u8 = 6;           // more than the machine has room for
+  const M_DEEP: u8 = 7;
+  const M_NUMBER: u8 = 8;
+  const M_LETTER: u8 = 9;
+  const M_OUTSIDE: u8 = 11;       // return, yield, break and the like where they cannot stand
+  const M_OPEN_STRING: u8 = 12;
+  const M_OUTER: u8 = 13;         // no function around it has a variable of that name
+  reg bad: u8;                    // why the program is no program: M_*
+  proc mistake(why: u8) { if bad == 0 { bad = why; bad_at = line; } }
+  reg bad_at: u32;
+
+  proc skip_line() {
+    for i: u32 in 0..SOURCE {
+      let c: u32 = unit_at(src_at);
+      if src_at >= src_end || c == 10 || c == 13 { return; }
+      src_at = src_at + 1;
+    }
+  }
+  proc new_line() { // src_at is at the end of a line
+    src_at = src_at + (unit_at(src_at) == 13 && unit_at(src_at + 1) == 10 ? 2 : 1);
+    line = line + 1;
+  }
+  proc skip_blank() {
+    for i: u32 in 0..SOURCE {
+      let c: u32 = unit_at(src_at);
+      if c == 32 || c == 9 || c == 12 { src_at = src_at + 1; }
+      else if c == 35 { skip_line(); }
+      else if c == 92 && (unit_at(src_at + 1) == 10 || unit_at(src_at + 1) == 13) { src_at = src_at + 1; new_line(); }
+      else if (c == 10 || c == 13) && nest != 0 { new_line(); }
+      else { return; }
+    }
+  }
+  // The indentation of the next line that has more than a comment.
+  proc begin_line() {
+    var column: u32 = 0;
+    for i: u32 in 0..SOURCE {
+      let c: u32 = unit_at(src_at);
+      if src_at >= src_end { column = 0; line_begins = 0; settle_indent(0); return; }
+      if c == 32 { column = column + 1; src_at = src_at + 1; }
+      else if c == 9 { column = (column & 0xFFFFFFF8) + 8; src_at = src_at + 1; }
+      else if c == 12 { column = 0; src_at = src_at + 1; }
+      else if c == 35 { skip_line(); if src_at < src_end { new_line(); column = 0; } }
+      else if c == 10 || c == 13 { new_line(); column = 0; }
+      else if c == 92 && (unit_at(src_at + 1) == 10 || unit_at(src_at + 1) == 13) { src_at = src_at + 1; new_line(); }
+      else { line_begins = 0; settle_indent(column); return; }
+    }
+  }
+  proc settle_indent(column: u32) {
+    let now: u32 = indents[indent_n];
+    if column == now { return; }
+    if column > now {
+      if indent_n + 2 >= 128 { mistake(M_DEEP); return; }
+      indent_n = indent_n + 1;
+      indents[indent_n] = column;
+      tok = T_INDENT;
+      return;
+    }
+    for i: u32 in 0..128 {
+      if indents[indent_n] <= column { if indents[indent_n] != column { mistake(M_INDENT); } return; }
+      indent_n = indent_n - 1;
+      dedents = dedents + 1;
+    }
+  }
+
+  // The next token.
+  proc advance() {
+    let was: u8 = tok;
+    last_end = src_at;
+    tok_word = 0;
+    tok_atom = 0;
+    if line_begins == 1 && nest == 0 {
+      tok = T_NEWLINE;
+      begin_line();
+      tok_at = line;
+      tok_from = src_at;
+      if tok == T_INDENT { return; }
+    }
+    if dedents != 0 { dedents = dedents - 1; tok = T_DEDENT; return; }
+    skip_blank();
+    tok_from = src_at;
+    tok_at = line;
+    if src_at >= src_end {
+      if was != T_NEWLINE && was != T_DEDENT && was != T_END { tok = T_NEWLINE; line_begins = 1; return; }
+      tok = T_END;
+      return;
+    }
+    let c: u32 = unit_at(src_at);
+    if c == 10 || c == 13 { new_line(); line_begins = 1; tok = T_NEWLINE; return; }
+    let d: u32 = unit_at(src_at + 1);
+    if is_letter(c) == 1 {
+      if string_begins(c, d, unit_at(src_at + 2)) == 1 { scan_prefixed(); return; }
+      scan_name(0);
+      tok = T_NAME;
+      tok_word = heap[tok_atom + 1][31:24];
+      return;
+    }
+    if is_digit(c) == 1 || (c == 46 && is_digit(d) == 1) { scan_number(); return; }
+    if c == 34 || c == 39 { scan_prefixed(); return; }
+    if c == 36 && library == 1 { src_at = src_at + 1; scan_name(1); tok = T_MACHINE; return; }
+    scan_sign(c, d, unit_at(src_at + 2));
+  }
+  proc scan_name(of_machine: u1) { // (what the machine itself does has a name that begins with $)
+    buf_n = 0;
+    if of_machine == 1 { put(36); }
+    for i: u32 in 0..SOURCE {
+      let c: u32 = unit_at(src_at);
+      if is_letter(c) == 0 && is_digit(c) == 0 { atom_of_buf(0, buf_n); tok_atom = atom; set_mark(atom, STAYS); return; }
+      put(c);
+      src_at = src_at + 1;
+    }
+  }
+  proc read_sign(n: u32, t: u8) { src_at = src_at + n; tok = t; }
+  proc bracket(t: u8) { nest = nest + 1; read_sign(1, t); }
+  proc bracket_end(t: u8) { if nest == 0 { mistake(M_TOKEN); } else { nest = nest - 1; } read_sign(1, t); }
+  proc scan_sign(c: u32, d: u32, e: u32) {
+    match c {
+      123 => { bracket(T_OPEN); }
+      125 => { bracket_end(T_CLOSE); }
+      40 => { bracket(T_LEFT); }
+      41 => { bracket_end(T_RIGHT); }
+      91 => { bracket(T_SQUARE); }
+      93 => { bracket_end(T_SQUARE_END); }
+      59 => { read_sign(1, T_SEMI); }
+      44 => { read_sign(1, T_COMMA); }
+      58 => { if d == 61 && field_nest != nest + 1 { read_sign(2, T_WALRUS); } else { read_sign(1, T_COLON); } }
+      126 => { read_sign(1, T_FLIP); }
+      46 => { if d == 46 && e == 46 { read_sign(3, T_DOTS); } else { read_sign(1, T_DOT); } }
+      61 => { if d == 61 { read_sign(2, O_EQ); } else { read_sign(1, O_SET); } }
+      33 => { if d == 61 { read_sign(2, O_NE); } else { read_sign(1, T_BANG); } }
+      43 => { if d == 61 { read_sign(2, O_ADD + SETS); } else { read_sign(1, O_ADD); } }
+      45 => { if d == 61 { read_sign(2, O_SUB + SETS); } else if d == 62 { read_sign(2, T_ARROW); } else { read_sign(1, O_SUB); } }
+      42 => {
+        if d == 42 { if e == 61 { read_sign(3, O_POW + SETS); } else { read_sign(2, O_POW); } }
+        else if d == 61 { read_sign(2, O_MUL + SETS); } else { read_sign(1, O_MUL); }
+      }
+      47 => {
+        if d == 47 { if e == 61 { read_sign(3, O_FLOOR + SETS); } else { read_sign(2, O_FLOOR); } }
+        else if d == 61 { read_sign(2, O_DIV + SETS); } else { read_sign(1, O_DIV); }
+      }
+      37 => { if d == 61 { read_sign(2, O_REM + SETS); } else { read_sign(1, O_REM); } }
+      64 => { if d == 61 { read_sign(2, O_AT + SETS); } else { read_sign(1, O_AT); } }
+      94 => { if d == 61 { read_sign(2, O_XOR + SETS); } else { read_sign(1, O_XOR); } }
+      38 => { if d == 61 { read_sign(2, O_AND + SETS); } else { read_sign(1, O_AND); } }
+      124 => { if d == 61 { read_sign(2, O_OR + SETS); } else { read_sign(1, O_OR); } }
+      60 => {
+        if d == 60 { if e == 61 { read_sign(3, O_SHL + SETS); } else { read_sign(2, O_SHL); } }
+        else if d == 61 { read_sign(2, O_LE); } else { read_sign(1, O_LT); }
+      }
+      62 => {
+        if d == 62 { if e == 61 { read_sign(3, O_SHR + SETS); } else { read_sign(2, O_SHR); } }
+        else if d == 61 { read_sign(2, O_GE); } else { read_sign(1, O_GT); }
+      }
+      _ => { mistake(M_LETTER); src_at = src_at + 1; }
+    }
+  }
+
+  // ----- numbers
+
+  proc scan_number() {
+    let c: u32 = unit_at(src_at);
+    let d: u32 = unit_at(src_at + 1) | 32;
+    tok = T_NUMBER;
+    if c == 48 && (d == 120 || d == 111 || d == 98) {
+      src_at = src_at + 2;
+      scan_based(d == 120 ? 16 : (d == 111 ? 8 : 2));
+    } else {
+      // An int, unless there is a point or an exponent.
+      buf_n = 0;
+      scan_digits();
+      let p: u32 = unit_at(src_at);
+      let q: u32 = p | 32;
+      let r: u32 = unit_at(src_at + 1);
+      if p == 46 || (q == 101 && (is_digit(r) == 1 || ((r == 43 || r == 45) && is_digit(unit_at(src_at + 2)) == 1))) {
+        let from: u32 = tok_from;
+        buf_n = 0;
+        src_at = from;
+        scan_float();
+        read_from = 0;
+        read_at = 0;
+        read_end = buf_n;
+        read_decimal(0);
+        tok_number = read_value;
+      } else if q != 106 {
+        if buf_n > 1 && buf[0] == 48 && zeros_only() == 0 { mistake(M_NUMBER); }
+        if buf_n > 15 || bad != 0 { atom_of_buf(0, buf_n); tok_atom = atom; set_mark(atom, STAYS); tok = T_BIG; }
+        else { tok_number = long_of(buf_long()); if fits(buf_long()) == 0 { atom_of_buf(0, buf_n); tok_atom = atom; set_mark(atom, STAYS); tok = T_BIG; } }
+      }
+    }
+    if (unit_at(src_at) | 32) == 106 && buf_n != 0 { // a complex number: what comes before the j
+      if c == 48 && (d == 120 || d == 111 || d == 98) { mistake(M_NUMBER); }
+      put(106);
+      atom_of_buf(0, buf_n);
+      tok_atom = atom;
+      set_mark(atom, STAYS);
+      tok = T_BIG;
+      src_at = src_at + 1;
+    }
+    if is_letter(unit_at(src_at)) == 1 && number_ends() == 0 { mistake(M_NUMBER); }
+  }
+  // A number may stand right before a word such as `if`.
+  fn number_ends() -> u1 {
+    let c: u32 = unit_at(src_at);
+    let d: u32 = unit_at(src_at + 1);
+    return (c == 97 && d == 110) || (c == 101 && d == 108) || (c == 102 && d == 111) || (c == 105 && (d == 102 || d == 110 || d == 115)) || (c == 111 && d == 114) || (c == 110 && d == 111);
+  }
+  fn zeros_only() -> u1 { for i: u32 in 0..BUFFER { if i >= buf_n { return 1; } if buf[i] != 48 { return 0; } } return 1; }
+  fn buf_long() -> u64 { var v: u64 = 0; for i: u32 in 0..15 { if i < buf_n { v = v * 10 + zext(buf[i] - 48, 64); } } return v; }
+  proc scan_digits() {
+    for i: u32 in 0..SOURCE {
+      let c: u32 = unit_at(src_at);
+      if c == 95 && is_digit(unit_at(src_at + 1)) == 1 { }
+      else if is_digit(c) == 0 { return; }
+      else { put(c); }
+      src_at = src_at + 1;
+    }
+  }
+  proc scan_float() {
+    scan_digits();
+    if unit_at(src_at) == 46 { put(46); src_at = src_at + 1; scan_digits(); }
+    let r: u32 = unit_at(src_at + 1);
+    let signed: u1 = r == 43 || r == 45;
+    if (unit_at(src_at) | 32) == 101 && (is_digit(r) == 1 || (signed == 1 && is_digit(unit_at(src_at + 2)) == 1)) {
+      put(101);
+      if signed == 1 { put(r); }
+      src_at = src_at + (signed == 1 ? 2 : 1);
+      scan_digits();
+    }
+  }
+  proc scan_based(base: u32) {
+    var v: u64 = 0;
+    var many: u1 = 0;
+    buf_n = 0;
+    put(48);
+    put(base == 16 ? 120 : (base == 8 ? 111 : 98));
+    for i: u32 in 0..SOURCE {
+      let c: u32 = unit_at(src_at);
+      let d: u32 = digit_of(c);
+      if d < base {
+        if v[63:43] != 0 { many = 1; }
+        v = v * zext(base, 64) + zext(d, 64);
+        put(c);
+      } else if c != 95 || digit_of(unit_at(src_at + 1)) >= base {
+        if buf_n == 2 { mistake(M_NUMBER); }
+        tok_number = long_of(v);
+        if many == 1 || fits(v) == 0 { atom_of_buf(0, buf_n); tok_atom = atom; set_mark(atom, STAYS); tok = T_BIG; }
+        return;
+      }
+      src_at = src_at + 1;
+    }
+  }
+
+  // ----- strings
+
+  fn is_prefix(c: u32) -> u1 { let d: u32 = c | 32; return d == 114 || d == 98 || d == 117 || d == 102; }
+  fn is_quote(c: u32) -> u1 { return c == 34 || c == 39; }
+  fn string_begins(c: u32, d: u32, e: u32) -> u1 { return is_prefix(c) == 1 && (is_quote(d) == 1 || (is_prefix(d) == 1 && is_quote(e) == 1)); }
+  reg quote: u32;                 // the last string's quote,
+  reg quote_3: u1;                // and whether there are three
+  reg quote_raw: u1;
+  reg quote_bytes: u1;
+  proc scan_prefixed() {
+    var formatted: u1 = 0;
+    quote_raw = 0;
+    quote_bytes = 0;
+    for i: u32 in 0..2 {
+      let c: u32 = unit_at(src_at) | 32;
+      if is_quote(unit_at(src_at)) == 0 {
+        if c == 114 { quote_raw = 1; } else if c == 98 { quote_bytes = 1; } else if c == 102 { formatted = 1; }
+        src_at = src_at + 1;
+      }
+    }
+    quote = unit_at(src_at);
+    quote_3 = unit_at(src_at + 1) == quote && unit_at(src_at + 2) == quote;
+    src_at = src_at + (quote_3 == 1 ? 3 : 1);
+    if formatted == 1 { tok = T_FORMATTED; return; }
+    buf_n = 0;
+    scan_string(0);
+    atom_of_buf(0, buf_n);
+    set_mark(atom, STAYS);
+    tok_atom = atom;
+    tok = quote_bytes == 1 ? T_BYTE_STRING : T_STRING;
+  }
+  fn at_quote() -> u1 { return unit_at(src_at) == quote && (quote_3 == 0 || (unit_at(src_at + 1) == quote && unit_at(src_at + 2) == quote)); }
+  // What the string says, to buf, up to its end, which is passed over; or, in a formatted one (1; 2: in the format of a field), to a {
+  // that begins a field, or the } or the end of the string, at which src_at stays.
+  proc scan_string(fields: u2) {
+    for i: u32 in 0..SOURCE {
+      let c: u32 = unit_at(src_at);
+      if src_at >= src_end || bad != 0 { mistake(M_OPEN_STRING); return; }
+      if at_quote() == 1 { if fields == 0 { src_at = src_at + (quote_3 == 1 ? 3 : 1); } return; }
+      if (c == 10 || c == 13) {
+        if quote_3 == 0 && fields != 2 { mistake(M_OPEN_STRING); return; }
+        if quote_3 == 0 { return; }
+        put(10);
+        new_line();
+      } else if c == 92 {
+        if quote_raw == 1 {
+          put(92);
+          src_at = src_at + 1;
+          let d: u32 = unit_at(src_at);
+          if d == 10 || d == 13 { put(10); new_line(); } else if !(fields != 0 && (d == 123 || d == 125)) { put(d); src_at = src_at + 1; }
+        } else { src_at = src_at + 1; scan_escape(fields); }
+      } else if fields != 0 && c == 123 {
+        if unit_at(src_at + 1) == 123 && fields == 1 { put(c); src_at = src_at + 2; } else { return; }
+      } else if fields != 0 && c == 125 {
+        if fields == 2 { return; }
+        if unit_at(src_at + 1) != 125 { mistake(M_TOKEN); return; }
+        put(c);
+        src_at = src_at + 2;
+      } else {
+        put(c);
+        src_at = src_at + 1;
+      }
+    }
+  }
+  proc scan_escape(fields: u2) {
+    let c: u32 = unit_at(src_at);
+    if c == 10 || c == 13 { new_line(); return; }
+    if fields != 0 && (c == 123 || c == 125) { put(92); return; }
+    src_at = src_at + 1;
+    match c {
+      92 | 39 | 34 => { put(c); }
+      97 => { put(7); }
+      98 => { put(8); }
+      102 => { put(12); }
+      110 => { put(10); }
+      114 => { put(13); }
+      116 => { put(9); }
+      118 => { put(11); }
+      120 => { scan_code(2); }
+      117 => { if quote_bytes == 1 { put(92); put(c); } else { scan_code(4); } }
+      85 => { if quote_bytes == 1 { put(92); put(c); } else { scan_code(8); } }
+      _ => {
+        if c >= 48 && c <= 55 {
+          var v: u32 = c - 48;
+          for i: u32 in 0..2 { let d: u32 = unit_at(src_at); if d >= 48 && d <= 55 && v < 64 + 448 * i { v = v * 8 + d - 48; src_at = src_at + 1; } }
+          put(quote_bytes == 1 ? v & 255 : v);
+        } else if c == 78 && quote_bytes == 0 { mistake(M_ESCAPE); }
+        else { put(92); put(c); }
+      }
+    }
+  }
+  proc scan_code(n: u32) {
+    var v: u32 = 0;
+    for i: u32 in 0..8 {
+      if i < n {
+        let d: u32 = digit_of(unit_at(src_at));
+        if d >= 16 { mistake(M_ESCAPE); return; }
+        v = v * 16 + d;
+        src_at = src_at + 1;
+      }
+    }
+    if v > 0x10FFFF { mistake(M_ESCAPE); }
+    put(v);
+  }
+}

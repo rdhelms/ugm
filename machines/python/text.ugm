@@ -1,0 +1,515 @@
+// Strings, the names that the machine knows, and numbers as text and text as numbers.
+
+extend python {
+  // ----- strings
+
+  fn len_of(p: u32) -> u32 { return zext(heap[p + 1][23:0], 32); }
+  fn is_wide(p: u32) -> u1 { return kind_of(p) == STR32; }
+  // Character i of a string.
+  fn unit(p: u32, i: u32) -> u32 {
+    if kind_of(p) == STR8 { return zext((heap[p + 2 + (i >> 3)] >> cat(i[2:0], 3'd0))[7:0], 32); }
+    return (heap[p + 2 + (i >> 1)] >> cat(i[0], 5'd0))[31:0];
+  }
+  proc put_unit(p: u32, i: u32, c: u32) {
+    if kind_of(p) == STR8 {
+      let a: u32 = p + 2 + (i >> 3);
+      let s: u6 = cat(i[2:0], 3'd0);
+      heap[a] = heap[a] & ~(64'd255 << s) | (zext(c[7:0], 64) << s);
+    } else {
+      let a: u32 = p + 2 + (i >> 1);
+      heap[a] = i[0] == 1 ? cat(c, heap[a][31:0]) : cat(heap[a][63:32], c);
+    }
+  }
+  fn string_words(wide: u1, n: u32) -> u32 { return 2 + (wide == 1 ? n + 1 >> 1 : n + 7 >> 3); }
+  // A string of n units, for which there is room; its units are all 0. A string has units of 32 bits only when one needs them.
+  proc make_string(wide: u1, n: u32) {
+    let size: u32 = string_words(wide, n) + 1 & 0xFFFFFFFE;
+    make(wide == 1 ? STR32 : STR8, 0, size, 0);
+    heap[made + 1] = zext(n, 64);
+    for i: u32 in 2..HEAP {
+      if i >= size { return; }
+      heap[made + i] = 0;
+    }
+  }
+  const MOST_UNITS: u32 = 0x800000;
+
+  // The units n of string p from `from` on, to string q from `to` on.
+  proc copy_units(q: u32, to: u32, p: u32, from: u32, n: u32) {
+    if kind_of(p) == STR8 && kind_of(q) == STR8 && n >= 8 {
+      // Eight units at a time, and then the last eight.
+      for k: u32 in 0..HEAP {
+        let i: u32 = k * 8 + 8 <= n ? k * 8 : n - 8;
+        let a: u32 = p + 2 + (from + i >> 3);
+        let s: u6 = cat((from + i)[2:0], 3'd0);
+        let v: u64 = s == 0 ? heap[a] : (heap[a] >> s) | (heap[a + 1] << (7'd64 - zext(s, 7)));
+        let b: u32 = q + 2 + (to + i >> 3);
+        let t: u6 = cat((to + i)[2:0], 3'd0);
+        if t == 0 {
+          heap[b] = v;
+        } else {
+          let u: u7 = 7'd64 - zext(t, 7);
+          heap[b] = (heap[b] << u) >> u | (v << t);
+          heap[b + 1] = (heap[b + 1] >> t) << t | (v >> u);
+        }
+        if k * 8 + 8 >= n { return; }
+      }
+      return;
+    }
+    for i: u32 in 0..HEAP {
+      if i >= n { return; }
+      put_unit(q, to + i, unit(p, from + i));
+    }
+  }
+
+  // Units on their way to a string.
+  mem buf: u32[BUFFER];
+  reg buf_n: u32;
+  proc put(c: u32) {
+    if buf_n < BUFFER { buf[buf_n] = c; buf_n = buf_n + 1; }
+  }
+  proc put_string(p: u32) { let n: u32 = len_of(p); for i: u32 in 0..BUFFER { if i >= n { return; } put(unit(p, i)); } }
+  // The string of the units n of `buf` from `from` on: `made`.
+  proc string_of(from: u32, n: u32) {
+    if from + n == BUFFER { no_room(); }
+    room(string_words(1, n) + 1);
+    if short == 1 { no_room(); made = NAMED; return; }
+    seen_wide = 0;
+    look_wide(from, n);
+    make_string(seen_wide, n);
+    fill_string(from, n);
+  }
+  reg seen_wide: u1;
+  proc look_wide(from: u32, n: u32) {
+    for i: u32 in 0..BUFFER {
+      if i >= n { return; }
+      if buf[from + i] > 255 { seen_wide = 1; return; }
+    }
+  }
+  proc fill_string(from: u32, n: u32) {
+    for i: u32 in 0..BUFFER {
+      if i >= n { return; }
+      put_unit(made, i, buf[from + i]);
+    }
+  }
+  // The units n of string p from `from` on, as a string: `made`.
+  proc part_of(p: u32, from: u32, n: u32) {
+    if n == len_of(p) { made = p; return; }
+    if n == 0 { made = NAMED; return; }
+    if n == 1 && unit(p, from) < 256 { made = char_of(unit(p, from)); return; }
+    var wide: u1 = 0;
+    if kind_of(p) == STR32 { seen_wide = 0; look_wide_in(p, from, n); wide = seen_wide; }
+    room(string_words(wide, n) + 1);
+    if short == 1 { no_room(); made = NAMED; return; }
+    make_string(wide, n);
+    copy_units(made, 0, p, from, n);
+  }
+  proc look_wide_in(p: u32, from: u32, n: u32) {
+    for i: u32 in 0..HEAP {
+      if i >= n { return; }
+      if unit(p, from + i) > 255 { seen_wide = 1; return; }
+    }
+  }
+  proc one_unit(c: u32) { // the string of one unit: `made`
+    if c < 256 { made = char_of(c); return; }
+    room(4);
+    if short == 1 { no_room(); made = NAMED; return; }
+    make_string(1, 1);
+    heap[made + 2] = zext(c, 64);
+  }
+  // The strings a and b as one: `made`.
+  proc join(a: u32, b: u32) {
+    let n: u32 = len_of(a) + len_of(b);
+    made = a;
+    if len_of(b) == 0 { return; }
+    made = b;
+    if len_of(a) == 0 { return; }
+    let wide: u1 = is_wide(a) | is_wide(b);
+    if n > MOST_UNITS { no_room(); return; }
+    room(string_words(wide, n) + 1);
+    if short == 1 { no_room(); return; }
+    make_string(wide, n);
+    copy_units(made, 0, a, 0, len_of(a));
+    copy_units(made, len_of(a), b, 0, len_of(b));
+  }
+
+  // Whether two strings have the same units.
+  reg same: u1;
+  proc compare_strings(a: u32, b: u32) {
+    same = a == b;
+    if a == b || heap[a + 1][23:0] != heap[b + 1][23:0] || kind_of(a) != kind_of(b) { return; }
+    if has_mark(a, ATOM) == 1 && has_mark(b, ATOM) == 1 { return; }
+    same_words(a, b, string_words(kind_of(a) == STR32, len_of(a)));
+  }
+  proc same_words(a: u32, b: u32, n: u32) {
+    for i: u32 in 2..HEAP {
+      if i >= n { same = 1; return; }
+      if heap[a + i] != heap[b + i] { return; }
+    }
+  }
+  // Which of two strings comes first: 1 a, 2 b, 0 neither.
+  reg first: u2;
+  proc order_strings(a: u32, b: u32) {
+    let na: u32 = len_of(a);
+    let nb: u32 = len_of(b);
+    for i: u32 in 0..HEAP {
+      if i >= na || i >= nb { first = na < nb ? 1 : (nb < na ? 2 : 0); return; }
+      let x: u32 = unit(a, i);
+      let y: u32 = unit(b, i);
+      if x != y { first = x < y ? 1 : 2; return; }
+    }
+  }
+
+  // ----- atoms: strings that are names, of which there is one for each content
+
+  const ATOMS: u32 = 32768;
+  mem atoms: u32[ATOMS];
+  // Rows that are always at the same place: the strings of one unit below 256, the empty string, and NAMES.
+  const CHARS: u32 = 16;
+  const NAMED: u32 = 1040;
+  fn char_of(c: u32) -> u32 { return CHARS + c * 4; }
+
+  reg atom: u32;
+  fn mixed(h: u32, w: u64) -> u32 {
+    let x: u32 = (h ^ w[31:0]) * 0x9E3779B1;
+    let y: u32 = (x ^ (x >> 15) ^ w[63:32]) * 0x85EBCA77;
+    return y ^ (y >> 13);
+  }
+  // The atom of string p: p itself, if there was none.
+  proc atomize(p: u32) {
+    atom = p;
+    if has_mark(p, ATOM) == 1 { return; }
+    if low_of(p) != 0 { atom = low_of(p); return; }
+    hash_string(p);
+    let h: u32 = heap[p + 1][63:32];
+    find_atom(p, h);
+    if atom != 0 {
+      set_low(p, atom);
+      return;
+    }
+    if p >= REACH { atom = CHARS; no_room(); return; }
+    atom = p;
+    let k: u32 = h & (ATOMS - 1);
+    set_mark(p, ATOM);
+    set_low(p, atoms[k]);
+    atoms[k] = p;
+  }
+  proc hash_string(p: u32) {
+    if heap[p + 1][63:32] != 0 { return; }
+    let n: u32 = string_words(kind_of(p) == STR32, len_of(p));
+    var h: u32 = len_of(p);
+    for i: u32 in 2..HEAP {
+      if i >= n {
+        heap[p + 1] = cat(h == 0 ? 1 : h, heap[p + 1][31:0]);
+        return;
+      }
+      h = mixed(h, heap[p + i]);
+    }
+  }
+  proc find_atom(p: u32, h: u32) {
+    var q: u32 = atoms[h & (ATOMS - 1)];
+    for i: u32 in 0..HEAP {
+      if q == 0 { atom = 0; return; }
+      if heap[q + 1][63:32] == h && heap[q + 1][23:0] == heap[p + 1][23:0] && kind_of(p) == kind_of(q) {
+        same = 0;
+        same_words(p, q, string_words(kind_of(p) == STR32, len_of(p)));
+        if same == 1 { atom = q; return; }
+      }
+      q = low_of(q);
+    }
+  }
+  proc atom_of_buf(from: u32, n: u32) {
+    string_of(from, n);
+    let p: u32 = made;
+    atomize(p);
+    if atom != p && free_at == p + size_of(p) { free_at = p; }
+  }
+
+  // ----- numbers
+
+  mem digits: u8[32];
+  reg digits_n: u32;
+  reg tens: u32;                  // the digits are times ten to this
+  proc find_digits(a: u64) {      // of a binary64 above 0
+    var w: u64 = 0;
+    tens = 0;
+    if a[62:52] < 1075 && a[62:52] >= 1023 && f64_whole(a, 2) == a {
+      w = f64_int(a);
+    } else {
+      let d: u64 = digits_of(a);
+      w = d / 10;
+      tens = tens_of(a) + (d - w * 10)[31:0];
+      for i: u32 in 0..20 {
+        let t: u64 = w / 10;
+        if t * 10 == w && w != 0 { w = t; tens = tens + 1; }
+      }
+    }
+    find_digits_of(w);
+  }
+  proc find_digits_of(w0: u64) {
+    var w: u64 = w0;
+    digits_n = 0;
+    for i: u32 in 0..20 {
+      if w == 0 { return; }
+      let t: u64 = w / 10;
+      digits[digits_n[4:0]] = (w - t * 10)[7:0] + 48;
+      digits_n = digits_n + 1;
+      w = t;
+    }
+  }
+  fn digit(i: u32) -> u32 { return i < digits_n ? zext(digits[(digits_n - 1 - i)[4:0]], 32) : 48; }
+  proc put_decimal(v: u32) {
+    if v == 0 { put(48); return; }
+    find_digits_of(zext(v, 64));
+    for i: u32 in 0..10 { if i < digits_n { put(digit(i)); } }
+  }
+  proc put_long(v: u64) { // two's complement
+    if v == 0 { put(48); return; }
+    if v[63] == 1 { put(45); }
+    find_digits_of(v[63] == 1 ? 0 - v : v);
+    for i: u32 in 0..20 { if i < digits_n { put(digit(i)); } }
+  }
+  proc put_float(v: u64) { // as `repr` has it
+    if f64_nan(v) == 1 { put(110); put(97); put(110); return; }
+    if v[63] == 1 { put(45); }
+    if v[62:52] == 0x7FF { put(105); put(110); put(102); return; }
+    if v[62:0] == 0 { put(48); put(46); put(48); return; }
+    find_digits(cat(1'd0, v[62:0]));
+    let n: u32 = digits_n;
+    let p: u32 = n + tens;        // where the point is, from the first digit on
+    if sge(tens, 0) == 1 && p <= 16 {
+      for i: u32 in 0..16 { if i < p { put(digit(i)); } }
+      put(46);
+      put(48);
+    } else if sgt(p, 0) == 1 && sle(p, 16) == 1 {
+      for i: u32 in 0..20 {
+        if i < n {
+          if i == p { put(46); }
+          put(digit(i));
+        }
+      }
+    } else if sle(p, 0) == 1 && sgt(p, 0 - 4) == 1 {
+      put(48);
+      put(46);
+      for i: u32 in 0..4 { if i < 0 - p { put(48); } }
+      for i: u32 in 0..20 { if i < n { put(digit(i)); } }
+    } else {
+      for i: u32 in 0..20 {
+        if i < n {
+          if i == 1 { put(46); }
+          put(digit(i));
+        }
+      }
+      let x: u32 = p - 1;
+      let m: u32 = x[31] == 1 ? 0 - x : x;
+      put(101);
+      put(x[31] == 1 ? 45 : 43);
+      if m < 10 { put(48); }
+      put_decimal(m);
+    }
+  }
+  proc number_text(v: u64) { // the string of an INT or float: `made`
+    if v[63:48] == INT && v[47:0] < 10 { made = char_of(v[31:0] + 48); return; }
+    buf_n = 0;
+    if v[63:48] == INT { put_long(whole(v)); } else { put_float(v); }
+    string_of(0, buf_n);
+  }
+
+  // Text as a number. The units are read from `buf`, or from a string.
+  reg read_at: u32;               // the next unit
+  reg read_end: u32;
+  reg read_from: u32;             // the string, or 0: `buf`
+  fn next_unit(ahead: u32) -> u32 {
+    if read_at + ahead >= read_end { return 0; }
+    return read_from == 0 ? buf[read_at + ahead] : unit(read_from, read_at + ahead);
+  }
+  fn digit_of(c: u32) -> u32 { // 99 if it is none of 0 to 9 and a to z
+    if c >= 48 && c <= 57 { return c - 48; }
+    if c >= 97 && c <= 122 { return c - 87; }
+    if c >= 65 && c <= 90 { return c - 55; }
+    return 99;
+  }
+  fn is_space(c: u32) -> u1 {
+    if c < 128 { return c == 32 || (c >= 9 && c <= 13) || (c >= 28 && c <= 31); }
+    return c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
+  }
+  reg read_value: u64;            // a binary64
+  reg read_any: u1;               // there was a digit
+  // A decimal number, as long as it goes on; `under`: _ may stand between digits.
+  proc read_decimal(under: u1) {
+    var w: u64 = 0;
+    var q: u32 = 0;
+    var many: u32 = 0;            // digits in w
+    var point: u1 = 0;
+    var lost: u1 = 0;
+    read_any = 0;
+    let from: u32 = read_at;
+    read_digits(under);
+    // (The exponent.)
+    w = number_w;
+    q = number_q;
+    lost = number_lost;
+    if read_any == 1 && (next_unit(0) | 32) == 101 {
+      let sign: u32 = next_unit(1);
+      let skip: u32 = sign == 43 || sign == 45 ? 2 : 1;
+      if digit_of(next_unit(skip)) < 10 {
+        read_at = read_at + skip;
+        exponent = 0;
+        read_exponent(under);
+        q = sign == 45 ? q - exponent : q + exponent;
+      }
+    }
+    if sgt(q, 100000) { q = 400; }
+    var v: u64 = f64_from_tens(w, q);
+    // More digits than fit: right if the number above gives the same.
+    if lost == 1 && f64_from_tens(w + 1, q) != v {
+      read_value = v;
+      settle_decimal(from, w, q);
+      v = read_value;
+    }
+    read_value = v;
+  }
+  reg number_w: u64;
+  reg number_q: u32;
+  reg number_lost: u1;
+  reg exponent: u32;
+  reg whole_end: u32;
+  proc read_digits(under: u1) {
+    var w: u64 = 0;
+    var q: u32 = 0;
+    var many: u32 = 0;
+    var point: u1 = 0;
+    number_lost = 0;
+    for i: u32 in 0..HEAP {
+      let c: u32 = next_unit(0);
+      let d: u32 = c - 48;
+      if c == 46 && point == 0 {
+        point = 1;
+      } else if c == 95 && under == 1 {
+      } else if c < 48 || c > 57 {
+        number_w = w;
+        number_q = q;
+        return;
+      } else {
+        read_any = 1;
+        if many < 19 {
+          w = w * 10 + zext(d, 64);
+          if w != 0 { many = many + 1; }
+          if point == 1 { q = q - 1; }
+        } else {
+          if d != 0 { number_lost = 1; }
+          if point == 0 { q = q + 1; }
+        }
+      }
+      read_at = read_at + 1;
+    }
+  }
+  proc read_exponent(under: u1) {
+    for i: u32 in 0..HEAP {
+      let c: u32 = next_unit(0);
+      if !(c == 95 && under == 1) {
+        if c < 48 || c > 57 { return; }
+        if exponent < 100000 { exponent = exponent * 10 + c - 48; }
+      }
+      read_at = read_at + 1;
+    }
+  }
+  // Two whole numbers A (0) and B (1) of up to 4,096 bits, for what must be exact: 32 bits in each word, the lowest first.
+  const BIGS: u32 = 128;
+  mem bigs: u32[256];
+  fn big_at(which: u1, i: u32) -> u32 { return zext(which, 32) * BIGS + i; }
+  proc big_set(which: u1, v: u64) {
+    for i: u32 in 0..BIGS { bigs[big_at(which, i)] = i == 0 ? v[31:0] : (i == 1 ? v[63:32] : 0); }
+  }
+  proc big_times(which: u1, by: u32, more: u32) { // times `by` and then `more` added
+    var c: u64 = zext(more, 64);
+    for i: u32 in 0..BIGS {
+      c = c + zext(bigs[big_at(which, i)], 64) * zext(by, 64);
+      bigs[big_at(which, i)] = c[31:0];
+      c = zext(c[63:32], 64);
+    }
+  }
+  proc big_shift(which: u1, n: u32) { // to the left
+    let w: u32 = n >> 5;
+    let s: u32 = n & 31;
+    for k: u32 in 0..BIGS {
+      let i: u32 = BIGS - 1 - k;
+      let high: u32 = i >= w ? bigs[big_at(which, i - w)] : 0;
+      let low: u32 = i >= w + 1 ? bigs[big_at(which, i - w - 1)] : 0;
+      bigs[big_at(which, i)] = s == 0 ? high : (high << s) | (low >> (32 - s));
+    }
+  }
+  fn big_order() -> u2 { // 1: A is less than B, 2: more, 0: the same
+    for k: u32 in 0..BIGS {
+      let a: u32 = bigs[BIGS - 1 - k];
+      let b: u32 = bigs[2 * BIGS - 1 - k];
+      if a != b { return a < b ? 1 : 2; }
+    }
+    return 0;
+  }
+  proc big_less() { // A becomes A - B
+    var c: u64 = 1;
+    for i: u32 in 0..BIGS {
+      c = c + zext(bigs[i], 64) + zext(~bigs[BIGS + i], 64);
+      bigs[i] = c[31:0];
+      c = zext(c[63:32], 64);
+    }
+  }
+  proc times_ten(which: u1, n: u32) {
+    for i: u32 in 0..124 { if i < n / 9 { big_times(which, 1000000000, 0); } }
+    for i: u32 in 0..9 { if i < n % 9 { big_times(which, 10, 0); } }
+  }
+  // Of the two numbers that w and w + 1 give, the nearer one to all the digits: they are compared with the middle, whose digits are
+  // exact.
+  proc settle_decimal(from: u32, w: u64, q: u32) {
+    let v: u64 = read_value;
+    let end: u32 = read_at;
+    // The middle is m * 2^e; the digits are a whole number times 10^t.
+    let m: u64 = zext(cat(v[62:52] != 0, v[51:0], 1'd1), 64);
+    let e: u32 = zext(v[62:52] == 0 ? 1 : v[62:52], 32) - 1076;
+    big_set(0, 0);
+    big_t = 0;
+    read_at = from;
+    gather_digits();
+    read_at = end;
+    let t: u32 = big_t + q - number_q;
+    big_set(1, m);
+    // A * 10^t against B * 2^e.
+    if t[31] == 0 { times_ten(0, t); } else { times_ten(1, 0 - t); }
+    if e[31] == 0 { big_shift(1, e); } else { big_shift(0, 0 - e); }
+    let o: u2 = big_order();
+    if o == 2 || (o == 0 && v[0] == 1) { read_value = v + 1; }
+  }
+  reg big_t: u32;
+  proc gather_digits() {
+    var point: u1 = 0;
+    var many: u32 = 0;
+    for i: u32 in 0..HEAP {
+      let c: u32 = next_unit(0);
+      if c == 46 && point == 0 { point = 1; }
+      else if c != 95 {
+        if c < 48 || c > 57 { return; }
+        if many < 770 { // (no middle has more digits)
+          big_times(0, 10, c - 48);
+          if many != 0 || c != 48 { many = many + 1; }
+          if point == 1 { big_t = big_t - 1; }
+        } else {
+          if point == 0 { big_t = big_t + 1; }
+          if c != 48 { bigs[0] = bigs[0] | 1; }
+        }
+      }
+      read_at = read_at + 1;
+    }
+  }
+  proc skip_space() {
+    for i: u32 in 0..HEAP {
+      if read_at >= read_end || is_space(next_unit(0)) == 0 { return; }
+      read_at = read_at + 1;
+    }
+  }
+  proc trim_space() {
+    for i: u32 in 0..HEAP {
+      if read_at >= read_end || is_space(next_unit(read_end - 1 - read_at)) == 0 { return; }
+      read_end = read_end - 1;
+    }
+  }
+}

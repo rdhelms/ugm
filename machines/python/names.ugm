@@ -1,0 +1,98 @@
+// The names that the machine itself knows. Their strings are always in the same places of the heap, 6 words each, from NAMED on: first the
+// empty string; the reserved words, whose number each string carries (text.ugm); names that the machine looks for; the names of the
+// functions for operators, in the order of O_*; and what a program of the library asks of the machine itself: $name(...), in the order
+// of natives.ugm.
+
+extend python {
+  const NAMES_N: u32 = 277;
+  const NAMES: u8[2445] = [
+    0, "None", 0, "True", 0, "False", 0, "and", 0, "as", 0, "assert", 0, "async", 0, "await", 0, "break", 0, "class", 0, "continue", 0, "def", 0,
+    "del", 0, "elif", 0, "else", 0, "except", 0, "finally", 0, "for", 0, "from", 0, "global", 0, "if", 0, "import", 0, "in", 0, "is", 0, "lambda", 0,
+    "nonlocal", 0, "not", 0, "or", 0, "pass", 0, "raise", 0, "return", 0, "try", 0, "while", 0, "with", 0, "yield", 0, "_", 0, "__call__", 0,
+    "__class__", 0, "__future__", 0, "__getitem__", 0, "__init__", 0, "__iter__", 0, "__next__", 0, "annotations", 0, "case", 0, "<expression>", 0,
+    "<genexpr>", 0, "<lambda>", 0, "<library>", 0, ".<locals>.", 0, "match", 0, "<module>", 0, "object", 0, ".0", 0, "super", 0, "type", 0,
+    "__add__", 0, "__sub__", 0, "__mul__", 0, "__truediv__", 0, "__floordiv__", 0, "__mod__", 0, "__pow__", 0, "__lshift__", 0, "__rshift__", 0,
+    "__and__", 0, "__or__", 0, "__xor__", 0, "__matmul__", 0, "__lt__", 0, "__le__", 0, "__eq__", 0, "__ne__", 0, "__gt__", 0, "__ge__", 0,
+    "__iadd__", 0, "__isub__", 0, "__imul__", 0, "__itruediv__", 0, "__ifloordiv__", 0, "__imod__", 0, "__ipow__", 0, "__ilshift__", 0,
+    "__irshift__", 0, "__iand__", 0, "__ior__", 0, "__ixor__", 0, "__imatmul__", 0, "$type_at", 0, "$helpers", 0, "$keep", 0, "$kept", 0, "$ask", 0,
+    "$given_text", 0, "$given_bytes", 0, "$compiled", 0, "$own_module", 0, "$not_implemented", 0, "$globals", 0, "$namespace", 0, "$set_own_names", 0,
+    "$atom", 0, "$module_names", 0, "$mistake", 0, "$kind", 0, "$class_of", 0, "$number_of", 0, "$make", 0, "$how_many", 0, "$new", 0,
+    "$new_tuple", 0, "$slot", 0, "$put_slot", 0, "$len_of", 0, "$set_class", 0, "$traits", 0, "$put_traits", 0, "$changed", 0, "$make_class", 0,
+    "$seek", 0, "$bind", 0, "$own", 0, "$set_own", 0, "$own_get", 0, "$own_put", 0, "$own_delete", 0, "$info", 0, "$id", 0, "$hash", 0, "$hash_or", 0,
+    "$whole_hash", 0, "$equal", 0, "$resume", 0, "$next", 0, "$iter", 0, "$isinstance", 0, "$step", 0, "$getplain", 0, "$getattr", 0, "$callable", 0,
+    "$handled", 0, "$trace", 0, "$outer_frame", 0, "$unbound_name", 0, "$function", 0, "$wide_stop", 0, "$list_append", 0, "$list_pop", 0,
+    "$list_insert", 0, "$list_extend", 0, "$list_clear", 0, "$list_reverse", 0, "$row_index", 0, "$row_count", 0, "$list", 0, "$tuple", 0, "$set", 0,
+    "$all_of", 0, "$item", 0, "$put_item", 0, "$cut", 0, "$put_row", 0, "$filled", 0, "$sort", 0, "$slice_of", 0, "$indices", 0, "$range", 0,
+    "$iterator", 0, "$enumerate", 0, "$reversed", 0, "$len", 0, "$dict_n", 0, "$dict_get", 0, "$dict_pop", 0, "$dict_setdefault", 0, "$dict_has", 0,
+    "$dict_near", 0, "$dict_key", 0, "$dict_value", 0, "$dict_set", 0, "$dict_end", 0, "$dict_add", 0, "$dict_remove", 0, "$dict_clear", 0,
+    "$dict_merge", 0, "$dict_view", 0, "$dict_keys", 0, "$dict_values", 0, "$dict_items", 0, "$set_n", 0, "$empty_set", 0, "$set_add", 0,
+    "$set_discard", 0, "$set_drop", 0, "$set_near", 0, "$set_put", 0, "$set_take", 0, "$set_clear", 0, "$set_merge", 0, "$set_pop", 0, "$set_both", 0,
+    "$set_within", 0, "$new_bytes", 0, "$byte", 0, "$put_byte", 0, "$copy_bytes", 0, "$resize_bytes", 0, "$encode", 0, "$decode", 0,
+    "$latin_bytes", 0, "$latin_text", 0, "$str", 0, "$repr", 0, "$ord", 0, "$chr", 0, "$unit", 0, "$part", 0, "$search", 0, "$starts", 0,
+    "$str_startswith", 0, "$str_endswith", 0, "$str_replace", 0, "$str_join", 0, "$str_split", 0, "$str_strip", 0, "$str_lstrip", 0, "$str_rstrip", 0,
+    "$str_lower", 0, "$str_upper", 0, "$letter", 0, "$format", 0, "$buffer_start", 0, "$read_number", 0, "$math", 0, "$sin", 0, "$cos", 0, "$tan", 0,
+    "$sqrt", 0, "$atan2", 0, "$floor", 0, "$ceil", 0, "$int", 0, "$float", 0, "$bool", 0, "$abs", 0, "$min", 0, "$max", 0, "$sum", 0, "$round", 0,
+    "$divmod", 0, "$bits", 0, "$big_text", 0, "$big_of", 0, "$float_parts", 0, "$scale", 0, "$float_word", 0, "$from_words", 0, "$single", 0,
+    "$from_single", 0, "$random_seed", 0, "$random_next", 0, "$random", 0, "$random_state", 0, "$any", 0, "$all", 0, "$iter_or_gone", 0,
+    "$enumerate_or_gone", 0, "$sort_or_not", 0, "$merged", 0, "$joined", 0, "$sifted", 0, "$within", 0, "$decode_or_gone", 0, "$big_or_gone", 0,
+    "$sum_or_gone", 0, "$best_or_gone", 0,
+  ];
+
+  const W_None: u8 = 1; const W_True: u8 = 2; const W_False: u8 = 3; const W_and: u8 = 4; const W_as: u8 = 5; const W_assert: u8 = 6;
+  const W_async: u8 = 7; const W_await: u8 = 8; const W_break: u8 = 9; const W_class: u8 = 10; const W_continue: u8 = 11; const W_def: u8 = 12;
+  const W_del: u8 = 13; const W_elif: u8 = 14; const W_else: u8 = 15; const W_except: u8 = 16; const W_finally: u8 = 17; const W_for: u8 = 18;
+  const W_from: u8 = 19; const W_global: u8 = 20; const W_if: u8 = 21; const W_import: u8 = 22; const W_in: u8 = 23; const W_is: u8 = 24;
+  const W_lambda: u8 = 25; const W_nonlocal: u8 = 26; const W_not: u8 = 27; const W_or: u8 = 28; const W_pass: u8 = 29; const W_raise: u8 = 30;
+  const W_return: u8 = 31; const W_try: u8 = 32; const W_while: u8 = 33; const W_with: u8 = 34; const W_yield: u8 = 35;
+  const W_LAST: u8 = 35;
+
+  const A_None: u32 = NAMED + 6 * 1; const A_True: u32 = NAMED + 6 * 2; const A_False: u32 = NAMED + 6 * 3; const A_return: u32 = NAMED + 6 * 31;
+  const A__: u32 = NAMED + 6 * 36; const A___call__: u32 = NAMED + 6 * 37; const A___class__: u32 = NAMED + 6 * 38;
+  const A___future__: u32 = NAMED + 6 * 39; const A___getitem__: u32 = NAMED + 6 * 40; const A___init__: u32 = NAMED + 6 * 41;
+  const A___iter__: u32 = NAMED + 6 * 42; const A___next__: u32 = NAMED + 6 * 43; const A_annotations: u32 = NAMED + 6 * 44;
+  const A_case: u32 = NAMED + 6 * 45; const A_expression: u32 = NAMED + 6 * 46; const A_genexpr: u32 = NAMED + 6 * 47;
+  const A_lambda_name: u32 = NAMED + 6 * 48; const A_library: u32 = NAMED + 6 * 49; const A_locals: u32 = NAMED + 6 * 50;
+  const A_match: u32 = NAMED + 6 * 51; const A_module: u32 = NAMED + 6 * 52; const A_object: u32 = NAMED + 6 * 53;
+  const A_origin: u32 = NAMED + 6 * 54; const A_super: u32 = NAMED + 6 * 55; const A_type: u32 = NAMED + 6 * 56;
+
+  const FIRST_OPERATOR: u32 = 57; const FIRST_COMPARE: u32 = 70; const FIRST_IN_PLACE: u32 = 76; const FIRST_MACHINE_NAME: u32 = 89;
+  const Q_type_at: u32 = 0; const Q_helpers: u32 = 1; const Q_keep: u32 = 2; const Q_kept: u32 = 3; const Q_ask: u32 = 4; const Q_given_text: u32 = 5;
+  const Q_given_bytes: u32 = 6; const Q_compiled: u32 = 7; const Q_own_module: u32 = 8; const Q_not_implemented: u32 = 9; const Q_globals: u32 = 10;
+  const Q_namespace: u32 = 11; const Q_set_own_names: u32 = 12; const Q_atom: u32 = 13; const Q_module_names: u32 = 14; const Q_mistake: u32 = 15;
+  const Q_kind: u32 = 16; const Q_class_of: u32 = 17; const Q_number_of: u32 = 18; const Q_make: u32 = 19; const Q_how_many: u32 = 20;
+  const Q_new: u32 = 21; const Q_new_tuple: u32 = 22; const Q_slot: u32 = 23; const Q_put_slot: u32 = 24; const Q_len_of: u32 = 25;
+  const Q_set_class: u32 = 26; const Q_traits: u32 = 27; const Q_put_traits: u32 = 28; const Q_changed: u32 = 29; const Q_make_class: u32 = 30;
+  const Q_seek: u32 = 31; const Q_bind: u32 = 32; const Q_own: u32 = 33; const Q_set_own: u32 = 34; const Q_own_get: u32 = 35;
+  const Q_own_put: u32 = 36; const Q_own_delete: u32 = 37; const Q_info: u32 = 38; const Q_id: u32 = 39; const Q_hash: u32 = 40;
+  const Q_hash_or: u32 = 41; const Q_whole_hash: u32 = 42; const Q_equal: u32 = 43; const Q_resume: u32 = 44; const Q_next: u32 = 45;
+  const Q_iter: u32 = 46; const Q_isinstance: u32 = 47; const Q_step: u32 = 48; const Q_getplain: u32 = 49; const Q_getattr: u32 = 50;
+  const Q_callable: u32 = 51; const Q_handled: u32 = 52; const Q_trace: u32 = 53; const Q_outer_frame: u32 = 54; const Q_unbound_name: u32 = 55;
+  const Q_function: u32 = 56; const Q_wide_stop: u32 = 57; const Q_list_append: u32 = 58; const Q_list_pop: u32 = 59; const Q_list_insert: u32 = 60;
+  const Q_list_extend: u32 = 61; const Q_list_clear: u32 = 62; const Q_list_reverse: u32 = 63; const Q_row_index: u32 = 64;
+  const Q_row_count: u32 = 65; const Q_list: u32 = 66; const Q_tuple: u32 = 67; const Q_set: u32 = 68; const Q_all_of: u32 = 69;
+  const Q_item: u32 = 70; const Q_put_item: u32 = 71; const Q_cut: u32 = 72; const Q_put_row: u32 = 73; const Q_filled: u32 = 74;
+  const Q_sort: u32 = 75; const Q_slice_of: u32 = 76; const Q_indices: u32 = 77; const Q_range: u32 = 78; const Q_iterator: u32 = 79;
+  const Q_enumerate: u32 = 80; const Q_reversed: u32 = 81; const Q_len: u32 = 82; const Q_dict_n: u32 = 83; const Q_dict_get: u32 = 84;
+  const Q_dict_pop: u32 = 85; const Q_dict_setdefault: u32 = 86; const Q_dict_has: u32 = 87; const Q_dict_near: u32 = 88; const Q_dict_key: u32 = 89;
+  const Q_dict_value: u32 = 90; const Q_dict_set: u32 = 91; const Q_dict_end: u32 = 92; const Q_dict_add: u32 = 93; const Q_dict_remove: u32 = 94;
+  const Q_dict_clear: u32 = 95; const Q_dict_merge: u32 = 96; const Q_dict_view: u32 = 97; const Q_dict_keys: u32 = 98; const Q_dict_values: u32 = 99;
+  const Q_dict_items: u32 = 100; const Q_set_n: u32 = 101; const Q_empty_set: u32 = 102; const Q_set_add: u32 = 103; const Q_set_discard: u32 = 104;
+  const Q_set_drop: u32 = 105; const Q_set_near: u32 = 106; const Q_set_put: u32 = 107; const Q_set_take: u32 = 108; const Q_set_clear: u32 = 109;
+  const Q_set_merge: u32 = 110; const Q_set_pop: u32 = 111; const Q_set_both: u32 = 112; const Q_set_within: u32 = 113; const Q_new_bytes: u32 = 114;
+  const Q_byte: u32 = 115; const Q_put_byte: u32 = 116; const Q_copy_bytes: u32 = 117; const Q_resize_bytes: u32 = 118; const Q_encode: u32 = 119;
+  const Q_decode: u32 = 120; const Q_latin_bytes: u32 = 121; const Q_latin_text: u32 = 122; const Q_str: u32 = 123; const Q_repr: u32 = 124;
+  const Q_ord: u32 = 125; const Q_chr: u32 = 126; const Q_unit: u32 = 127; const Q_part: u32 = 128; const Q_search: u32 = 129;
+  const Q_starts: u32 = 130; const Q_str_startswith: u32 = 131; const Q_str_endswith: u32 = 132; const Q_str_replace: u32 = 133;
+  const Q_str_join: u32 = 134; const Q_str_split: u32 = 135; const Q_str_strip: u32 = 136; const Q_str_lstrip: u32 = 137;
+  const Q_str_rstrip: u32 = 138; const Q_str_lower: u32 = 139; const Q_str_upper: u32 = 140; const Q_letter: u32 = 141; const Q_format: u32 = 142;
+  const Q_buffer_start: u32 = 143; const Q_read_number: u32 = 144; const Q_math: u32 = 145; const Q_sin: u32 = 146; const Q_cos: u32 = 147;
+  const Q_tan: u32 = 148; const Q_sqrt: u32 = 149; const Q_atan2: u32 = 150; const Q_floor: u32 = 151; const Q_ceil: u32 = 152;
+  const Q_int: u32 = 153; const Q_float: u32 = 154; const Q_bool: u32 = 155; const Q_abs: u32 = 156; const Q_min: u32 = 157; const Q_max: u32 = 158;
+  const Q_sum: u32 = 159; const Q_round: u32 = 160; const Q_divmod: u32 = 161; const Q_bits: u32 = 162; const Q_big_text: u32 = 163;
+  const Q_big_of: u32 = 164; const Q_float_parts: u32 = 165; const Q_scale: u32 = 166; const Q_float_word: u32 = 167; const Q_from_words: u32 = 168;
+  const Q_single: u32 = 169; const Q_from_single: u32 = 170; const Q_random_seed: u32 = 171; const Q_random_next: u32 = 172;
+  const Q_random: u32 = 173; const Q_random_state: u32 = 174; const Q_any: u32 = 175; const Q_all: u32 = 176; const Q_iter_or_gone: u32 = 177;
+  const Q_enumerate_or_gone: u32 = 178; const Q_sort_or_not: u32 = 179; const Q_merged: u32 = 180; const Q_joined: u32 = 181;
+  const Q_sifted: u32 = 182; const Q_within: u32 = 183; const Q_decode_or_gone: u32 = 184; const Q_big_or_gone: u32 = 185;
+  const Q_sum_or_gone: u32 = 186; const Q_best_or_gone: u32 = 187;
+}

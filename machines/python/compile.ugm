@@ -1,0 +1,1999 @@
+// From the tree to instructions.
+//
+// A function's values are in `stack` from fp on: 0 the function itself, 1 and 2 where the call goes back to, from 3 on the
+// parameters, then the function's other variables, and then what expressions need for a while. A variable that inner functions use too
+// is a CELL object, which is in the variable's place.
+//
+// An instruction is a word: what it is (7..0), a (19..8), b (31..20), and then c (43..32) and d (63..44), or a number or an atom
+// (63..32). A place in the code to go to is in d. Some have more words after them.
+
+extend python {
+  const I_END: u8 = 0;
+  const I_MOVE: u8 = 1;           // a = b, which must have a value
+  const I_SMALL: u8 = 2;          // a = the number
+  const I_ONE: u8 = 3;            // a = the ONE with the number
+  const I_LONG: u8 = 4;           // a = the next word
+  const I_STRING: u8 = 5;         // a = the atom
+  const I_CONSTANT: u8 = 6;       // a = a constant; b: 1 it is still the text of a large int, 2 of bytes
+  const I_GET_G: u8 = 7;          // a = the global variable or built-in one with the atom's name. The next word remembers where it was found
+  const I_PUT_G: u8 = 8;
+  const I_DELETE_G: u8 = 9;
+  const I_GET_N: u8 = 10;         // a = the variable of the namespace in value 3, or else as GET_G; b: 1 HOLE if the namespace has none
+  const I_PUT_N: u8 = 11;
+  const I_DELETE_N: u8 = 12;
+  const I_GET_C: u8 = 13;         // a = the value in cell b; c: which variable of the function that is, for errors
+  const I_PUT_C: u8 = 14;         // the cell a gets b
+  const I_GET_F: u8 = 15;         // a = the value in cell b of those around the function
+  const I_PUT_F: u8 = 16;
+  const I_CELL_F: u8 = 17;        // a = that cell itself
+  const I_CELL: u8 = 18;          // a = a new cell, with the value of a in it if b is 1
+  const I_CLEAR: u8 = 19;         // a has no value any more; b: 1 it must have had one, 2 it is a cell, 3 cell a of those around the function
+  const I_GET: u8 = 20;           // a = b.atom
+  const I_PUT: u8 = 21;           // a.atom = b
+  const I_DELETE: u8 = 22;
+  const I_METHOD: u8 = 23;        // what is called for b.atom, for a call at a
+  const I_GET_I: u8 = 24;         // a = b[c]
+  const I_ITEM: u8 = 25;          // a = b[number]
+  const I_PUT_I: u8 = 26;         // a[b] = c
+  const I_DELETE_I: u8 = 27;      // del a[b]
+  const I_SLICE: u8 = 28;         // a = the slice of the three values from b on
+  const I_TUPLE: u8 = 29;         // a = a tuple of c values from b on
+  const I_LIST: u8 = 30;          // likewise
+  const I_SET: u8 = 31;
+  const I_DICT: u8 = 32;          // a = a dictionary of c keys and values
+  const I_APPEND: u8 = 33;        // the list a gets b
+  const I_ADD: u8 = 34;           // the set a gets b
+  const I_EXTEND: u8 = 35;        // the list a gets all of b
+  const I_ADD_ALL: u8 = 36;       // the set a gets all of b
+  const I_MERGE: u8 = 37;         // the dictionary a gets all of b; c: 1 they are arguments
+  const I_FREEZE: u8 = 38;        // a = the list b as a tuple
+  const I_FUNCTION: u8 = 39;      // a = function d, with the defaults in b and b + 1 and c cells from b + 2 on
+  const I_JUMP: u8 = 40;          // to d
+  const I_IF: u8 = 41;            // to d if a is true
+  const I_UNLESS: u8 = 42;
+  const I_IF_SET: u8 = 43;        // to d if a has a value
+  const I_COMPARE: u8 = 44;       // to d if (a c b) is bit 8 of c
+  const I_COMPARE_N: u8 = 45;     // the same, b a number from -2048 to 2047
+  const I_COMPARE_K: u8 = 46;     // the same, b in the next word
+  const I_DO: u8 = 47;            // a = b d c; bit 6 of d: in place
+  const I_DO_N: u8 = 48;          // a = b (39..32) number (63..40)
+  const I_DO_K: u8 = 49;          // the same, the value in the next word
+  const I_NOT: u8 = 50;           // a = not b
+  const I_MINUS: u8 = 51;
+  const I_PLUS: u8 = 52;
+  const I_FLIP: u8 = 53;
+  const I_CALL: u8 = 54;          // a = the function b with c arguments from b + 4 on. d (11..0): the last so many of them get the names in the next words; bit 12: b + 3 is what METHOD put there
+  const I_CALL_ALL: u8 = 55;      // a = the function b with the arguments in the list b + 4 and the dictionary b + 5; d as for CALL
+  const I_HELP: u8 = 56;          // a = the library's function d with c arguments from b + 4 on
+  const I_HELPER: u8 = 57;        // a = the library's function d
+  const I_MACHINE: u8 = 58;       // a = what the machine does with number d, with c arguments from b on
+  const I_NATIVE: u8 = 59;        // a = a function that does what the machine does with the number
+  const I_SUPER: u8 = 60;         // a = super() for class b and object c
+  const I_RETURN: u8 = 61;        // a
+  const I_THROW: u8 = 62;         // a; c: 1 with the cause b, 2 what is handled now, 3 a itself, on its way on
+  const I_CATCH: u8 = 63;         // the error a is handled now, but with b 1 only if a - 1 is 1; a + 1 = the one before
+  const I_CAUGHT: u8 = 64;        // the error a is the one that is handled, again
+  const I_UNLESS_ERROR: u8 = 65;  // to d if the error a is none of the classes b
+  const I_WHY: u8 = 66;           // to d if a is not the number c
+  const I_AGAIN: u8 = 67;         // if a is 1, the error a + 1 is thrown on
+  const I_BEGIN: u8 = 68;         // the function is a generator, or async: its call ends here
+  const I_YIELD: u8 = 69;         // b; a = what comes back; c: 1 what comes back goes to iterator a - 1
+  const I_ITERATE: u8 = 70;       // a = iter(b)
+  const I_NEXT: u8 = 71;          // a = the next value of b, and to d; not if there is none
+  const I_SEND: u8 = 72;          // a = what iterator b gives for a; if it ends, a = its last value, and to d
+  const I_AWAIT: u8 = 73;         // a = the iterator of b, which is waited for
+  const I_FORMAT: u8 = 74;        // a = b as a formatted string has it, after the letter c, in the format of the value d, if that is not 0
+  const I_JOIN: u8 = 75;          // a = the strings from b on, c of them
+  const I_UNPACK: u8 = 76;        // the c values from a on = the items of b; d: 1 + which one gets a list of all the others
+  const I_SEQUENCE: u8 = 77;      // to d if a is no sequence of c items, or with bit 11 of c, of at least so many. One that is no list becomes a tuple
+  const I_INDEX: u8 = 78;         // a = item c of the sequence b, from the end if d is 1
+  const I_GLOBALS: u8 = 79;       // a = the dictionary of the module's variables
+  const I_NAMESPACE_OF: u8 = 80;  // a = that of value 3
+
+  // What a compilation was asked for, and how far it is.
+  reg compiling: u1;
+  reg stage: u4;
+  reg stage_at: u32;
+  reg compile_to: u32;            // the place in `stack` for the function
+  reg first_fn: u32;
+  reg compile_globals: u64;       // the dictionary with the program's variables
+  const C_PROGRAM: u2 = 0;
+  const C_VALUE: u2 = 1;          // one expression
+  const C_NAMESPACE: u2 = 2;      // (bit) its variables are in a dictionary of their own, its only argument
+
+  // Compiles the string p; stack[to] becomes a function that runs it.
+  proc begin_compile(p: u32, to: u32, kind: u2, own: u1, file: u32, globals: u64) {
+    let n: u32 = len_of(p);
+    if source_n + n + 1 > SOURCE { no_room(); return; }
+    src_at = source_n;
+    copy_source(p, n);
+    src_end = source_n + n;
+    source_n = src_end + 1;
+    file_name = file;
+    compile_globals = globals;
+    start_compile(to, kind, own);
+  }
+  proc copy_source(p: u32, n: u32) {
+    for i: u32 in 0..SOURCE { if i >= n { return; } source[source_n + i] = unit(p, i); }
+  }
+  proc start_compile(to: u32, kind: u2, own: u1) {
+    compile_to = to;
+    library = own;
+    compiling = 1;
+    bad = 0;
+    node_n = 1;
+    n_kind[0] = 0;
+    n_next[0] = 0;
+    n_at[0] = 0;
+    scope_n = 0;
+    var_n = 0;
+    ref_n = 0;
+    effects = 0;
+    line = 1;
+    nest = 0;
+    line_begins = 1;
+    dedents = 0;
+    indent_n = 0;
+    indents[0] = 0;
+    field_nest = 0;
+    class_name = 0;
+    later = 0;
+    tok = T_NEWLINE;
+    tok_at = 1;
+    for i: u32 in 0..8192 { v_first[i] = 0; }
+    fn_now = 0;
+    first_fn = fn_n;
+    scope = 0;
+    new_function(kind[0] == 1 ? A_expression : A_module, OF_PROGRAM | (kind[0] == 1 ? VALUE_ONLY : 0) | (kind[1] == 1 ? NAMESPACE : 0));
+    open_scope(S_PROGRAM);
+    if kind[1] == 1 { open_scope(S_CLASS); }
+    fn_scope[fn_now] = scope;
+    calls = 0;
+    call_rule[0] = 0;
+    rule(R_FILE, 0);
+    stage = 0;
+    doing = COMPILE;
+    advance();
+  }
+  proc compile_step() {
+    if bad != 0 {
+      compiling = 0;
+      fn_n = first_fn;
+      doing = RUN;
+      fault3(F_SYNTAX, int_of(cat(8'd0, bad_at[23:0]) ^ zext(bad, 32) << 24), str(file_name));
+      return;
+    }
+    match stage {
+      0 => { parse_step(); }
+      1 => {
+        if stage_at < ref_n { resolve(refs[stage_at]); stage_at = stage_at + 1; }
+        else { stage = 2; stage_at = first_fn; }
+      }
+      // Where the variables are: first the parameters of each function, then the others of each scope; then their names.
+      2 => {
+        if stage_at < fn_n { place_parameters(stage_at); stage_at = stage_at + 1; }
+        else { stage = 3; stage_at = 0; }
+      }
+      3 => {
+        if stage_at < scope_n { place_variables(stage_at); stage_at = stage_at + 1; }
+        else { stage = 4; stage_at = first_fn; }
+      }
+      4 => {
+        if stage_at < fn_n { make_names(stage_at); stage_at = stage_at + 1; }
+        else { stage = 5; stage_at = 0; }
+      }
+      5 => {
+        if stage_at < scope_n { name_variables(stage_at); stage_at = stage_at + 1; }
+        else { stage = 6; stage_at = first_fn; }
+      }
+      6 => {
+        if stage_at < fn_n {
+          fn_now = stage_at;
+          stage_at = stage_at + 1;
+          rule(G_FUNCTION, 0);
+          stage = 7;
+        } else {
+          compiling = 0;
+          room(64);
+          make_function(first_fn, 0, NONE, NONE, compile_globals);
+          stack[compile_to] = obj(made);
+          doing = RUN;
+        }
+      }
+      _ => { if calls != 0 { gen_step(); } else { stage = 6; } }
+    }
+  }
+
+  // Values that instructions name.
+  const CONSTANTS: u32 = 65536;
+  mem constants: u64[CONSTANTS];
+  reg constant_n: u32;
+  proc load_constant(a: u32, v: u64, how: u32) {
+    if constant_n + 2 >= CONSTANTS { mistake(M_LONG); return; }
+    constants[constant_n] = v;
+    constant_n = constant_n + 1;
+    emit_n(I_CONSTANT, a, how, constant_n - 1);
+  }
+
+  // ----- writing instructions
+
+  reg code_n: u32;
+  mem code_line: u32[CODE];       // the line of the program that it stands for
+  reg line_now: u32;
+  proc emit(w: u64) {
+    if code_n + 2 >= CODE { mistake(M_LONG); return; }
+    code[code_n] = w;
+    code_line[code_n] = line_now;
+    code_n = code_n + 1;
+  }
+  proc emit_n(op: u8, a: u32, b: u32, n: u32) { emit(cat(n, b[11:0], a[11:0], op)); }
+  proc emit_4(op: u8, a: u32, b: u32, c: u32, d: u32) { emit(cat(d[19:0], c[11:0], b[11:0], a[11:0], op)); }
+
+  // Places to go to, by numbers.
+  const LABELS: u32 = 65536;
+  mem label_at: u32[LABELS];
+  reg label_n: u32;
+  mem jump_at: u32[LABELS];       // the instructions that go to one, which get the place when the function is whole
+  mem jump_to: u32[LABELS];
+  reg jump_n: u32;
+  reg label: u32;
+  proc new_label() {
+    if label_n + 4 >= LABELS { mistake(M_LONG); return; }
+    label = label_n;
+    label_n = label_n + 1;
+  }
+  proc here(l: u32) { label_at[l] = code_n; }
+  proc jump(op: u8, a: u32, b: u32, c: u32, l: u32) {
+    if jump_n + 4 >= LABELS { mistake(M_LONG); return; }
+    jump_at[jump_n] = code_n;
+    jump_to[jump_n] = l;
+    jump_n = jump_n + 1;
+    emit_4(op, a, b, c, 0);
+  }
+  proc go(l: u32) { jump(I_JUMP, 0, 0, 0, l); }
+
+  // The values of the function that expressions use for a while: `top` is the next one.
+  reg top: u32;
+  proc take(n: u32) {
+    top = top + n;
+    if top > 4090 { mistake(M_LONG); return; }
+    if top > zext(fn_regs[fn_now], 32) { fn_regs[fn_now] = top[15:0]; }
+  }
+
+  // Rules as for the grammar. G_NODE writes the code of node x. y says where its value goes: a place in the function's values, ANY
+  // (`res` says where; it can be a variable's own place), or NOWHERE.
+  const G_NODE: u8 = 64;
+  const G_FUNCTION: u8 = 65;
+  const G_IF: u8 = 66;            // x: a condition; goes to label y if it is true (z 1) or false (0)
+  const G_PLACE: u8 = 67;         // x: a place, y: where its value is
+  const G_LIST: u8 = 68;          // statements from x on
+  const G_ARGUMENTS: u8 = 69;     // the arguments x of a call at y, z: their marks, w: how many stand there already. Then the call itself, whose value goes to v
+  const G_EACH: u8 = 70;          // the clauses x of a comprehension y; z: the list that it makes, w: the label of the next round
+  const G_PATTERN: u8 = 71;       // x: a pattern, y: where the value is, z: the label if it is none
+  const ANY: u32 = 0xFFF;
+  const NOWHERE: u32 = 0xFFE;
+  reg res: u32;
+  mem call_t: u32[CALLS_MOST];    // `top` when the rule began
+  proc gen(n: u32, to: u32, p: u8) {
+    call_phase[calls] = p;
+    rule(G_NODE, n);
+    call_y[calls] = to;
+    call_t[calls] = top;
+  }
+  proc gen_if(n: u32, l: u32, when: u1, p: u8) {
+    call_phase[calls] = p;
+    rule(G_IF, n);
+    call_y[calls] = l;
+    call_z[calls] = zext(when, 32);
+    call_t[calls] = top;
+  }
+  proc gen_place(n: u32, from: u32, p: u8) {
+    call_phase[calls] = p;
+    rule(G_PLACE, n);
+    call_y[calls] = from;
+    call_t[calls] = top;
+  }
+  proc gen_list(n: u32, p: u8) {
+    call_phase[calls] = p;
+    rule(G_LIST, n);
+    call_t[calls] = top;
+  }
+  proc gen_arguments(n: u32, base: u32, marks: u32, had: u32, to: u32, p: u8) {
+    call_phase[calls] = p;
+    rule(G_ARGUMENTS, n);
+    call_y[calls] = base;
+    call_z[calls] = marks;
+    call_w[calls] = had;
+    call_v[calls] = to;
+    call_t[calls] = top;
+  }
+  proc gen_pattern(n: u32, from: u32, l: u32, p: u8) {
+    call_phase[calls] = p;
+    rule(G_PATTERN, n);
+    call_y[calls] = from;
+    call_z[calls] = l;
+    call_t[calls] = top;
+  }
+  // Where the rule's value goes: its own place, or the first free one.
+  reg into: u32;
+  proc target() {
+    let y: u32 = call_y[calls];
+    if y < NOWHERE { into = y; return; }
+    into = call_t[calls];
+    if top <= into { top = into; take(1); }
+  }
+  // The rule ends, and its value is in r.
+  proc give(r: u32) {
+    let y: u32 = call_y[calls];
+    let t: u32 = call_t[calls];
+    top = t;
+    res = r;
+    if y < NOWHERE { if r != y { emit_4(I_MOVE, y, r, 0, 0); } res = y; }
+    else if y == ANY && r >= t {
+      if r != t { emit_4(I_MOVE, t, r, 0, 0); }
+      res = t;
+      take(1);
+    }
+    leave();
+  }
+  proc end_rule() { top = call_t[calls]; leave(); }
+  fn wanted() -> u1 { return call_y[calls] != NOWHERE; }
+
+  proc gen_step() {
+    match call_rule[calls] {
+      G_NODE => { gen_node(); }
+      G_FUNCTION => { gen_function(); }
+      G_IF => { gen_condition(); }
+      G_PLACE => { gen_to_place(); }
+      G_LIST => {
+        let n: u32 = call_x[calls];
+        top = call_t[calls];
+        if n == 0 { leave(); return; }
+        line_now = n_at[n];
+        call_x[calls] = n_next[n];
+        gen(n, NOWHERE, 0);
+      }
+      G_ARGUMENTS => { gen_all_arguments(); }
+      G_EACH => { gen_each(); }
+      G_PATTERN => { gen_a_pattern(); }
+      G_MAKE => { gen_make(); }
+      _ => { gen_try(); }
+    }
+  }
+  const G_MAKE: u8 = 72;          // y gets function x, whose parameters are in the N_PARTS z
+  const G_TRY: u8 = 73;           // an N_TRY x without what comes at its end
+
+  // ----- where variables are
+
+  proc place_parameters(f: u32) {
+    let plain: u32 = zext(fn_params[f], 32);
+    let named: u32 = zext(fn_named[f], 32);
+    let all: u32 = fn_marks[f] & HAS_ALL != 0 ? 1 : 0;
+    var i: u32 = 0;
+    var j: u32 = plain;
+    var n: u32 = fn_head[f];
+    var count: u32 = plain + named + all + (fn_marks[f] & HAS_ALL_NAMED != 0 ? 1 : 0);
+    if fn_marks[f] & NAMESPACE != 0 { fn_params[f] = 1; count = 1; }
+    for k: u32 in 0..4096 {
+      if n == 0 { fn_regs[f] = (3 + count)[15:0]; return; }
+      var at: u32 = 0;
+      match n_op[n] {
+        P_ALL => { at = plain + named; }
+        P_ALL_NAMED => { at = plain + named + all; }
+        P_NAMED => { at = j; j = j + 1; }
+        _ => { at = i; i = i + 1; }
+      }
+      v_place[n_b[n_a[n]] - 1] = (3 + at)[15:0];
+      n = n_next[n];
+    }
+    mistake(M_LONG);
+  }
+  proc place_variables(s: u32) {
+    let f: u32 = sc_fn[s];
+    var v: u32 = sc_vars[s];
+    if sc_kind[s] == S_PROGRAM || sc_kind[s] == S_CLASS { return; }
+    for i: u32 in 0..4096 {
+      if v == 0 { return; }
+      if v_kind[v - 1] == V_OWN {
+        v_place[v - 1] = fn_regs[f];
+        fn_regs[f] = fn_regs[f] + 1;
+      }
+      v = v_next[v - 1];
+    }
+    mistake(M_LONG);
+  }
+  proc make_names(f: u32) {
+    let n: u32 = zext(fn_regs[f], 32) - 3;
+    fn_vars[f] = var_names_n;
+    fn_vars_n[f] = n[15:0];
+    if var_names_n + n + 2 >= NAMES_MOST { mistake(M_LONG); return; }
+    for i: u32 in 0..4096 { if i >= n { var_names_n = var_names_n + n; return; } var_names[var_names_n + i] = A_origin; }
+    mistake(M_LONG);
+  }
+  proc name_variables(s: u32) {
+    var v: u32 = sc_vars[s];
+    if sc_kind[s] == S_PROGRAM || sc_kind[s] == S_CLASS || sc_kind[s] == S_EACH { return; }
+    for i: u32 in 0..4096 {
+      if v == 0 { return; }
+      if v_kind[v - 1] <= V_PARAM { var_names[fn_vars[sc_fn[s]] + zext(v_place[v - 1], 32) - 3] = v_name[v - 1]; }
+      v = v_next[v - 1];
+    }
+  }
+
+  // ----- variables
+
+  fn place_of(v: u32) -> u32 { return zext(v_place[v], 32); }
+  fn is_here(v: u32) -> u1 { return sc_fn[v_scope[v]] == fn_now; }
+  fn is_plain(n: u32) -> u1 { // whether name n is a value of the function that is in no cell
+    return n_b[n] != 0 && v_held[n_b[n] - 1] == 0;
+  }
+  proc emit_named(op: u8, a: u32, b: u32, name: u32) { // one that may use a module's variable
+    emit_n(op, a, b, name);
+    emit(0);
+  }
+  proc load_outer(v: u32, to: u32) {
+    if is_here(v) == 1 { emit_4(I_GET_C, to, place_of(v), place_of(v), 0); return; }
+    find_outer(fn_now, v);
+    emit_4(I_GET_F, to, zext(outer_place[outer_at - 1], 32), 0, 0);
+  }
+  proc load_name(n: u32, to: u32) {
+    let v: u32 = n_b[n];
+    if n_op[n] & 4 != 0 && v != 0 {
+      new_label();
+      let l: u32 = label;
+      emit_named(I_GET_N, to, 1, n_a[n]);
+      jump(I_IF_SET, to, 0, 0, l);
+      load_outer(v - 1, to);
+      here(l);
+    }
+    else if n_op[n] & 6 != 0 { emit_named(I_GET_N, to, 0, n_a[n]); }
+    else if v == 0 { emit_named(I_GET_G, to, 0, n_a[n]); }
+    else { load_outer(v - 1, to); }
+  }
+  proc store_to(n: u32, from: u32) {
+    let v: u32 = n_b[n];
+    if n_op[n] & 2 != 0 { emit_n(I_PUT_N, from, 0, n_a[n]); }
+    else if v == 0 { emit_named(I_PUT_G, from, 0, n_a[n]); }
+    else if v_held[v - 1] == 0 { emit_4(I_MOVE, place_of(v - 1), from, 0, 0); }
+    else if is_here(v - 1) == 1 { emit_4(I_PUT_C, place_of(v - 1), from, 0, 0); }
+    else { find_outer(fn_now, v - 1); emit_4(I_PUT_F, zext(outer_place[outer_at - 1], 32), from, 0, 0); }
+  }
+  proc delete_name(n: u32, sure: u1) { // sure: 1 it must have a value
+    let v: u32 = n_b[n];
+    if n_op[n] & 2 != 0 { emit_n(I_DELETE_N, sure == 1 ? 1 : 0, 0, n_a[n]); }
+    else if v == 0 { emit_named(I_DELETE_G, sure == 1 ? 1 : 0, 0, n_a[n]); }
+    else if v_held[v - 1] == 0 { emit_4(I_CLEAR, place_of(v - 1), 0, sure == 1 ? 1 : 0, 0); }
+    else if is_here(v - 1) == 1 { emit_4(I_CLEAR, place_of(v - 1), 2, sure == 1 ? 1 : 0, 0); }
+    else { find_outer(fn_now, v - 1); emit_4(I_CLEAR, zext(outer_place[outer_at - 1], 32), 3, sure == 1 ? 1 : 0, 0); }
+  }
+  // The cells of the variables that a scope begins with.
+  proc make_cells(s: u32) {
+    var v: u32 = sc_vars[s];
+    for i: u32 in 0..4096 {
+      if v == 0 { return; }
+      if v_held[v - 1] == 1 && v_kind[v - 1] <= V_PARAM { emit_4(I_CELL, place_of(v - 1), v_kind[v - 1] == V_PARAM ? 1 : 0, 0, 0); }
+      v = v_next[v - 1];
+    }
+  }
+  proc load_value(v: u64, to: u32) {
+    if v[63:48] == INT && sext(v[31:0], 48) == v[47:0] { emit_n(I_SMALL, to, 0, v[31:0]); }
+    else if v[63:48] == ONE { emit_n(I_ONE, to, 0, v[31:0]); }
+    else { emit_n(I_LONG, to, 0, 0); emit(v); }
+  }
+
+  // ----- what ends the statements around: break, continue, return, and errors
+
+  // The statements around that something has to be done for when they are left, or that `break` and `continue` mean.
+  const WAYS: u32 = 1024;
+  mem way_kind: u8[WAYS];
+  mem way_a: u32[WAYS];
+  mem way_b: u32[WAYS];
+  mem way_id: u32[WAYS];
+  reg way_n: u32;
+  reg way_ids: u32;
+  const K_LOOP: u8 = 0;           // a: the label after it, b: that of its next round
+  const K_FINAL: u8 = 1;          // a: the label of what is done at the end, b: three values: why it is done (0 nothing special, 1 an error, from 2 on:
+                                  // an exit), the error or the value that is returned, the error that was handled before
+  const K_HANDLER: u8 = 2;        // an error is handled. a: the value with the one that was handled before, b: N_NAME of the error or 0
+  proc push_way(kind: u8, a: u32, b: u32) {
+    if way_n + 2 >= WAYS { mistake(M_DEEP); return; }
+    way_kind[way_n] = kind;
+    way_a[way_n] = a;
+    way_b[way_n] = b;
+    way_id[way_n] = way_ids;
+    way_n = way_n + 1;
+    way_ids = way_ids + 1;
+  }
+  proc pop_way() { way_n = way_n - 1; }
+  // The exits that go through a K_FINAL.
+  const EXITS: u32 = 4096;
+  mem exit_way: u32[EXITS];       // its number
+  mem exit_kind: u8[EXITS];
+  reg exit_n: u32;
+  const E_BREAK: u8 = 0;
+  const E_CONTINUE: u8 = 1;
+  const E_RETURN: u8 = 2;
+  proc leave_by(kind: u8, given_value: u32) { // given_value: what is returned
+    var w: u32 = way_n;
+    var held_at: u32 = NOWHERE;
+    for i: u32 in 0..WAYS {
+      let value: u32 = held_at == NOWHERE ? given_value : held_at;
+      if w == 0 {
+        if kind == E_RETURN { emit_4(I_RETURN, value, 0, 0, 0); } else { mistake(M_OUTSIDE); }
+        return;
+      }
+      w = w - 1;
+      match way_kind[w] {
+        K_LOOP => { if kind != E_RETURN { go(kind == E_BREAK ? way_a[w] : way_b[w]); return; } }
+        K_HANDLER => {
+          emit_4(I_CAUGHT, way_a[w], 0, 0, 0);
+          if way_b[w] != 0 {
+            if kind == E_RETURN && held_at == NOWHERE { // (it can be the variable that ends here)
+              held_at = top;
+              take(1);
+              emit_4(I_MOVE, held_at, value, 0, 0);
+            }
+            delete_name(way_b[w], 0);
+          }
+        }
+        _ => {
+          if exit_n + 2 >= EXITS { mistake(M_LONG); return; }
+          exit_way[exit_n] = way_id[w];
+          exit_kind[exit_n] = kind;
+          exit_n = exit_n + 1;
+          if kind == E_RETURN && value != way_b[w] + 1 { emit_4(I_MOVE, way_b[w] + 1, value, 0, 0); }
+          emit_n(I_SMALL, way_b[w], 0, 2 + zext(kind, 32));
+          go(way_a[w]);
+          return;
+        }
+      }
+    }
+  }
+  // After what is done at the end, the exits that led there go on.
+  proc go_on(id: u32, base: u32) {
+    var kinds: u3 = 0;
+    let n: u32 = exit_n;
+    for i: u32 in 0..EXITS { if i < n && exit_way[i] == id { kinds = kinds | 3'd1 << exit_kind[i]; } }
+    for k: u32 in 0..3 {
+      if (kinds >> k)[0] == 1 {
+        new_label();
+        let l: u32 = label;
+        jump(I_WHY, base, 0, 2 + k, l);
+        leave_by(k[7:0], base + 1);
+        here(l);
+      }
+    }
+  }
+
+  // ----- functions
+
+  proc gen_function() { // x: 1 a class: then its __class__ is what comes back
+    let f: u32 = fn_now;
+    let marks: u16 = fn_marks[f];
+    match call_phase[calls] {
+      0 => {
+        fn_code[f] = code_n;
+        label_n = 0;
+        jump_n = 0;
+        catch_first = catch_n;
+        way_n = 0;
+        way_ids = 0;
+        exit_n = 0;
+        line_now = fn_line[f];
+        if marks & FROM_CLASS != 0 { make_cells(sc_parent[fn_scope[f]]); }
+        if marks & (NAMESPACE | OF_PROGRAM) == 0 { make_cells(fn_scope[f]); }
+        if marks & (YIELDS | WAITS) != 0 { emit(zext(I_BEGIN, 64)); }
+        top = zext(fn_regs[f], 32);
+        fn_regs[f] = fn_regs[f] + 1;
+        if marks & PASSES != 0 {
+          let n: u32 = fn_body[f];
+          call_phase[calls] = 1;
+          rule(G_EACH, n_b[n]);
+          call_y[calls] = n;
+          call_t[calls] = top;
+        }
+        else if marks & VALUE_ONLY != 0 { gen(fn_body[f], ANY, 2); }
+        else { gen_list(fn_body[f], 1); }
+      }
+      2 => { emit_4(I_RETURN, res, 0, 0, 0); end_function(f); }
+      _ => {
+        let t: u32 = top;
+        take(1);
+        if marks & FROM_CLASS != 0 && v_held[sc_vars[sc_parent[fn_scope[f]]] - 1] == 1 { emit_4(I_MOVE, t, place_of(sc_vars[sc_parent[fn_scope[f]]] - 1), 0, 0); }
+        else { load_value(NONE, t); }
+        emit_4(I_RETURN, t, 0, 0, 0);
+        end_function(f);
+      }
+    }
+  }
+  proc end_function(f: u32) {
+    emit(zext(I_END, 64));
+    fix_jumps();
+    fix_catches();
+    fn_catch_at[f] = catch_first;
+    fn_catch_n[f] = (catch_n - catch_first)[15:0];
+    leave();
+  }
+  proc fix_jumps() {
+    for i: u32 in 0..LABELS {
+      if i >= jump_n { return; }
+      let w: u64 = code[jump_at[i]];
+      code[jump_at[i]] = cat(label_at[jump_to[i]][19:0], w[43:0]);
+    }
+  }
+
+  // What catches errors: while the code from catch_from to catch_to runs, an error goes to catch_goes, with its value in catch_at.
+  const CATCHES: u32 = 65536;
+  mem catch_from: u32[CATCHES];   // (labels, until the function is whole)
+  mem catch_to: u32[CATCHES];
+  mem catch_goes: u32[CATCHES];
+  mem catch_at: u16[CATCHES];
+  reg catch_n: u32;
+  reg catch_first: u32;
+  proc add_catch(from: u32, end: u32, goes: u32, at0: u32) {
+    if catch_n + 2 >= CATCHES { mistake(M_LONG); return; }
+    catch_from[catch_n] = from;
+    catch_to[catch_n] = end;
+    catch_goes[catch_n] = goes;
+    catch_at[catch_n] = cat(4'd0, at0[11:0]);
+    catch_n = catch_n + 1;
+  }
+  proc fix_catches() {
+    for i: u32 in 0..CATCHES {
+      let k: u32 = catch_first + i;
+      if k >= catch_n { return; }
+      catch_from[k] = label_at[catch_from[k]];
+      catch_to[k] = label_at[catch_to[k]];
+      catch_goes[k] = label_at[catch_goes[k]];
+    }
+  }
+  // y gets function x, whose parameters are in the N_PARTS z. w: the parameter that is next, u: how many defaults there are, v: 1 their dictionary is there
+  proc gen_make() {
+    let f: u32 = call_x[calls];
+    let t: u32 = call_t[calls];
+    let n: u32 = call_w[calls];
+    let begun: u1 = call_phase[calls] <= 1;
+    match call_phase[calls] {
+      0 => { top = t; take(2); call_w[calls] = call_z[calls] == 0 ? 0 : n_b[call_z[calls]]; phase(1); }
+      1 | 3 => { // the next default: first those of parameters that get arguments by their place
+        if n == 0 {
+          if begun == 1 {
+            if call_u[calls] == 0 { load_value(NONE, t); } else { emit_4(I_TUPLE, t, t + 2, call_u[calls], 0); }
+            top = t + 2;
+            call_u[calls] = 0;
+            call_w[calls] = call_z[calls] == 0 ? 0 : n_b[call_z[calls]];
+            phase(3);
+          } else {
+            if call_u[calls] == 0 { load_value(NONE, t + 1); } else { emit_4(I_DICT, t + 1, t + 2, call_u[calls], 0); }
+            top = t + 2;
+            phase(5);
+          }
+          return;
+        }
+        call_w[calls] = n_next[n];
+        if n_b[n] == 0 || (n_op[n] <= P_PLAIN) != (begun == 1) {
+          if begun == 1 && n_b[n] == 0 && n_op[n] <= P_PLAIN && call_u[calls] != 0 { mistake(M_TOKEN); }
+          return;
+        }
+        call_u[calls] = call_u[calls] + 1;
+        let to: u32 = top;
+        take(1);
+        if begun == 1 { gen(n_b[n], to, 1); return; }
+        emit_n(I_STRING, to, 0, n_a[n_a[n]]);
+        take(1);
+        gen(n_b[n], to + 1, 3);
+      }
+      _ => {
+        let count: u32 = zext(fn_outer_n[f], 32);
+        top = t + 2;
+        take(count);
+        var o: u32 = fn_outer[f];
+        for i: u32 in 0..4096 { if o != 0 { load_cell(outer_var[o - 1], t + 2 + zext(outer_place[o - 1], 32)); o = outer_next[o - 1]; } }
+        target();
+        emit_4(I_FUNCTION, into, t, count, f);
+        give(into);
+      }
+    }
+  }
+  proc load_cell(v: u32, to: u32) {
+    if is_here(v) == 1 { emit_4(I_MOVE, to, place_of(v), 0, 0); return; }
+    find_outer(fn_now, v);
+    emit_4(I_CELL_F, to, zext(outer_place[outer_at - 1], 32), 0, 0);
+  }
+  proc gen_a_function(f: u32, parts: u32, to: u32, p: u8) {
+    call_phase[calls] = p;
+    rule(G_MAKE, f);
+    call_y[calls] = to;
+    call_z[calls] = parts;
+    call_t[calls] = top;
+  }
+
+  // ----- conditions
+
+  fn number_of(n: u32) -> u64 { return cat(n_a[n], n_b[n]); }
+  fn is_small(n: u32, least: u32) -> u1 { // whether it is an int from -least to least - 1
+    if n_kind[n] != N_VALUE || n_a[n][31:16] != INT { return 0; }
+    return whole(number_of(n)) + zext(least, 64) < zext(least, 64) * 2;
+  }
+  fn is_simple(n: u32) -> u1 { return n_kind[n] == N_VALUE; }
+  // Goes to label y if x is true (z 1) or false (0).
+  proc gen_condition() { // w: where the left side is, v: what comes next of a comparison, u: a label
+    let n: u32 = call_x[calls];
+    let l: u32 = call_y[calls];
+    let when: u1 = call_z[calls][0];
+    match call_phase[calls] {
+      0 => {
+        match n_kind[n] {
+          N_UNARY => { if n_op[n] == U_NOT { call_x[calls] = n_a[n]; call_z[calls] = zext(~when, 32); return; } }
+          N_AND | N_OR => {
+            let is_and: u1 = n_kind[n] == N_AND;
+            call_x[calls] = n_b[n];
+            if is_and != when { gen_if(n_a[n], l, when, 0); return; }
+            new_label();
+            call_u[calls] = label;
+            call_x[calls] = n;
+            gen_if(n_a[n], label, ~when, 1);
+            return;
+          }
+          N_COMPARE => {
+            call_v[calls] = n_b[n];
+            if n_next[n_b[n]] != 0 && when == 1 { new_label(); call_u[calls] = label; }
+            gen(n_a[n], ANY, 3);
+            return;
+          }
+          N_VALUE => {
+            let v: u64 = number_of(n);
+            if v[63:48] >= INT { if (v == TRUE || v == ELLIPSIS || (v[63:48] == INT && v[47:0] != 0)) == (when == 1) { go(l); } end_rule(); return; }
+          }
+          _ => { }
+        }
+        gen(n, ANY, 2);
+      }
+      1 => { gen_if(n_b[n], l, when, 6); }
+      2 => { jump(when == 1 ? I_IF : I_UNLESS, res, 0, 0, l); end_rule(); }
+      3 => { // the left side of a comparison is in res
+        let h: u32 = call_v[calls];
+        let r: u32 = n_a[h];
+        let last: u1 = n_next[h] == 0;
+        if n_c[h] != 0 && res < call_t[calls] { let k: u32 = top; take(1); emit_4(I_MOVE, k, res, 0, 0); res = k; }
+        call_w[calls] = res;
+        if last == 1 && is_simple(r) == 1 {
+          let how: u32 = zext(n_op[h], 32) | zext(when, 32) << 8;
+          if is_small(r, 2048) == 1 { jump(I_COMPARE_N, res, n_b[r], how, l); }
+          else { jump(I_COMPARE_K, res, 0, how, l); emit(number_of(r)); }
+          phase(5);
+          return;
+        }
+        gen(r, ANY, 4);
+      }
+      4 => {
+        let h: u32 = call_v[calls];
+        let last: u1 = n_next[h] == 0;
+        if last == 1 { jump(I_COMPARE, call_w[calls], res, zext(n_op[h], 32) | zext(when, 32) << 8, l); phase(5); return; }
+        jump(I_COMPARE, call_w[calls], res, zext(n_op[h], 32), when == 1 ? call_u[calls] : l);
+        call_v[calls] = n_next[h];
+        phase(3);
+      }
+      5 => { if n_next[n_b[n]] != 0 && when == 1 { here(call_u[calls]); } end_rule(); }
+      _ => { here(call_u[calls]); end_rule(); }
+    }
+  }
+
+  // ----- expressions
+
+  proc gen_node() {
+    match n_kind[call_x[calls]] {
+      N_VALUE => { let v: u64 = number_of(call_x[calls]); if wanted() == 1 { target(); load_value(v, into); give(into); } else { end_rule(); } }
+      N_STRING => { if wanted() == 1 { target(); emit_n(I_STRING, into, 0, n_a[call_x[calls]]); give(into); } else { end_rule(); } }
+      N_BYTES => { target(); load_constant(into, str(n_a[call_x[calls]]), 2); give(into); }
+      N_BIG => { target(); load_constant(into, str(n_a[call_x[calls]]), 1); give(into); }
+      N_NAME => { gen_name(); }
+      N_FORMATTED => { gen_formatted(); }
+      N_TUPLE | N_LIST | N_SET | N_DICT => { gen_items(); }
+      N_UNARY => { gen_unary(); }
+      N_BINARY => { gen_binary(); }
+      N_AND | N_OR => { gen_either(); }
+      N_COMPARE => { gen_compare(); }
+      N_IF_ELSE => { gen_if_else(); }
+      N_CALL => { gen_call(); }
+      N_ATTRIBUTE => {
+        let n: u32 = call_x[calls];
+        if call_phase[calls] == 0 { gen(n_a[n], ANY, 1); return; }
+        let r: u32 = res;
+        target();
+        emit_n(I_GET, into, r, n_b[n]);
+        give(into);
+      }
+      N_INDEX => { gen_index(); }
+      N_SLICE => { gen_slice(); }
+      N_LAMBDA => {
+        let n: u32 = call_x[calls];
+        if call_phase[calls] == 0 { gen_a_function(n_a[n], n_c[n], ANY, 1); return; }
+        give(res);
+      }
+      N_COMPREHENSION => { gen_comprehension(); }
+      N_YIELD => {
+        let n: u32 = call_x[calls];
+        if call_phase[calls] == 0 {
+          if n_a[n] == 0 { target(); load_value(NONE, into); res = into; phase(1); } else { gen(n_a[n], ANY, 1); }
+          return;
+        }
+        let r: u32 = res;
+        target();
+        emit_4(I_YIELD, into, r, 0, 0);
+        give(into);
+      }
+      N_YIELD_FROM | N_AWAIT => {
+        let n: u32 = call_x[calls];
+        let t: u32 = call_t[calls];
+        if call_phase[calls] == 0 { gen(n_a[n], ANY, 1); return; }
+        emit_4(n_kind[n] == N_AWAIT ? I_AWAIT : I_ITERATE, t, res, 0, 0);
+        wait_for(t);
+        give(t + 1);
+      }
+      N_WALRUS => {
+        let n: u32 = call_x[calls];
+        if call_phase[calls] == 0 { gen(n_b[n], ANY, 1); return; }
+        store_to(n_a[n], res);
+        give(res);
+      }
+      N_MACHINE => { gen_machine(); }
+      N_SUPER => {
+        let n: u32 = call_x[calls];
+        match call_phase[calls] {
+          0 => { gen(n_a[n], ANY, 1); }
+          1 => { call_w[calls] = res; gen(n_b[n], ANY, 2); }
+          _ => { let r: u32 = res; target(); emit_4(I_SUPER, into, call_w[calls], r, 0); give(into); }
+        }
+      }
+      _ => { gen_statement(); }
+    }
+  }
+  // All that the iterator t gives is given on. Then t + 1 is its last value.
+  proc wait_for(t: u32) {
+    top = t;
+    take(2);
+    new_label();
+    let l: u32 = label;
+    new_label();
+    let e: u32 = label;
+    load_value(NONE, t + 1);
+    here(l);
+    jump(I_SEND, t + 1, t, 0, e);
+    emit_4(I_YIELD, t + 1, t + 1, 1, 0);
+    go(l);
+    here(e);
+  }
+  proc gen_name() {
+    let n: u32 = call_x[calls];
+    if is_plain(n) == 1 && n_op[n] & 4 == 0 {
+      let r: u32 = place_of(n_b[n] - 1);
+      if wanted() == 0 { let t: u32 = top; take(1); emit_4(I_MOVE, t, r, 0, 0); end_rule(); return; }
+      give(r);
+      return;
+    }
+    target();
+    load_name(n, into);
+    give(into);
+  }
+  proc gen_formatted() { // z: the piece that is next, w: how many there are
+    let n: u32 = call_x[calls];
+    let t: u32 = call_t[calls];
+    if call_phase[calls] == 0 { call_z[calls] = n_a[n]; phase(1); return; }
+    let p: u32 = call_z[calls];
+    match call_phase[calls] {
+      1 => {
+        top = t + call_w[calls];
+        if p == 0 {
+          target();
+          if into == t { top = t + call_w[calls]; }
+          emit_4(I_JOIN, into, t, call_w[calls], 0);
+          give(into);
+          return;
+        }
+        let to: u32 = top;
+        take(1);
+        if n_kind[p] == N_STRING {
+          emit_n(I_STRING, to, 0, n_a[p]);
+          call_w[calls] = call_w[calls] + 1;
+          call_z[calls] = n_next[p];
+          if call_w[calls] >= 1024 { emit_4(I_JOIN, t, t, call_w[calls], 0); call_w[calls] = 1; }
+          return;
+        }
+        gen(n_a[p], ANY, 2);
+      }
+      2 => {
+        if n_b[p] == 0 { call_v[calls] = res; phase(3); res = 0; return; }
+        call_v[calls] = res;
+        gen(n_b[p], ANY, 3);
+      }
+      _ => {
+        emit_4(I_FORMAT, t + call_w[calls], call_v[calls], zext(n_op[p], 32), res);
+        call_w[calls] = call_w[calls] + 1;
+        call_z[calls] = n_next[p];
+        phase(1);
+      }
+    }
+  }
+  // Tuples, lists, sets and dictionaries. The items go to values from t + 1 on. When there are many, or one begins with a *, those so far
+  // become a list, set or dictionary at t (v is 1 then), to which the others are added.
+  proc gen_items() { // z: the item that is next, w: how many values there are for the next instruction
+    let n: u32 = call_x[calls];
+    let t: u32 = call_t[calls];
+    let k: u8 = n_kind[n];
+    let i: u32 = call_z[calls];
+    match call_phase[calls] {
+      0 => { call_z[calls] = n_a[n]; take(1); phase(1); }
+      1 => {
+        top = t + 1 + call_w[calls];
+        if i == 0 {
+          if call_v[calls] == 1 {
+            if call_w[calls] != 0 { flush_items(k, t); }
+            if k == N_TUPLE { target(); emit_4(I_FREEZE, into, t, 0, 0); give(into); } else { give(t); }
+            return;
+          }
+          let y: u32 = call_y[calls];
+          into = y < NOWHERE ? y : t;
+          emit_4(k == N_TUPLE ? I_TUPLE : (k == N_LIST ? I_LIST : (k == N_SET ? I_SET : I_DICT)), into, t + 1, k == N_DICT ? call_w[calls] >> 1 : call_w[calls], 0);
+          give(into);
+          return;
+        }
+        if call_w[calls] >= 64 { flush_items(k, t); return; }
+        if n_kind[i] == N_STAR || n_kind[i] == N_STARS {
+          if call_w[calls] != 0 || call_v[calls] == 0 { flush_items(k, t); }
+          gen(n_a[i], ANY, 4);
+          return;
+        }
+        let to: u32 = top;
+        take(1);
+        if n_kind[i] == N_PAIR { gen(n_a[i], to, 2); return; }
+        gen(i, to, 3);
+      }
+      2 => { let to: u32 = top; take(1); gen(n_b[i], to, 3); }
+      3 => { call_w[calls] = call_w[calls] + (n_kind[i] == N_PAIR ? 2 : 1); call_z[calls] = n_next[i]; phase(1); }
+      _ => {
+        emit_4(k == N_DICT ? I_MERGE : (k == N_SET ? I_ADD_ALL : I_EXTEND), t, res, 0, 0);
+        call_z[calls] = n_next[i];
+        phase(1);
+      }
+    }
+  }
+  proc flush_items(k: u8, t: u32) {
+    let had: u1 = call_v[calls][0];
+    let to: u32 = had == 1 ? t + 1 : t;
+    let n: u32 = call_w[calls];
+    top = t + 1;
+    if k == N_DICT {
+      emit_4(I_DICT, to, t + 1, n >> 1, 0);
+      if had == 1 { emit_4(I_MERGE, t, to, 0, 0); }
+    } else {
+      emit_4(k == N_SET && had == 0 ? I_SET : I_LIST, to, t + 1, n, 0);
+      if had == 1 { emit_4(k == N_SET ? I_ADD_ALL : I_EXTEND, t, to, 0, 0); }
+    }
+    call_v[calls] = 1;
+    call_w[calls] = 0;
+  }
+  proc gen_unary() {
+    let n: u32 = call_x[calls];
+    if call_phase[calls] == 0 { gen(n_a[n], ANY, 1); return; }
+    let r: u32 = res;
+    target();
+    emit_4(n_op[n] == U_NOT ? I_NOT : (n_op[n] == U_MINUS ? I_MINUS : (n_op[n] == U_PLUS ? I_PLUS : I_FLIP)), into, r, 0, 0);
+    give(into);
+  }
+  // The left side of an operator goes to a value of its own if the right side can change the variable that it is.
+  proc keep_left(odd: u32) {
+    if odd != 0 && res < call_t[calls] { let k: u32 = top; take(1); emit_4(I_MOVE, k, res, 0, 0); res = k; }
+    call_w[calls] = res;
+  }
+  // a = b op what n is, a number
+  proc do_number(to: u32, left: u32, op: u8, n: u32) {
+    if is_small(n, 8388608) == 1 { emit_n(I_DO_N, to, left, cat(n_b[n][23:0], op)); }
+    else { emit_4(I_DO_K, to, left, 0, zext(op, 32)); emit(number_of(n)); }
+  }
+  proc gen_binary() {
+    let n: u32 = call_x[calls];
+    match call_phase[calls] {
+      0 => { gen(n_a[n], ANY, 1); }
+      1 => {
+        if is_simple(n_b[n]) == 1 { let l: u32 = res; target(); do_number(into, l, n_op[n], n_b[n]); give(into); return; }
+        keep_left(n_c[n]);
+        gen(n_b[n], ANY, 2);
+      }
+      _ => { let r: u32 = res; target(); emit_4(I_DO, into, call_w[calls], r, zext(n_op[n], 32)); give(into); }
+    }
+  }
+  proc gen_either() { // u: the label after it
+    let n: u32 = call_x[calls];
+    let t: u32 = call_t[calls];
+    match call_phase[calls] {
+      0 => { new_label(); call_u[calls] = label; take(1); gen(n_a[n], t, 1); }
+      1 => { jump(n_kind[n] == N_AND ? I_UNLESS : I_IF, t, 0, 0, call_u[calls]); gen(n_b[n], t, 2); }
+      _ => { here(call_u[calls]); give(t); }
+    }
+  }
+  proc gen_compare() { // v: what comes next, u: the label after it
+    let n: u32 = call_x[calls];
+    let t: u32 = call_t[calls];
+    match call_phase[calls] {
+      0 => { call_v[calls] = n_b[n]; if n_next[n_b[n]] != 0 { new_label(); call_u[calls] = label; take(1); } gen(n_a[n], ANY, 1); }
+      1 => {
+        let h: u32 = call_v[calls];
+        if is_simple(n_a[h]) == 1 && n_next[n_b[n]] == 0 { let l: u32 = res; target(); do_number(into, l, n_op[h], n_a[h]); give(into); return; }
+        keep_left(n_c[h]);
+        gen(n_a[h], ANY, 2);
+      }
+      _ => {
+        let h: u32 = call_v[calls];
+        let r: u32 = res;
+        if n_next[n_b[n]] == 0 { target(); emit_4(I_DO, into, call_w[calls], r, zext(n_op[h], 32)); give(into); return; }
+        emit_4(I_DO, t, call_w[calls], r, zext(n_op[h], 32));
+        if n_next[h] == 0 { here(call_u[calls]); give(t); return; }
+        jump(I_UNLESS, t, 0, 0, call_u[calls]);
+        call_v[calls] = n_next[h];
+        phase(1);
+      }
+    }
+  }
+  proc gen_if_else() { // z, w: labels
+    let n: u32 = call_x[calls];
+    match call_phase[calls] {
+      0 => { new_label(); call_z[calls] = label; new_label(); call_w[calls] = label; gen_if(n_a[n], call_z[calls], 0, 1); }
+      1 => { target(); call_v[calls] = into; gen(n_b[n], into, 2); }
+      2 => { go(call_w[calls]); here(call_z[calls]); gen(n_c[n], call_v[calls], 3); }
+      _ => { here(call_w[calls]); give(call_v[calls]); }
+    }
+  }
+  proc gen_index() {
+    let n: u32 = call_x[calls];
+    match call_phase[calls] {
+      0 => { gen(n_a[n], ANY, 1); }
+      1 => {
+        if is_small(n_b[n], 0x40000000) == 1 { let l: u32 = res; target(); emit_n(I_ITEM, into, l, n_b[n_b[n]]); give(into); return; }
+        keep_left(n_c[n]);
+        gen(n_b[n], ANY, 2);
+      }
+      _ => { let r: u32 = res; target(); emit_4(I_GET_I, into, call_w[calls], r, 0); give(into); }
+    }
+  }
+  proc gen_slice() {
+    let n: u32 = call_x[calls];
+    let t: u32 = call_t[calls];
+    let p: u8 = call_phase[calls];
+    if p == 3 { target(); emit_4(I_SLICE, into, t, 0, 0); give(into); return; }
+    let part: u32 = p == 0 ? n_a[n] : (p == 1 ? n_b[n] : n_c[n]);
+    top = t + zext(p, 32);
+    take(1);
+    if part == 0 { load_value(NONE, t + zext(p, 32)); phase(p + 1); return; }
+    gen(part, t + zext(p, 32), p + 1);
+  }
+  proc gen_machine() { // z: the argument that is next, w: how many there were
+    let n: u32 = call_x[calls];
+    let t: u32 = call_t[calls];
+    if n_op[n] == 1 { target(); emit_n(I_NATIVE, into, 0, n_a[n]); give(into); return; }
+    if call_phase[calls] == 0 { call_z[calls] = n_b[n]; phase(1); return; }
+    let a: u32 = call_z[calls];
+    if a == 0 { target(); emit_4(I_MACHINE, into, t, call_w[calls], n_a[n]); give(into); return; }
+    let to: u32 = t + call_w[calls];
+    top = to;
+    take(1);
+    call_z[calls] = n_next[a];
+    call_w[calls] = call_w[calls] + 1;
+    gen(a, to, 1);
+  }
+
+  // ----- calls
+
+  proc gen_call() {
+    let n: u32 = call_x[calls];
+    let t: u32 = call_t[calls];
+    let f: u32 = n_a[n];
+    match call_phase[calls] {
+      0 => {
+        take(4);
+        if n_kind[f] == N_ATTRIBUTE { gen(n_a[f], ANY, 1); return; }
+        gen(f, t, 2);
+      }
+      1 => { emit_n(I_METHOD, t, res, n_b[f]); top = t + 4; phase(3); }
+      2 => { top = t + 4; phase(3); }
+      3 => { gen_arguments(n_b[n], t, zext(n_op[n], 32) | (n_kind[f] == N_ATTRIBUTE ? 16 : 0), 0, call_y[calls] == ANY ? t : call_y[calls], 4); }
+      _ => { if call_y[calls] == NOWHERE { end_rule(); } else { give(res); } }
+    }
+  }
+  // Arguments x for the call at y; z: marks (1 there is a * or **, 2 there is a name, 16 METHOD was there); w: how many there are; v: where
+  // the call's value goes. u: how many of them have names
+  proc gen_all_arguments() {
+    let a: u32 = call_x[calls];
+    let b: u32 = call_y[calls];
+    let odd: u1 = call_z[calls][0];
+    let by_method: u32 = call_z[calls][4] == 1 ? 4096 : 0;
+    let at: u32 = b + 4 + call_w[calls];
+    match call_phase[calls] {
+      0 => {
+        if odd == 1 {
+          emit_4(I_LIST, b + 4, b + 4, call_w[calls], 0);
+          emit_4(I_DICT, b + 5, b + 5, 0, 0);
+          top = b + 4;
+          take(2);
+          phase(3);
+          return;
+        }
+        top = at;
+        phase(1);
+      }
+      1 => {
+        if a == 0 {
+          let v: u32 = call_v[calls];
+          let to: u32 = v == NOWHERE ? b : v;
+          emit_4(I_CALL, to, b, call_w[calls], by_method | call_u[calls]);
+          name_arguments(call_t[calls], call_u[calls]);
+          res = to;
+          end_rule();
+          return;
+        }
+        top = at;
+        take(1);
+        call_w[calls] = call_w[calls] + 1;
+        call_x[calls] = n_next[a];
+        if n_kind[a] == N_KEYWORD {
+          if call_u[calls] == 0 { call_t[calls] = a; }
+          call_u[calls] = call_u[calls] + 1;
+          gen(n_b[a], at, 1);
+          return;
+        }
+        if call_u[calls] != 0 { mistake(M_TOKEN); return; }
+        gen(a, at, 1);
+      }
+      3 => { // the list is at b + 4, the dictionary at b + 5
+        top = b + 6;
+        if a == 0 {
+          let v: u32 = call_v[calls];
+          let to: u32 = v == NOWHERE ? b : v;
+          emit_4(I_CALL_ALL, to, b, 0, by_method);
+          res = to;
+          end_rule();
+          return;
+        }
+        if n_kind[a] == N_KEYWORD { take(2); emit_n(I_STRING, b + 6, 0, n_a[a]); gen(n_b[a], b + 7, 4); return; }
+        gen(n_kind[a] == N_STAR || n_kind[a] == N_STARS ? n_a[a] : a, ANY, 4);
+      }
+      _ => {
+        call_x[calls] = n_next[a];
+        phase(3);
+        match n_kind[a] {
+          N_KEYWORD => { emit_4(I_DICT, b + 6, b + 6, 1, 0); emit_4(I_MERGE, b + 5, b + 6, 1, 0); }
+          N_STAR => { emit_4(I_EXTEND, b + 4, res, 1, 0); }
+          N_STARS => { emit_4(I_MERGE, b + 5, res, 1, 0); }
+          _ => { emit_4(I_APPEND, b + 4, res, 0, 0); }
+        }
+      }
+    }
+  }
+  proc name_arguments(from: u32, n: u32) {
+    var k: u32 = from;
+    for i: u32 in 0..4096 { if i >= n { return; } emit(zext(n_a[k], 64)); k = n_next[k]; }
+  }
+  // A call of the library's function: a = h(...), with n arguments from b + 4 on.
+  proc help(a: u32, b: u32, n: u32, h: u32) { emit_4(I_HELP, a, b, n, h); }
+
+  // ----- comprehensions
+
+  proc gen_comprehension() {
+    let n: u32 = call_x[calls];
+    let t: u32 = call_t[calls];
+    let begun: u32 = n_b[n];
+    let kind: u8 = n_op[n];
+    match call_phase[calls] {
+      0 => {
+        take(1);
+        if kind == 0 { take(4); gen_a_function(n_c[n], 0, t, 1); return; }
+        make_cells(n_c[n]);
+        emit_4(kind == N_LIST ? I_LIST : (kind == N_SET ? I_SET : I_DICT), t, t + 1, 0, 0);
+        call_phase[calls] = 4;
+        rule(G_EACH, begun);
+        call_y[calls] = n;
+        call_z[calls] = t;
+        call_t[calls] = top;
+      }
+      1 => { gen(n_b[begun], ANY, 2); }
+      2 => {
+        if n_op[begun] == 1 { emit_4(I_MOVE, t + 8, res, 0, 0); top = t + 8; take(1); help(t + 4, t + 4, 1, H_GO_THROUGH); }
+        else { emit_4(I_ITERATE, t + 4, res, 0, 0); }
+        target();
+        emit_4(I_CALL, into, t, 1, 0);
+        give(into);
+      }
+      _ => { give(t); }
+    }
+  }
+  // Clause x of the comprehension y, whose list is at z, and those after it. w: the label of the next round around it. u: labels, v: the iterator
+  proc gen_each() {
+    let c: u32 = call_x[calls];
+    let n: u32 = call_y[calls];
+    let to: u32 = call_z[calls];
+    let t: u32 = call_t[calls];
+    let item: u32 = n_a[n];
+    let v: u32 = call_v[calls];
+    match call_phase[calls] {
+      0 => {
+        if c == 0 {
+          if n_kind[item] == N_PAIR && n_op[n] == N_DICT { gen(n_a[item], ANY, 7); return; }
+          gen(item, ANY, 9);
+          return;
+        }
+        if n_kind[c] == N_WHERE { call_x[calls] = n_next[c]; gen_if(n_a[c], call_w[calls], 0, 0); return; }
+        new_label();
+        call_u[calls] = label;
+        new_label();
+        if n_op[n] == 0 && c == n_b[n] { call_v[calls] = 3; phase(2); return; }
+        take(1);
+        call_v[calls] = t;
+        gen(n_b[c], ANY, 1);
+      }
+      1 => {
+        if n_op[c] == 1 { top = t; take(5); emit_4(I_MOVE, t + 4, res, 0, 0); help(t, t, 1, H_GO_THROUGH); }
+        else { emit_4(I_ITERATE, t, res, 0, 0); }
+        top = t;
+        take(1);
+        phase(2);
+      }
+      2 => { // labels: the round (u), its end (u + 1)
+        let at: u32 = top;
+        take(1);
+        call_t[calls] = at;
+        go(call_u[calls] + 1);
+        here(call_u[calls]);
+        gen_place(n_a[c], at, 3);
+      }
+      3 => {
+        top = t + 1;
+        call_phase[calls] = 4;
+        rule(G_EACH, n_next[c]);
+        call_y[calls] = n;
+        call_z[calls] = to;
+        call_w[calls] = call_u[calls - 1] + 1;
+        call_t[calls] = top;
+      }
+      4 => {
+        here(call_u[calls] + 1);
+        top = t + 1;
+        next_round(n_op[c], t, v, call_u[calls]);
+        leave();
+        top = t;
+      }
+      7 => { call_v[calls] = res; if res < t { let k: u32 = top; take(1); emit_4(I_MOVE, k, res, 0, 0); call_v[calls] = k; } gen(n_b[item], ANY, 8); }
+      8 => { emit_4(I_PUT_I, to, v, res, 0); end_rule(); }
+      _ => {
+        if n_op[n] == 0 { let k: u32 = top; take(1); emit_4(I_YIELD, k, res, 0, 0); }
+        else { emit_4(n_op[n] == N_SET ? I_ADD : I_APPEND, to, res, 0, 0); }
+        end_rule();
+      }
+    }
+  }
+  // a = the next value of iterator b, and to the label, if there is one. With `async`, it is waited for.
+  proc next_round(wait: u8, a: u32, b: u32, l: u32) {
+    if wait == 0 { jump(I_NEXT, a, b, 0, l); return; }
+    let t: u32 = top;
+    take(5);
+    emit_4(I_MOVE, t + 4, b, 0, 0);
+    help(t, t, 1, H_NEXT_ONE);
+    emit_4(I_AWAIT, t, t, 0, 0);
+    wait_for(t);
+    emit_4(I_CLEAR, a, 0, 0, 0);
+    top = t;
+    new_label();
+    let e: u32 = label;
+    jump(I_COMPARE_K, t + 1, 0, zext(O_IS, 32) | 256, e);
+    emit(GONE);
+    emit_4(I_MOVE, a, t + 1, 0, 0);
+    go(l);
+    here(e);
+  }
+
+  // ----- places
+
+  // Place x gets what is at y, or, if y is NOWHERE, is deleted.
+  proc gen_to_place() { // z: the place that is next
+    let n: u32 = call_x[calls];
+    let y: u32 = call_y[calls];
+    let t: u32 = call_t[calls];
+    match n_kind[n] {
+      N_NAME => { if y == NOWHERE { delete_name(n, 1); } else { store_to(n, y); } end_rule(); }
+      N_ATTRIBUTE => {
+        if call_phase[calls] == 0 { gen(n_a[n], ANY, 1); return; }
+        if y == NOWHERE { emit_n(I_DELETE, res, 0, n_b[n]); } else { emit_n(I_PUT, res, y, n_b[n]); }
+        end_rule();
+      }
+      N_INDEX => {
+        match call_phase[calls] {
+          0 => { gen(n_a[n], ANY, 1); }
+          1 => { keep_left(n_c[n]); gen(n_b[n], ANY, 2); }
+          _ => { emit_4(y == NOWHERE ? I_DELETE_I : I_PUT_I, call_w[calls], res, y == NOWHERE ? 0 : y, 0); end_rule(); }
+        }
+      }
+      _ => { // N_TUPLE
+        if call_phase[calls] == 0 {
+          call_z[calls] = n_a[n];
+          phase(1);
+          if y == NOWHERE { return; }
+          var count: u32 = 0;
+          var star: u32 = 0;
+          var p: u32 = n_a[n];
+          for i: u32 in 0..4000 { if p != 0 { count = count + 1; if n_kind[p] == N_STAR { if star != 0 { mistake(M_TARGET); } star = count; } p = n_next[p]; } }
+          take(count);
+          emit_4(I_UNPACK, t, y, count, star);
+          return;
+        }
+        let p: u32 = call_z[calls];
+        if p == 0 { end_rule(); return; }
+        call_z[calls] = n_next[p];
+        let from: u32 = y == NOWHERE ? NOWHERE : t + call_w[calls];
+        call_w[calls] = call_w[calls] + 1;
+        gen_place(n_kind[p] == N_STAR ? n_a[p] : p, from, 1);
+      }
+    }
+  }
+
+  // ----- statements
+
+  proc gen_statement() {
+    match n_kind[call_x[calls]] {
+      N_EXPRESSION => { let n: u32 = call_x[calls]; call_x[calls] = n_a[n]; }
+      N_ASSIGN => { gen_assign(); }
+      N_CHANGE => { gen_change(); }
+      N_ANNOTATED => { gen_annotated(); }
+      N_IF => { gen_if_statement(); }
+      N_WHILE => { gen_while(); }
+      N_FOR => { gen_for(); }
+      N_TRY => { gen_final(); }
+      N_WITH => { gen_final(); }
+      N_DEF => { gen_def(); }
+      N_CLASS => { gen_def(); }
+      N_RETURN => {
+        let n: u32 = call_x[calls];
+        if call_phase[calls] == 0 {
+          if n_a[n] != 0 { gen(n_a[n], ANY, 1); return; }
+          target();
+          load_value(NONE, into);
+          res = into;
+        }
+        leave_by(E_RETURN, res);
+        end_rule();
+      }
+      N_RAISE => {
+        let n: u32 = call_x[calls];
+        match call_phase[calls] {
+          0 => { if n_a[n] == 0 { emit_4(I_THROW, 0, 0, 2, 0); end_rule(); } else { gen(n_a[n], ANY, 1); } }
+          1 => { if n_b[n] == 0 { emit_4(I_THROW, res, 0, 0, 0); end_rule(); } else { call_w[calls] = res; gen(n_b[n], ANY, 2); } }
+          _ => { emit_4(I_THROW, call_w[calls], res, 1, 0); end_rule(); }
+        }
+      }
+      N_BREAK => { leave_by(E_BREAK, 0); end_rule(); }
+      N_CONTINUE => { leave_by(E_CONTINUE, 0); end_rule(); }
+      N_PASS => { end_rule(); }
+      N_DELETE => { let n: u32 = n_a[call_x[calls]]; call_rule[calls] = G_PLACE; call_x[calls] = n; call_y[calls] = NOWHERE; }
+      N_ASSERT => { gen_assert(); }
+      N_IMPORT => {
+        let n: u32 = call_x[calls];
+        let t: u32 = call_t[calls];
+        take(6);
+        emit_n(I_STRING, t + 4, 0, n_a[n]);
+        load_value(n_op[n] == 1 ? TRUE : FALSE, t + 5);
+        help(t, t, 2, H_IMPORT);
+        store_to(n_b[n], t);
+        end_rule();
+      }
+      N_FROM => { gen_from(); }
+      N_MATCH => { gen_match(); }
+      _ => { mistake(M_TOKEN); }
+    }
+  }
+  fn count_list(from: u32) -> u32 { // 99: there is a * in it, or it is long
+    var n: u32 = from;
+    for i: u32 in 0..9 { if n == 0 { return i; } if n_kind[n] == N_STAR { return 99; } n = n_next[n]; }
+    return 99;
+  }
+  proc gen_assign() { // z: the place that is next, w: where the value is
+    let n: u32 = call_x[calls];
+    let t: u32 = call_t[calls];
+    let p: u32 = n_a[n];
+    let e: u32 = n_b[n];
+    match call_phase[calls] {
+      0 => {
+        call_z[calls] = p;
+        if n_next[p] == 0 {
+          if n_kind[p] == N_NAME && is_plain(p) == 1 { gen(e, place_of(n_b[p] - 1), 5); return; }
+          if n_kind[p] == N_TUPLE && n_kind[e] == N_TUPLE && count_list(n_a[p]) != 99 && count_list(n_a[p]) == count_list(n_a[e]) {
+            call_v[calls] = n_a[e]; // as many values as places: there is no need for a tuple
+            phase(3);
+            return;
+          }
+        }
+        gen(e, ANY, 1);
+      }
+      1 => { call_w[calls] = res; phase(2); }
+      2 => {
+        let q: u32 = call_z[calls];
+        if q == 0 { end_rule(); return; }
+        call_z[calls] = n_next[q];
+        gen_place(q, call_w[calls], 2);
+      }
+      3 => {
+        let v: u32 = call_v[calls];
+        top = t + call_w[calls];
+        if v == 0 { call_z[calls] = n_a[p]; call_w[calls] = 0; phase(4); return; }
+        take(1);
+        call_v[calls] = n_next[v];
+        call_w[calls] = call_w[calls] + 1;
+        gen(v, t + call_w[calls] - 1, 3);
+      }
+      4 => {
+        let q: u32 = call_z[calls];
+        if q == 0 { end_rule(); return; }
+        call_z[calls] = n_next[q];
+        call_w[calls] = call_w[calls] + 1;
+        gen_place(q, t + call_w[calls] - 1, 4);
+      }
+      _ => { end_rule(); }
+    }
+  }
+  // a op= b. w: the object, v: its key, u: where the value is
+  proc gen_change() {
+    let n: u32 = call_x[calls];
+    let p: u32 = n_a[n];
+    let op: u8 = n_op[n] | 64;
+    match call_phase[calls] {
+      0 => {
+        if n_kind[p] == N_NAME {
+          if is_plain(p) == 1 { call_u[calls] = place_of(n_b[p] - 1); phase(4); return; }
+          let k: u32 = top;
+          take(1);
+          load_name(p, k);
+          call_u[calls] = k;
+          phase(4);
+          return;
+        }
+        gen(n_a[p], ANY, 1);
+      }
+      1 => {
+        keep_left(n_kind[p] == N_INDEX ? n_c[p] : 0);
+        if n_kind[p] == N_INDEX { gen(n_b[p], ANY, 2); return; }
+        let k: u32 = top;
+        take(1);
+        emit_n(I_GET, k, res, n_b[p]);
+        call_u[calls] = k;
+        phase(4);
+      }
+      2 => {
+        let k: u32 = top;
+        call_v[calls] = res;
+        take(1);
+        emit_4(I_GET_I, k, call_w[calls], res, 0);
+        call_u[calls] = k;
+        phase(4);
+      }
+      4 => {
+        let u: u32 = call_u[calls];
+        if is_simple(n_b[n]) == 1 { do_number(u, u, op, n_b[n]); phase(6); return; }
+        gen(n_b[n], ANY, 5);
+      }
+      5 => { emit_4(I_DO, call_u[calls], call_u[calls], res, zext(op, 32)); phase(6); }
+      _ => {
+        let u: u32 = call_u[calls];
+        match n_kind[p] {
+          N_NAME => { if is_plain(p) == 0 { store_to(p, u); } }
+          N_ATTRIBUTE => { emit_n(I_PUT, call_w[calls], u, n_b[p]); }
+          _ => { emit_4(I_PUT_I, call_w[calls], call_v[calls], u, 0); }
+        }
+        end_rule();
+      }
+    }
+  }
+  proc gen_annotated() {
+    let n: u32 = call_x[calls];
+    let t: u32 = call_t[calls];
+    match call_phase[calls] {
+      0 => { if n_c[n] == 0 { phase(2); } else { gen(n_c[n], ANY, 1); } }
+      1 => { gen_place(n_a[n], res, 2); }
+      2 => {
+        top = t;
+        if n_kind[n_a[n]] != N_NAME || fn_marks[fn_now] & (NAMESPACE | OF_PROGRAM) == 0 { end_rule(); return; }
+        take(7);
+        emit_4(fn_marks[fn_now] & NAMESPACE != 0 ? I_NAMESPACE_OF : I_GLOBALS, t + 4, 0, 0, 0);
+        emit_n(I_STRING, t + 5, 0, n_a[n_a[n]]);
+        gen(n_b[n], t + 6, 3);
+      }
+      _ => { help(t, t, 3, H_ANNOTATE); end_rule(); }
+    }
+  }
+  proc gen_if_statement() { // z, w: labels
+    let n: u32 = call_x[calls];
+    match call_phase[calls] {
+      0 => { new_label(); call_z[calls] = label; new_label(); call_w[calls] = label; gen_if(n_a[n], call_z[calls], 0, 1); }
+      1 => { gen_list(n_b[n], 2); }
+      2 => {
+        if n_c[n] == 0 { here(call_z[calls]); end_rule(); return; }
+        go(call_w[calls]);
+        here(call_z[calls]);
+        gen_list(n_c[n], 3);
+      }
+      _ => { here(call_w[calls]); end_rule(); }
+    }
+  }
+  proc four_labels() { // call_z is the first of four
+    new_label();
+    call_z[calls] = label;
+    new_label();
+    new_label();
+    new_label();
+  }
+  proc gen_while() { // labels: its statements, its condition, after it
+    let n: u32 = call_x[calls];
+    match call_phase[calls] {
+      0 => {
+        four_labels();
+        let l: u32 = call_z[calls];
+        go(l + 1);
+        here(l);
+        push_way(K_LOOP, l + 2, l + 1);
+        gen_list(n_b[n], 1);
+      }
+      1 => { pop_way(); here(call_z[calls] + 1); line_now = n_at[n]; gen_if(n_a[n], call_z[calls], 1, 2); }
+      2 => { gen_list(n_c[n], 3); }
+      _ => { here(call_z[calls] + 2); end_rule(); }
+    }
+  }
+  proc gen_for() { // the iterator is at t, its value at w
+    let n: u32 = call_x[calls];
+    let t: u32 = call_t[calls];
+    let p: u32 = n_a[n];
+    let l: u32 = call_z[calls];
+    match call_phase[calls] {
+      0 => { four_labels(); take(1); gen(n_b[n], ANY, 1); }
+      1 => {
+        if n_op[n] == 1 { top = t; take(5); emit_4(I_MOVE, t + 4, res, 0, 0); help(t, t, 1, H_GO_THROUGH); }
+        else { emit_4(I_ITERATE, t, res, 0, 0); }
+        top = t;
+        take(2);
+        go(l + 1);
+        here(l);
+        push_way(K_LOOP, l + 2, l + 1);
+        if n_kind[p] == N_NAME && is_plain(p) == 1 { call_w[calls] = place_of(n_b[p] - 1); phase(2); return; }
+        call_w[calls] = t + 1;
+        gen_place(p, t + 1, 2);
+      }
+      2 => { top = t + 2; gen_list(n_a[n_c[n]], 3); }
+      3 => {
+        pop_way();
+        here(l + 1);
+        top = t + 2;
+        line_now = n_at[n];
+        next_round(n_op[n], call_w[calls], t, l);
+        gen_list(n_b[n_c[n]], 4);
+      }
+      _ => { here(l + 2); end_rule(); }
+    }
+  }
+  proc gen_assert() {
+    let n: u32 = call_x[calls];
+    let t: u32 = call_t[calls];
+    match call_phase[calls] {
+      0 => { new_label(); call_z[calls] = label; gen_if(n_a[n], label, 1, 1); }
+      1 => { take(5); if n_b[n] == 0 { phase(2); } else { gen(n_b[n], t + 4, 2); } }
+      _ => { help(t, t, n_b[n] == 0 ? 0 : 1, H_ASSERT); here(call_z[calls]); end_rule(); }
+    }
+  }
+  proc gen_from() { // z: the name that is next. The module is at t
+    let n: u32 = call_x[calls];
+    let t: u32 = call_t[calls];
+    let a: u32 = call_z[calls];
+    if call_phase[calls] == 0 {
+      take(8);
+      emit_n(I_STRING, t + 4, 0, n_a[n]);
+      load_value(int_of(n_c[n]), t + 5);
+      emit_4(I_GLOBALS, t + 6, 0, 0, 0);
+      help(t, t, 3, H_IMPORT_FROM);
+      if n_b[n] == 0 {
+        emit_4(I_MOVE, t + 5, t, 0, 0);
+        emit_4(fn_marks[fn_now] & NAMESPACE != 0 ? I_NAMESPACE_OF : I_GLOBALS, t + 6, 0, 0, 0);
+        help(t + 1, t + 1, 2, H_IMPORT_ALL);
+        end_rule();
+        return;
+      }
+      call_z[calls] = n_b[n];
+      phase(1);
+      return;
+    }
+    if a == 0 { end_rule(); return; }
+    emit_4(I_MOVE, t + 5, t, 0, 0);
+    emit_n(I_STRING, t + 6, 0, n_a[a]);
+    help(t + 1, t + 1, 2, H_IMPORT_NAME);
+    store_to(n_b[a], t + 1);
+    call_z[calls] = n_next[a];
+  }
+
+  // def and class. w: how many decorators there are, which are at t and after it; the function or class is at t + w. z: what is next
+  proc gen_def() {
+    let n: u32 = call_x[calls];
+    let t: u32 = call_t[calls];
+    let parts: u32 = n_c[n];
+    let c: u32 = t + call_w[calls];
+    let a: u32 = call_z[calls];
+    let class: u1 = n_kind[n] == N_CLASS;
+    match call_phase[calls] {
+      0 => { call_z[calls] = n_a[parts]; phase(1); }
+      1 => {
+        top = c;
+        take(1);
+        if a != 0 { call_z[calls] = n_next[a]; call_w[calls] = call_w[calls] + 1; gen(a, c, 1); return; }
+        if class == 1 {
+          take(4);
+          emit_4(I_HELPER, c, 0, 0, H_CLASS);
+          gen_a_function(n_a[n], 0, c + 4, 2);
+          return;
+        }
+        call_v[calls] = 1;
+        call_z[calls] = n_b[parts];
+        gen_a_function(n_a[n], parts, c, 5);
+      }
+      2 => {
+        top = c + 5;
+        take(1);
+        emit_n(I_STRING, c + 5, 0, n_a[n_b[n]]);
+        gen_arguments(n_b[parts], c, zext(n_op[parts], 32), 2, c, 7);
+      }
+      5 => { // the annotations: names and values from c + 6 on. u: how many values
+        top = c + 6 + call_u[calls];
+        if a != 0 {
+          call_z[calls] = n_next[a];
+          if n_c[a] == 0 { return; }
+          note_values(c, n_a[n_a[a]]);
+          gen(n_c[a], top - 1, 5);
+          return;
+        }
+        if n_c[parts] != 0 && call_v[calls] == 1 {
+          call_v[calls] = 0;
+          note_values(c, A_return);
+          gen(n_c[parts], top - 1, 5);
+          return;
+        }
+        if call_u[calls] != 0 {
+          emit_4(I_MOVE, c + 5, c, 0, 0);
+          help(c + 1, c + 1, call_u[calls] + 1, H_ANNOTATIONS);
+        }
+        phase(7);
+      }
+      _ => { // the decorators, the last one first
+        top = c + 1;
+        take(5);
+        for i: u32 in 0..256 {
+          if i < call_w[calls] {
+            emit_4(I_MOVE, c + 1, c - 1 - i, 0, 0);
+            emit_4(I_MOVE, c + 5, c, 0, 0);
+            emit_4(I_CALL, c, c + 1, 1, 0);
+          }
+        }
+        store_to(n_b[n], c);
+        end_rule();
+      }
+    }
+  }
+  proc note_values(c: u32, name: u32) {
+    take(2);
+    emit_n(I_STRING, top - 2, 0, name);
+    call_u[calls] = call_u[calls] + 2;
+  }
+
+  // What has something done at its end: `with`, and `try` with `finally`. Values from t on: why, value, the error that was handled before,
+  // and, of `with`, the manager. z: labels, w: its number as a way
+  proc gen_final() {
+    let n: u32 = call_x[calls];
+    let t: u32 = call_t[calls];
+    let with: u1 = n_kind[n] == N_WITH;
+    let l: u32 = call_z[calls];
+    let m: u32 = t + 3;
+    match call_phase[calls] {
+      0 => {
+        if with == 0 && n_b[n_c[n]] == 0 { call_rule[calls] = G_TRY; return; }
+        four_labels();
+        new_label();
+        new_label();
+        new_label();
+        take(4);
+        if with == 1 { gen(n_a[n], m, 1); return; }
+        phase(3);
+      }
+      1 => {
+        take(5);
+        emit_4(I_MOVE, m + 5, m, 0, 0);
+        help(m + 1, m + 1, 1, n_op[n] == 1 ? H_ENTER_ASYNC : H_ENTER);
+        if n_op[n] == 1 { emit_4(I_AWAIT, m + 1, m + 1, 0, 0); wait_for(m + 1); emit_4(I_MOVE, m + 1, m + 2, 0, 0); }
+        phase(3);
+      }
+      3 => {
+        here(l);
+        call_w[calls] = way_ids;
+        push_way(K_FINAL, l + 3, t);
+        if with == 1 && n_b[n] != 0 { top = m + 2; gen_place(n_b[n], m + 1, 4); return; }
+        phase(4);
+      }
+      4 => {
+        top = t + 4;
+        if with == 1 { gen_list(n_c[n], 5); return; }
+        if n_b[n] == 0 { gen_list(n_a[n], 5); return; }
+        call_phase[calls] = 5;
+        rule(G_TRY, n);
+        call_t[calls] = top;
+      }
+      5 => { // labels: 0 from here on, 1 to here, 2 an error comes here, 3 what is done, 4 until here, 5 an error in it, 6 after it
+        pop_way();
+        here(l + 1);
+        emit_n(I_SMALL, t, 0, 0);
+        go(l + 3);
+        here(l + 2);
+        emit_n(I_SMALL, t, 0, 1);
+        here(l + 3);
+        emit_4(I_CATCH, t + 1, 1, 0, 0);
+        add_catch(l, l + 1, l + 2, t + 1);
+        push_way(K_HANDLER, t + 2, 0);
+        top = t + 4;
+        if with == 0 { gen_list(n_b[n_c[n]], 6); return; }
+        take(8);
+        emit_4(I_MOVE, t + 8, m, 0, 0);
+        emit_4(I_MOVE, t + 9, t, 0, 0);
+        emit_4(I_MOVE, t + 10, t + 1, 0, 0);
+        help(t + 4, t + 4, 3, n_op[n] == 1 ? H_LEAVE_ASYNC : H_LEAVE);
+        if n_op[n] == 1 { emit_4(I_AWAIT, t + 4, t + 4, 0, 0); wait_for(t + 4); emit_4(I_MOVE, t + 4, t + 5, 0, 0); }
+        emit_4(I_MOVE, t, t + 4, 0, 0);
+        phase(6);
+      }
+      _ => {
+        pop_way();
+        here(l + 4);
+        emit_4(I_CAUGHT, t + 2, 0, 0, 0);
+        emit_4(I_AGAIN, t, 0, 0, 0);
+        go_on(call_w[calls], t);
+        go(l + 6);
+        here(l + 5);
+        emit_4(I_CAUGHT, t + 2, 0, 0, 0);
+        emit_4(I_THROW, t + 1, 0, 3, 0);
+        add_catch(l + 3, l + 4, l + 5, t + 1);
+        here(l + 6);
+        end_rule();
+      }
+    }
+  }
+  // try with `except`. The error is at t, the one that was handled before at t + 1. z: labels, w: the handler that is next, u: the label after a handler
+  proc gen_try() {
+    let n: u32 = call_x[calls];
+    let t: u32 = call_t[calls];
+    let l: u32 = call_z[calls];
+    let h: u32 = call_w[calls];
+    match call_phase[calls] {
+      0 => { // labels: 0 from here on, 1 to here, 2 an error comes here, 3 after it all
+        four_labels();
+        top = t;
+        take(2);
+        if n_op[n] == 1 { mistake(M_TOKEN); return; }
+        here(call_z[calls]);
+        gen_list(n_a[n], 1);
+      }
+      1 => { here(l + 1); gen_list(n_a[n_c[n]], 2); }
+      2 => {
+        go(l + 3);
+        here(l + 2);
+        emit_4(I_CATCH, t, 0, 0, 0);
+        add_catch(l, l + 1, l + 2, t);
+        call_w[calls] = n_b[n];
+        phase(3);
+      }
+      3 => {
+        top = t + 2;
+        if h == 0 {
+          emit_4(I_CAUGHT, t + 1, 0, 0, 0);
+          emit_4(I_THROW, t, 0, 3, 0);
+          here(l + 3);
+          end_rule();
+          return;
+        }
+        line_now = n_at[h];
+        new_label();
+        call_u[calls] = label;
+        new_label();
+        new_label();
+        new_label();
+        if n_a[h] != 0 { gen(n_a[h], ANY, 4); return; }
+        phase(5);
+      }
+      4 => { jump(I_UNLESS_ERROR, t, res, 0, call_u[calls]); phase(5); }
+      5 => { // labels from u on: 0 the next handler, 1 from here on, 2 to here, 3 an error in it
+        if n_b[h] != 0 { store_to(n_b[h], t); }
+        here(call_u[calls] + 1);
+        push_way(K_HANDLER, t + 1, n_b[h]);
+        gen_list(n_c[h], 6);
+      }
+      _ => {
+        let u: u32 = call_u[calls];
+        pop_way();
+        here(u + 2);
+        emit_4(I_CAUGHT, t + 1, 0, 0, 0);
+        if n_b[h] != 0 { delete_name(n_b[h], 0); }
+        go(l + 3);
+        here(u + 3);
+        emit_4(I_CAUGHT, t + 1, 0, 0, 0);
+        if n_b[h] != 0 { delete_name(n_b[h], 0); }
+        emit_4(I_THROW, t, 0, 3, 0);
+        add_catch(u + 1, u + 2, u + 3, t);
+        here(u);
+        call_w[calls] = n_next[h];
+        phase(3);
+      }
+    }
+  }
+
+  // ----- match
+
+  proc gen_match() { // the value is at t. z: the case that is next, w: the label after it, u: that after all
+    let n: u32 = call_x[calls];
+    let t: u32 = call_t[calls];
+    let c: u32 = call_z[calls];
+    match call_phase[calls] {
+      0 => { new_label(); call_u[calls] = label; call_z[calls] = n_b[n]; take(1); gen(n_a[n], t, 1); }
+      1 => {
+        top = t + 1;
+        if c == 0 { here(call_u[calls]); end_rule(); return; }
+        line_now = n_at[c];
+        new_label();
+        call_w[calls] = label;
+        gen_pattern(n_a[c], t, label, 2);
+      }
+      2 => { if n_b[c] == 0 { phase(3); } else { gen_if(n_b[c], call_w[calls], 0, 3); } }
+      3 => { gen_list(n_c[c], 4); }
+      _ => { go(call_u[calls]); here(call_w[calls]); call_z[calls] = n_next[c]; phase(1); }
+    }
+  }
+  // Pattern x for what is at y; to label z if it is none. w: the pattern that is next, v: a number, u: a label
+  proc gen_a_pattern() {
+    let n: u32 = call_x[calls];
+    let y: u32 = call_y[calls];
+    let l: u32 = call_z[calls];
+    let t: u32 = call_t[calls];
+    let w: u32 = call_w[calls];
+    let p: u8 = call_phase[calls];
+    match n_kind[n] {
+      N_EQUALS | N_IS => {
+        if p == 0 { gen(n_a[n], ANY, 1); return; }
+        jump(I_COMPARE, y, res, zext(n_kind[n] == N_IS ? O_IS : O_EQ, 32), l);
+        end_rule();
+      }
+      N_ANY => { if n_a[n] != 0 { store_to(n_a[n], y); } end_rule(); }
+      N_AS => { if p == 0 { gen_pattern(n_a[n], y, l, 1); return; } if n_b[n] != 0 { store_to(n_b[n], y); } end_rule(); }
+      N_EITHER => {
+        if p == 0 { new_label(); call_u[calls] = label; call_w[calls] = n_a[n]; phase(1); return; }
+        if p == 2 { go(call_u[calls]); here(call_v[calls]); phase(1); }
+        if p == 3 { here(call_u[calls]); end_rule(); return; }
+        call_w[calls] = n_next[w];
+        if n_next[w] == 0 { gen_pattern(w, y, l, 3); return; }
+        new_label();
+        call_v[calls] = label;
+        gen_pattern(w, y, label, 2);
+      }
+      N_SEQUENCE => { // v: how many patterns were there, u: 1 + how many come after the *, once it was there
+        if p == 0 {
+          var count: u32 = 0;
+          var star: u32 = 0;
+          var q: u32 = n_a[n];
+          for i: u32 in 0..2000 { if q != 0 { if n_kind[q] == N_STAR { star = 1; } else { count = count + 1; } q = n_next[q]; } }
+          take(1);
+          emit_4(I_MOVE, t, y, 0, 0);
+          call_y[calls] = t;
+          call_t[calls] = top;
+          jump(I_SEQUENCE, t, 0, count | (star == 1 ? 2048 : 0), l);
+          call_w[calls] = n_a[n];
+          phase(1);
+          return;
+        }
+        top = t;
+        if w == 0 { end_rule(); return; }
+        call_w[calls] = n_next[w];
+        if n_kind[w] == N_STAR {
+          var after: u32 = 0;
+          var q: u32 = n_next[w];
+          for i: u32 in 0..2000 { if q != 0 { after = after + 1; q = n_next[q]; } }
+          call_u[calls] = after + 1;
+          if n_a[w] == 0 { return; }
+          take(7);
+          emit_4(I_MOVE, t + 4, y, 0, 0);
+          load_value(int_of(call_v[calls]), t + 5);
+          load_value(int_of(after), t + 6);
+          help(t, t, 3, H_MIDDLE);
+          store_to(n_a[w], t);
+          return;
+        }
+        take(1);
+        if call_u[calls] != 0 { call_u[calls] = call_u[calls] - 1; emit_4(I_INDEX, t, y, call_u[calls] - 1, 1); }
+        else { emit_4(I_INDEX, t, y, call_v[calls], 0); call_v[calls] = call_v[calls] + 1; }
+        gen_pattern(w, t, l, 1);
+      }
+      N_MAPPING => { // v: how many keys there were. They are at t, t + 1 ..
+        match p {
+          0 => {
+            take(5);
+            emit_4(I_MOVE, t + 4, y, 0, 0);
+            help(t, t, 1, H_IS_MAPPING);
+            jump(I_UNLESS, t, 0, 0, l);
+            call_w[calls] = n_a[n];
+            phase(1);
+          }
+          1 => {
+            top = t + call_v[calls];
+            if w == 0 {
+              if n_b[n] != 0 {
+                let k: u32 = top;
+                take(6);
+                emit_4(I_TUPLE, k + 5, t, call_v[calls], 0);
+                emit_4(I_MOVE, k + 4, y, 0, 0);
+                help(k, k, 2, H_WITHOUT);
+                store_to(n_b[n], k);
+              }
+              end_rule();
+              return;
+            }
+            take(1);
+            call_v[calls] = call_v[calls] + 1;
+            gen(n_a[w], top - 1, 2);
+          }
+          _ => {
+            let k: u32 = t + call_v[calls];
+            top = k;
+            take(6);
+            emit_4(I_MOVE, k + 4, y, 0, 0);
+            emit_4(I_MOVE, k + 5, k - 1, 0, 0);
+            help(k, k, 2, H_VALUE_OF_KEY);
+            jump(I_COMPARE_K, k, 0, zext(O_IS, 32) | 256, l);
+            emit(GONE);
+            call_w[calls] = n_next[w];
+            top = k + 1;
+            gen_pattern(n_b[w], k, l, 1);
+          }
+        }
+      }
+      _ => { // N_OBJECT. v: how many patterns were there; the class is at t
+        match p {
+          0 => { take(1); gen(n_a[n], t, 1); }
+          1 => {
+            top = t + 1;
+            take(6);
+            emit_4(I_MOVE, t + 5, y, 0, 0);
+            emit_4(I_MOVE, t + 6, t, 0, 0);
+            help(t + 1, t + 1, 2, H_IS_ONE_OF);
+            jump(I_UNLESS, t + 1, 0, 0, l);
+            call_w[calls] = n_b[n];
+            call_u[calls] = 0;
+            phase(2);
+          }
+          _ => {
+            top = t + 1;
+            if w == 0 {
+              if call_u[calls] == 1 { end_rule(); return; }
+              call_u[calls] = 1;
+              call_w[calls] = n_c[n];
+              return;
+            }
+            take(7);
+            emit_4(I_MOVE, t + 5, y, 0, 0);
+            emit_4(I_MOVE, t + 6, t, 0, 0);
+            if call_u[calls] == 1 { emit_n(I_STRING, t + 7, 0, n_a[w]); }
+            else { load_value(int_of(call_v[calls]), t + 7); call_v[calls] = call_v[calls] + 1; }
+            help(t + 1, t + 1, 3, H_PART);
+            jump(I_COMPARE_K, t + 1, 0, zext(O_IS, 32) | 256, l);
+            emit(GONE);
+            call_w[calls] = n_next[w];
+            top = t + 2;
+            gen_pattern(call_u[calls] == 1 ? n_b[w] : w, t + 1, l, 2);
+          }
+        }
+      }
+    }
+  }
+}

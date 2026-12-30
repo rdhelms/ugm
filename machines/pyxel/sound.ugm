@@ -1,0 +1,636 @@
+// Pyxel's sounds. A channel plays a list of Sounds. The library turns each into commands, which a channel carries out one after another and
+// which give its voice notes; the voice makes of them steps of the level, at any of 1,789,773 clocks in a second. The steps of all voices
+// become the 22,050 samples in a second. The original leaves the last part to the library blip_buf; here it has its own form, so that single
+// samples differ slightly.
+//
+// Commands are words of 64 bits: what it is (7..0), a number a (31..8) and one b (63..32), often a binary32. A further word has one for
+// those marked with +. Durations are in ticks of the tempo.
+//   0 the end          1 the tempo: b clocks in a tick          2 how much of a note sounds: b          3 the Tone a
+//   4 the volume b     5, 6 how many halftones the notes are higher: b, and b more
+//   7 envelope a, 0 for none     8 + envelope a is: from b on; then how many parts, and for each its duration (31..0) and level (63..32)
+//   9 vibrato a, 0 for none      10 + vibrato a is: b deep; the delay (31..0) and the duration (63..32)
+//   11 glide a, 0 for none       12 + glide a is: from b; the duration (31..0), whether b counts (32) and whether the duration does (33)
+//   13 + the note a    14 + silence     15 a part that is repeated starts     16 and ends: b times in all, 0 for ever
+//   17 the commands from word a on, b times
+
+extend pyxel {
+  const CHANNELS: u32 = 53;      // in `kept`: the list of the Channels,
+  const TONES: u32 = 54;         // and that of the Tones
+  const VOICES: u32 = 8;         // the channels after these are silent
+  const CLOCKS: u32 = 1789773;
+  const FADE: u32 = 1431;        // clocks in which a note begins and ends: 0.8 ms
+  const CONTROL: u32 = 29829;    // clocks after which the Tone is looked at again: a 60th of a second
+  const EVER: u64 = 0xFFFFFFFFFFFFFFFF;
+
+  // A Channel's values: a list of its Sounds; the commands that it carries out; the Sounds that go on after them, or None; and a list of its gain
+  // and its detune. A Sound's: its commands; and the samples of a recording, or None. A Tone's: a list of the numbers of its wave; and a list of
+  // its mode, how many bits those have, and its gain.
+  fn channel(v: u3) -> u32 { return other_at(item(kept[CHANNELS], zext(v, 32))); }
+  fn other_at(v: u64) -> u32 { return v[63:48] == python.OBJ && heap[v[31:0]][63:56] == python.OTHER ? v[31:0] : 0; }
+  fn sound(v: u3) -> u32 { return other_at(item(heap[channel(v) + 2], playing[v])); }
+  fn sounds_n(v: u3) -> u32 { return length(heap[channel(v) + 2][31:0]); }
+  fn command(v: u3, i: u32) -> u64 {
+    let b: u32 = heap[channel(v) + 3][31:0];
+    return i < length(b) >> 3 ? heap[heap[b + 2][63:32] + 1 + i] : 0;
+  }
+  fn recording(v: u3) -> u64 { let s: u32 = sound(v); return s == 0 ? python.NONE : heap[s + 3]; }
+  fn recording_n(v: u3) -> u32 { let r: u64 = recording(v); return r[63:48] == python.OBJ ? length(r[31:0]) >> 1 : 0; }
+
+  // ----- the channels
+
+  mem on: u1[VOICES];
+  mem loops: u1[VOICES];
+  mem goes_on: u1[VOICES];       // another list of Sounds goes on after this one,
+  mem then_loops: u1[VOICES];    // and is repeated
+  mem playing: u32[VOICES];      // which of the Sounds
+  mem records: u1[VOICES];       // it is a recording,
+  mem record_at: u32[VOICES];    // and this is the next sample
+  mem note_left: u64[VOICES];    // clocks, up to the next command
+  mem sound_clocks: u64[VOICES];
+  mem all_clocks: u64[VOICES];
+  mem loop_from: u64[VOICES];
+  // What the program starts between two frames starts at one time: when it waits for the next frame, or a 60th of a second later.
+  mem starts_with: u1[VOICES];
+  reg starts_from: u64;
+  proc let_go() { for v: u32 in 0..VOICES { starts_with[v] = 0; } }
+  mem ahead: u64[VOICES];        // clocks that pass at once, unheard, because it starts further on
+  mem at_command: u32[VOICES];
+  mem tempo: u32[VOICES];
+  mem gate: u32[VOICES];
+  mem volume: u32[VOICES];
+  mem higher: u32[VOICES];
+  mem higher_more: u32[VOICES];
+  mem last_note: u32[VOICES];
+  mem has_last: u1[VOICES];
+  mem glide_open: u1[VOICES];    // the next note says what the glide does not
+  mem glide_said: u2[VOICES];
+  const DEEP: u32 = 16;          // parts that are repeated inside each other
+  mem part_n: u32[VOICES];
+  mem part_at: u32[VOICES * DEEP];
+  mem part_times: u32[VOICES * DEEP];
+  mem part_clock: u64[VOICES * DEEP];
+  mem frame_n: u32[VOICES];
+  mem frame_at: u32[VOICES * DEEP];
+  mem frame_body: u32[VOICES * DEEP];
+  mem frame_times: u32[VOICES * DEEP];
+  mem frame_clock: u64[VOICES * DEEP];
+  // What the numbers of envelopes, vibratos and glides stand for: the first SLOTS that a channel meets.
+  const SLOTS: u32 = 16;
+  const PARTS: u32 = 32;
+  mem env_id: u32[VOICES * SLOTS];
+  mem env_n: u32[VOICES * SLOTS];
+  mem env_tick: u32[VOICES * SLOTS * PARTS];
+  mem env_level: u32[VOICES * SLOTS * PARTS];
+  mem env_slope: u32[VOICES * SLOTS * PARTS];
+  mem vib_id: u32[VOICES * SLOTS];
+  mem vib_times: u64[VOICES * SLOTS];
+  mem vib_deep: u32[VOICES * SLOTS];
+  mem gli_id: u32[VOICES * SLOTS];
+  mem gli_time: u64[VOICES * SLOTS];
+  mem gli_from: u32[VOICES * SLOTS];
+
+  proc be_silent(v: u3) {        // a note ends early
+    if hold_left[v] > zext(FADE, 64) { hold_left[v] = zext(FADE, 64); }
+    step_left[v] = step_clocks[v];
+    carried[v] = 0;
+  }
+  proc see_recording(v: u3) { records[v] = recording(v)[63:48] == python.OBJ; }
+  // The list of Sounds in the channel starts, `clocks` further on. `repeats` and `goes` say whether it is repeated, and whether another goes on after it.
+  proc begin(v: u3, clocks: u64, repeats: u1, goes: u1) {
+    loop_from[v] = all_clocks[v];
+    on[v] = 1;
+    loops[v] = repeats;
+    goes_on[v] = goes;
+    playing[v] = 0;
+    note_left[v] = 0;
+    sound_clocks[v] = 0;
+    at_command[v] = 0;
+    frame_n[v] = 0;
+    has_last[v] = 0;
+    record_at[v] = 0;
+    played[v] = 0;
+    see_recording(v);
+    if records[v] == 1 { be_silent(v); }
+    ahead[v] = clocks;
+  }
+  proc end_sound(v: u3) {        // the next one's turn
+    playing[v] = playing[v] + 1;
+    sound_clocks[v] = 0;
+    record_at[v] = 0;
+    if playing[v] >= sounds_n(v) {
+      if loops[v] == 1 && all_clocks[v] != loop_from[v] {
+        loop_from[v] = all_clocks[v];
+        playing[v] = 0;
+      } else if goes_on[v] == 1 {
+        let p: u32 = channel(v);
+        heap[p + 2] = heap[p + 4];
+        heap[p + 4] = python.NONE;
+        begin(v, all_clocks[v], then_loops[v], 0);
+        all_clocks[v] = 0;
+        loop_from[v] = 0;
+        return;
+      } else {
+        on[v] = 0;
+        records[v] = 0;
+        return;
+      }
+    }
+    see_recording(v);
+  }
+  proc find_note(v: u3) {        // so that a note, a silence or a recording is there, if the channel is on
+    for i: u32 in 0..256 {
+      if on[v] == 0 { return; }
+      if channel(v) == 0 || sound(v) == 0 { on[v] = 0; return; }
+      if records[v] == 1 { if record_at[v] < recording_n(v) { return; } }
+      else {
+        if note_left[v] != 0 { return; }
+        at_command[v] = 0;
+        part_n[v] = 0;
+        frame_n[v] = 0;
+        heap[channel(v) + 3] = heap[sound(v) + 2];
+        next_note(v);
+        if note_left[v] != 0 || on[v] == 0 { return; }
+      }
+      end_sound(v);
+      if ahead[v] != 0 { return; }
+    }
+  }
+  proc next_note(v: u3) { for i: u32 in 0..65536 { going = 0; carry_out(v); if going == 0 { return; } } }
+  reg going: u1;                 // after this command comes another one
+  proc carry_out(v: u3) {
+    let i: u32 = at_command[v];
+    let w: u64 = command(v, i);
+    let more: u64 = command(v, i + 1);
+    let a: u32 = zext(w[31:8], 32);
+    let b: u32 = w[63:32];
+    let f: u32 = zext(v, 32) * DEEP + frame_n[v] - 1;
+    let r: u32 = zext(v, 32) * DEEP + part_n[v] - 1;
+    if w[7:0] == 0 {
+      if frame_n[v] == 0 { return; }
+      let went: u1 = sound_clocks[v] != frame_clock[f];
+      if went == 0 && frame_times[f] == 0 { frame_n[v] = 0; return; }
+      if went == 1 && frame_times[f] != 1 {
+        if frame_times[f] != 0 { frame_times[f] = frame_times[f] - 1; }
+        frame_clock[f] = sound_clocks[v];
+        at_command[v] = frame_body[f];
+      } else {
+        at_command[v] = frame_at[f];
+        frame_n[v] = frame_n[v] - 1;
+      }
+      going = 1;
+      return;
+    }
+    at_command[v] = i + (w[7:0] == 10 || w[7:0] == 12 || w[7:0] == 13 || w[7:0] == 14 ? 2 : (w[7:0] == 8 ? 2 + more[31:0] : 1));
+    going = 1;
+    match w[7:0] {
+      1 => { tempo[v] = b; }
+      2 => { gate[v] = b; }
+      3 => { tone[v] = a; see_tone(v); }
+      4 => { volume[v] = b; }
+      5 => { higher[v] = b; }
+      6 => { higher_more[v] = b; }
+      7 => { find_slot(v, a, 0); if slot != NO_SLOT { env[v] = slot; env_at[v] = 0; } env_on[v] = slot != NO_SLOT; }
+      8 => { find_slot(v, a, 0); if slot == NO_SLOT { new_slot(v, a, 0); } take_envelope(v, slot, i + 2, b, more[31:0]); env[v] = slot; env_at[v] = 0; env_on[v] = 1; }
+      9 => { find_slot(v, a, 1); if slot != NO_SLOT { vib[v] = slot; } vib_on[v] = slot != NO_SLOT; }
+      10 => { find_slot(v, a, 1); if slot == NO_SLOT { new_slot(v, a, 1); } vib_times[slot] = more; vib_deep[slot] = b; vib[v] = slot; vib_on[v] = 1; }
+      11 => { find_slot(v, a, 2); if slot != NO_SLOT { use_glide(v); } else { glide_open[v] = 0; gli_on[v] = 0; } }
+      12 => { find_slot(v, a, 2); if slot == NO_SLOT { new_slot(v, a, 2); } gli_time[slot] = more; gli_from[slot] = b; use_glide(v); }
+      13 => { going = 0; start_note(v, a, more); }
+      14 => { going = 0; note_left[v] = clocks_of(v, more); }
+      15 => { if part_n[v] < DEEP { part_n[v] = part_n[v] + 1; part_at[r + 1] = i + 1; part_times[r + 1] = 0; part_clock[r + 1] = sound_clocks[v]; } }
+      16 => {
+        if part_n[v] == 0 { return; }
+        if sound_clocks[v] == part_clock[r] {
+          if b == 0 { at_command[v] = 0x00FFFFFF; part_n[v] = 0; } else { part_n[v] = part_n[v] - 1; }
+        } else if b == 0 || part_times[r] + 1 < b {
+          part_times[r] = part_times[r] + 1;
+          part_clock[r] = sound_clocks[v];
+          at_command[v] = part_at[r];
+        } else { part_n[v] = part_n[v] - 1; }
+      }
+      17 => {
+        if frame_n[v] < DEEP {
+          frame_n[v] = frame_n[v] + 1;
+          frame_at[f + 1] = i + 1;
+          frame_body[f + 1] = a;
+          frame_times[f + 1] = b;
+          frame_clock[f + 1] = sound_clocks[v];
+          at_command[v] = a;
+        }
+      }
+      _ => { }
+    }
+  }
+  fn clocks_of(v: u3, n: u64) -> u64 { return n[63:32] != 0 ? EVER : zext(n[31:0], 64) * zext(tempo[v], 64); }
+
+  const NO_SLOT: u32 = 0xFFFFFFFF;
+  reg slot: u32;
+  fn id_at(kind: u2, i: u32) -> u32 { return kind == 0 ? env_id[i] : (kind == 1 ? vib_id[i] : gli_id[i]); }
+  proc find_slot(v: u3, id: u32, kind: u2) {
+    slot = NO_SLOT;
+    for i: u32 in 0..SLOTS { if id != 0 && id_at(kind, zext(v, 32) * SLOTS + i) == id { slot = zext(v, 32) * SLOTS + i; return; } }
+  }
+  proc new_slot(v: u3, id: u32, kind: u2) {
+    slot = zext(v, 32) * SLOTS + SLOTS - 1;
+    for i: u32 in 0..SLOTS { if id_at(kind, zext(v, 32) * SLOTS + i) == 0 { slot = zext(v, 32) * SLOTS + i; take_slot(id, kind); return; } }
+    take_slot(id, kind);
+  }
+  proc take_slot(id: u32, kind: u2) { if kind == 0 { env_id[slot] = id; } else if kind == 1 { vib_id[slot] = id; } else { gli_id[slot] = id; } }
+  proc take_envelope(v: u3, s: u32, i: u32, from_level: u32, n: u32) {
+    var ticks_: u64 = 0;
+    var from_: u32 = from_level;
+    for k: u32 in 0..PARTS {
+      let at: u32 = s * PARTS + k;
+      env_tick[at] = f32_from_int(0, ticks_);
+      env_level[at] = from_;
+      env_slope[at] = 0;
+      env_n[s] = k + 1;
+      if k >= n { return; }
+      let w: u64 = command(v, i + k);
+      if w[31:0] != 0 { env_slope[at] = f32_div(f32_sub(w[63:32], from_), f32_from_int(0, zext(w[31:0], 64))); }
+      ticks_ = ticks_ + zext(w[31:0], 64);
+      from_ = w[63:32];
+    }
+  }
+  proc set_glide(v: u3, from_: u32, ticks_: u64) {
+    gli_start[v] = from_;
+    gli_ticks[v] = ticks_;
+    gli_slope[v] = ticks_ == 0 ? 0 : f32_div(f32_neg(from_), f32_from_int(0, ticks_));
+  }
+  proc use_glide(v: u3) {
+    glide_said[v] = gli_time[slot][33:32];
+    glide_open[v] = gli_time[slot][33:32] != 3;
+    glide_slot[v] = slot;
+    if gli_time[slot][33:32] == 3 { set_glide(v, gli_from[slot], zext(gli_time[slot][31:0], 64)); }
+    gli_on[v] = 1;
+  }
+  mem glide_slot: u32[VOICES];
+  proc start_note(v: u3, note: u32, n: u64) {
+    let settings: u64 = heap[channel(v) + 5];
+    let detune: u32 = f32_div(single_of(item(settings, 1)), 0x42C80000);
+    let pitch: u32 = f32_add(f32_add(f32_add(single(note), higher[v]), higher_more[v]), detune);
+    note_left[v] = clocks_of(v, n);
+    if glide_open[v] == 1 {
+      let s: u32 = glide_slot[v];
+      set_glide(v, glide_said[v][0] == 1 ? gli_from[s] : f32_sub(has_last[v] == 1 ? last_note[v] : pitch, pitch), glide_said[v][1] == 1 ? zext(gli_time[s][31:0], 64) : n);
+    }
+    let sounds_for: u64 = f64_whole(f64_add(f64_mul(f64_from_int(0, note_left[v]), f64_from_f32(gate[v])), 0x3FE0000000000000), 1);
+    play_note(v, pitch, f32_mul(single_of(item(settings, 0)), volume[v]), note_left[v] == EVER ? EVER : f64_int(sounds_for));
+    last_note[v] = pitch;
+    has_last[v] = 1;
+  }
+
+  // ----- the voices
+
+  mem tone: u32[VOICES];
+  mem mode: u2[VOICES];          // 1, 2: noise of a short or a long period; 0 a wave
+  mem wave_at: u32[VOICES];
+  mem noise_bits: u15[VOICES];
+  mem noise_mode: u2[VOICES];    // what noise_bits are of
+  mem sample: u32[VOICES];
+  mem env: u32[VOICES];
+  mem env_at: u32[VOICES];
+  mem env_on: u1[VOICES];
+  mem vib: u32[VOICES];
+  mem vib_on: u1[VOICES];
+  mem vib_factor: u32[VOICES];
+  mem gli_start: u32[VOICES];
+  mem gli_slope: u32[VOICES];
+  mem gli_ticks: u64[VOICES];
+  mem gli_on: u1[VOICES];
+  mem gli_factor: u32[VOICES];
+  mem frequency: u32[VOICES];
+  mem loud: u32[VOICES];         // the channel's gain times the volume,
+  mem louder: u32[VOICES];       // and times the Tone's
+  mem hold_left: u64[VOICES];    // clocks that the note still sounds
+  mem hold_at: u64[VOICES];      // and has sounded
+  mem played: u64[VOICES];       // ticks since the channel started, as binary64
+  mem next_tick: u64[VOICES];
+  mem next_gain: u64[VOICES];
+  mem step_clocks: u32[VOICES];  // clocks that a sample of the wave lasts
+  mem step_left: u32[VOICES];
+  mem carried: u32[VOICES];
+  mem control_at: u32[VOICES];
+  mem level_now: u32[VOICES];
+  mem gain_now: u32[VOICES];
+  mem gain_start: u32[VOICES];
+  mem gain_end: u32[VOICES];
+  mem has_start: u1[VOICES];
+  mem has_end: u1[VOICES];
+
+  fn tone_of(v: u3) -> u32 { let t: u32 = other_at(item(kept[TONES], tone[v])); return t != 0 ? t : other_at(item(kept[TONES], 0)); }
+  fn wave_n(v: u3) -> u32 { return length(heap[tone_of(v) + 2][31:0]); }
+  proc find_sample(v: u3) {
+    if mode[v] != 0 { sample[v] = noise_bits[v][0] == 0 ? 32767 : 0 - 32767; return; }
+    let settings: u64 = heap[tone_of(v) + 3];
+    let bits: u32 = item(settings, 1)[31:0];
+    if tone_of(v) == 0 || wave_n(v) == 0 || bits == 0 || bits > 16 { sample[v] = 0; return; }
+    let largest: u32 = (1 << bits) - 1;
+    let n: u32 = item(heap[tone_of(v) + 2], wave_at[v])[31:0];
+    sample[v] = nearest(f32_mul(f32_sub(f32_mul(f32_div(single(n > largest ? largest : n), single(largest)), 0x40000000), 0x3F800000), 0x46FFFE00));
+  }
+  proc see_tone(v: u3) {
+    let t: u32 = tone_of(v);
+    if t == 0 { return; }
+    let settings: u64 = heap[t + 3];
+    let m: u2 = item(settings, 0)[1:0];
+    mode[v] = m;
+    if m == 0 { if wave_at[v] >= wave_n(v) { wave_at[v] = 0; } noise_mode[v] = 0; }
+    else if noise_mode[v] != m { noise_mode[v] = m; noise_bits[v] = m == 1 ? 0x0201 : 0x7001; }
+    find_sample(v);
+    louder[v] = f32_mul(loud[v], single_of(item(settings, 2)));
+  }
+  proc next_sample(v: u3) {
+    if mode[v] == 0 { let n: u32 = wave_n(v); wave_at[v] = wave_at[v] + 1 >= n ? 0 : wave_at[v] + 1; }
+    else {
+      let b: u15 = noise_bits[v];
+      noise_bits[v] = cat(b[0] ^ (mode[v] == 1 ? b[6] : b[1]), b[14:1]);
+    }
+    find_sample(v);
+  }
+  fn power_of_2(x: u32) -> u32 { return f32_from_f64(f64_pow(0x4000000000000000, f64_from_f32(x))); }
+  // 2^(halftones / 12), as the original has it: between two of the 64 steps of a halftone on a straight line.
+  fn factor(halftones: u32) -> u32 {
+    if f32_lt(halftones, 0xC2C00000) == 1 || f32_lt(0x42C00000, halftones) == 1 { return power_of_2(f32_div(halftones, 0x41400000)); }
+    let i: u32 = f32_mul(f32_add(halftones, 0x42C00000), 0x42800000);
+    let l: u32 = f32_whole(i, 1);
+    let part: u32 = f32_sub(i, l);
+    let a: u32 = power_of_2(f32_div(f32_add(0xC2C00000, f32_div(l, 0x42800000)), 0x41400000));
+    if part == 0 { return a; }
+    let b: u32 = power_of_2(f32_div(f32_add(0xC2C00000, f32_div(f32_add(l, 0x3F800000), 0x42800000)), 0x41400000));
+    return f32_add(a, f32_mul(f32_sub(b, a), part));
+  }
+  proc play_note(v: u3, pitch: u32, how_loud: u32, clocks: u64) {
+    let was: u32 = step_clocks[v];
+    let was_left: u32 = step_left[v];
+    frequency[v] = f32_mul(0x43DC0000, power_of_2(f32_div(f32_sub(pitch, 0x428A0000), 0x41400000)));
+    loud[v] = how_loud;
+    hold_left[v] = clocks > EVER - zext(FADE, 64) ? EVER : clocks + zext(FADE, 64);
+    hold_at[v] = 0;
+    next_tick[v] = zext(tempo[v], 64);
+    next_gain[v] = zext(FADE, 64);
+    carried[v] = 0;
+    has_start[v] = 0;
+    has_end[v] = 0;
+    env_at[v] = 0;
+    see_factors(v);
+    see_steps(v);
+    step_left[v] = in_proportion(was_left, was, step_clocks[v]);
+  }
+  fn in_proportion(left_: u32, was: u32, now_: u32) -> u32 {
+    if left_ == 0 || was == 0 { return now_; }
+    let n: u64 = (zext(left_, 64) * zext(now_, 64) + zext(was, 64) - 1) / zext(was, 64);
+    return n == 0 ? 1 : n[31:0];
+  }
+  proc see_factors(v: u3) {
+    let note_ticks: u64 = hold_at[v] / zext(tempo[v] == 0 ? 1 : tempo[v], 64);
+    vib_factor[v] = 0x3F800000;
+    if vib_on[v] == 1 {
+      let delay: u32 = vib_times[vib[v]][31:0];
+      let period: u32 = vib_times[vib[v]][63:32];
+      let t: u64 = delay == 0 ? played[v] : f64_sub(f64_from_int(0, note_ticks), f64_from_int(0, zext(delay, 64)));
+      if t[63] == 0 {
+        let phase: u64 = f64_add(period == 0 ? 0 : f64_mul(t, f64_div(ONE_64, f64_from_int(0, zext(period, 64)))), 0x3FD0000000000000);
+        let swing: u64 = f64_sub(ONE_64, f64_mul(0x4010000000000000, f64_abs(f64_sub(f64_sub(phase, f64_whole(phase, 1)), 0x3FE0000000000000))));
+        vib_factor[v] = factor(f32_mul(f32_from_f64(swing), vib_deep[vib[v]]));
+      }
+    }
+    gli_factor[v] = 0x3F800000;
+    if gli_on[v] == 1 && f32_lt(f32_from_int(0, note_ticks), f32_from_int(0, gli_ticks[v])) == 1 {
+      gli_factor[v] = factor(f32_add(gli_start[v], f32_mul(gli_slope[v], f32_from_int(0, note_ticks))));
+    }
+  }
+  proc see_steps(v: u3) {
+    see_tone(v);
+    let f: u32 = f32_mul(f32_mul(frequency[v], vib_factor[v]), gli_factor[v]);
+    let n: u32 = nearest(f32_div(f32_div(single(CLOCKS), f), single(mode[v] != 0 || wave_n(v) == 0 ? 1 : wave_n(v))));
+    step_clocks[v] = n[31] == 1 || n == 0 ? 1 : n;
+  }
+  fn to_target(v: u3, target: u64) -> u32 { let d: u64 = target - hold_at[v]; return target <= hold_at[v] || d[63:32] != 0 ? 0xFFFFFFFF : d[31:0]; }
+  fn lower(a: u32, b: u32) -> u32 { return a < b ? a : b; }
+  // Clocks until something of the voice changes.
+  fn to_change(v: u3) -> u32 {
+    let gain: u32 = hold_at[v] < zext(FADE, 64) || env_on[v] == 1 || vib_on[v] == 1 || gli_on[v] == 1 ? to_target(v, next_gain[v]) : 0xFFFFFFFF;
+    return lower(lower(step_left[v], hold_left[v][63:32] != 0 ? 0xFFFFFFFF : hold_left[v][31:0]), lower(gain, CONTROL - control_at[v]));
+  }
+  proc pass(v: u3, n: u32, whole_: u1) {
+    let was: u32 = step_clocks[v];
+    hold_left[v] = hold_left[v] < zext(n, 64) ? 0 : hold_left[v] - zext(n, 64);
+    hold_at[v] = hold_at[v] + zext(n, 64);
+    played[v] = f64_add(played[v], f64_div(f64_from_int(0, zext(n, 64)), f64_from_int(0, zext(tempo[v], 64))));
+    step_left[v] = step_left[v] - n;
+    let ended: u1 = step_left[v] == 0;
+    if ended == 1 && hold_left[v] != 0 { next_sample(v); }
+    if hold_at[v] >= next_gain[v] { next_gain[v] = (hold_at[v] / zext(FADE, 64) + 1) * zext(FADE, 64); }
+    if whole_ == 1 && hold_at[v] >= next_tick[v] {
+      next_tick[v] = (hold_at[v] / zext(tempo[v], 64) + 1) * zext(tempo[v], 64);
+      see_factors(v);
+      see_steps(v);
+    }
+    if control_at[v] + n >= CONTROL { control_at[v] = (control_at[v] + n - CONTROL) % CONTROL; see_steps(v); }
+    else { control_at[v] = control_at[v] + n; }
+    if hold_left[v] == 0 { step_left[v] = 0; }
+    else if ended == 1 { step_left[v] = step_clocks[v]; }
+    else if step_clocks[v] != was { step_left[v] = in_proportion(step_left[v], was, step_clocks[v]); }
+  }
+  // The gain now, in 16,384ths.
+  fn envelope(v: u3) -> u32 {
+    if env_on[v] == 0 { return 0x3F800000; }
+    let at: u32 = env[v] * PARTS + env_at[v];
+    return f32_add(env_level[at], f32_mul(env_slope[at], f32_sub(envelope_ticks(v), env_tick[at])));
+  }
+  fn envelope_ticks(v: u3) -> u32 { return f32_mul(f32_from_int(0, hold_at[v]), f32_div(0x3F800000, single(tempo[v]))); }
+  proc see_envelope(v: u3) {
+    for i: u32 in 0..PARTS {
+      if env_on[v] == 0 || env_at[v] + 1 >= env_n[env[v]] || f32_lt(envelope_ticks(v), env_tick[env[v] * PARTS + env_at[v] + 1]) == 1 { return; }
+      env_at[v] = env_at[v] + 1;
+    }
+  }
+  fn over_fade(a: u64) -> u32 { return a[63] == 1 ? 0 - ((0 - a) / zext(FADE, 64))[31:0] : (a / zext(FADE, 64))[31:0]; }
+  proc find_gain(v: u3) {
+    see_envelope(v);
+    let g: u32 = nearest(f32_mul(f32_mul(envelope(v), louder[v]), 0x46800000));
+    let e: u64 = hold_at[v];
+    if e < zext(FADE, 64) && hold_left[v] >= zext(FADE, 64) {
+      if has_start[v] == 0 { has_start[v] = 1; gain_start[v] = gain_now[v]; }
+      gain_now[v] = over_fade(sext(gain_start[v], 64) * (zext(FADE, 64) - e) + sext(g, 64) * e + zext(FADE / 2, 64));
+    } else if hold_left[v] > zext(FADE, 64) { gain_now[v] = g; }
+    else {
+      if has_end[v] == 0 { has_end[v] = 1; gain_end[v] = gain_now[v]; }
+      gain_now[v] = over_fade(sext(gain_end[v], 64) * hold_left[v] + zext(FADE / 2, 64));
+    }
+  }
+  fn amplitude(s: u32, g: u32) -> u32 {
+    let p: u64 = sext(s, 64) * sext(g, 64);
+    return p[63] == 1 ? 0 - ((0 - p + 8192) >> 14)[31:0] : ((p + 8192) >> 14)[31:0];
+  }
+  // n clocks of the voice, from clock `at` of this sample on.
+  proc speak(v: u3, at: u32, n: u32) {
+    var gone: u32 = 0;
+    for i: u32 in 0..4096 {
+      if gone == n { return; }
+      if carried[v] != 0 {
+        let some: u32 = lower(carried[v], n - gone);
+        pass(v, some, some == carried[v]);
+        carried[v] = carried[v] - some;
+        gone = gone + some;
+      } else if hold_left[v] == 0 {
+        step_to(v, at + gone, 0);
+        gain_now[v] = 0;
+        return;
+      } else {
+        find_gain(v);
+        step_to(v, at + gone, amplitude(sample[v], gain_now[v]));
+        let whole_: u32 = to_change(v);
+        let some: u32 = lower(whole_, n - gone);
+        pass(v, some, some == whole_);
+        gone = gone + some;
+        carried[v] = whole_ - some;
+      }
+    }
+  }
+  // n clocks of the channel.
+  proc play_clocks(v: u3, n: u32) {
+    var gone: u32 = 0;
+    for i: u32 in 0..256 {
+      if gone == n { return; }
+      find_note(v);
+      if on[v] == 0 || records[v] == 1 { speak(v, gone, n - gone); return; }
+      if ahead[v] != 0 && unheard == 0 { return; }
+      let some: u32 = note_left[v] < zext(n - gone, 64) ? note_left[v][31:0] : n - gone;
+      speak(v, gone, some);
+      gone = gone + some;
+      if note_left[v] != EVER { note_left[v] = note_left[v] - zext(some, 64); }
+      sound_clocks[v] = sound_clocks[v] + zext(some, 64);
+      all_clocks[v] = all_clocks[v] + zext(some, 64);
+      if note_left[v] == 0 { next_note(v); }
+      if note_left[v] == 0 && on[v] == 1 { end_sound(v); if ahead[v] != 0 { return; } }
+    }
+  }
+  fn sample_clocks(n: u32) -> u64 { return zext(n, 64) * zext(CLOCKS, 64) / zext(SAMPLES, 64); }
+  proc go_ahead(v: u3) {         // a channel starts further on: this passes unheard
+    if on[v] == 0 { ahead[v] = 0; return; }
+    let left_: u64 = ahead[v];
+    if records[v] == 1 {
+      // Recordings pass whole.
+      let samples: u32 = (left_ * zext(SAMPLES, 64) / zext(CLOCKS, 64))[31:0];
+      let n: u32 = recording_n(v);
+      if samples < n || n == 0 { record_at[v] = samples; sound_clocks[v] = sample_clocks(samples); all_clocks[v] = all_clocks[v] + sound_clocks[v]; ahead[v] = 0; return; }
+      all_clocks[v] = all_clocks[v] + sample_clocks(n);
+      ahead[v] = 0;
+      end_sound(v);
+      if ahead[v] == 0 { ahead[v] = left_ - sample_clocks(n); }
+      return;
+    }
+    let n: u32 = left_ > 4096 ? 4096 : left_[31:0];
+    let before: u64 = all_clocks[v];
+    let list: u64 = heap[channel(v) + 2];
+    unheard = 1;
+    play_clocks(v, n);
+    unheard = 0;
+    if heap[channel(v) + 2] != list { return; }                      // another list starts
+    ahead[v] = all_clocks[v] == before && records[v] == 0 ? 0 : (left_ > all_clocks[v] - before ? left_ - (all_clocks[v] - before) : 0);
+  }
+
+  // ----- the samples: each step of the level becomes a smooth one, of the frequencies that 22,050 samples in a second can have
+
+  const TAPS: u32 = 16;          // samples over which a step goes,
+  const PHASES: u32 = 256;       // from so many places between two samples
+  const KERNEL: u32 = TAPS * PHASES + 1;
+  mem kernel: u32[KERNEL];       // in 32,768ths. The TAPS that a step uses are 32,768 together
+  mem steps: u64[32];            // how much the level grows with this sample and the next ones, in 32,768ths
+  reg steps_at: u5;
+  reg level_sum: u64;
+  reg sounding: u16;
+  reg unheard: u1;
+  reg clock_part: u32;           // of a clock, at the start of this sample, in 22,050ths
+  reg sample_n: u32;             // clocks in this sample
+  proc step_to(v: u3, at: u32, level_: u32) {
+    if unheard == 1 || level_ == level_now[v] { return; }
+    let d: u32 = level_ - level_now[v];
+    level_now[v] = level_;
+    let phase: u32 = ((at + 1) * SAMPLES - clock_part) * PHASES / CLOCKS;
+    for i: u32 in 0..TAPS { let a: u5 = steps_at + i[4:0]; steps[a] = steps[a] + sext(d, 64) * sext(kernel[i * PHASES + PHASES - phase], 64); }
+  }
+  // How much there is of the frequencies 0, 1378, 2756 ... Hz in a step, beside what a step of no length has: measured on the original's sounds.
+  const RESPONSE: u16[9] = [5000, 9535, 8620, 7676, 6745, 5843, 4803, 2611, 491];
+  proc make_kernel(i: u32) {
+    if i < KERNEL {
+      let x: u64 = f64_div(f64_sub(f64_from_int(0, zext(i, 64)), f64_from_int(0, zext(TAPS * PHASES / 2, 64))), f64_from_int(0, zext(TAPS * PHASES / 2, 64)));
+      var sum: u64 = 0;
+      for k: u32 in 0..9 {
+        sum = f64_add(sum, f64_mul(f64_from_int(0, zext(RESPONSE[k], 64)), f64_cos(f64_mul(f64_mul(x, 0x400921FB54442D18), f64_from_int(0, zext(k, 64))))));
+      }
+      kernel[i] = i == TAPS * PHASES ? 0 : nearest(f32_from_f64(f64_mul(sum, 0x3FDA36E2EB1C432D)));       // 32,768 / 80,000
+    } else if i < KERNEL + PHASES {
+      let phase: u32 = i - KERNEL;
+      var rest: u32 = 32768;
+      for k: u32 in 0..TAPS { rest = rest - kernel[k * PHASES + phase]; }
+      kernel[TAPS / 2 * PHASES + phase] = kernel[TAPS / 2 * PHASES + phase] + rest;
+    }
+  }
+  fn in_16(v: u64) -> u64 { return v[63] == 1 ? (v < 0xFFFFFFFFFFFF8000 ? 0xFFFFFFFFFFFF8000 : v) : (v > 32767 ? 32767 : v); }
+  fn shifted_down(v: u64, n: u6) -> u64 { return v[63] == 1 ? ~(~v >> n) : v >> n; }
+  proc play_recording(v: u3) {
+    find_note(v);
+    if on[v] == 0 || records[v] == 0 || ahead[v] != 0 || record_at[v] >= recording_n(v) { return; }
+    let gain: u64 = f64_int(f64_from_f32(f32_mul(single_of(item(heap[channel(v) + 5], 0)), 0x46800000)));
+    let i: u32 = record_at[v] * 2;
+    let p: u32 = recording(v)[31:0];
+    let s: u64 = sext(cat(byte_of(p, i + 1), byte_of(p, i)), 64) * gain;
+    sounding = in_16(sext(sounding, 64) + (s[63] == 1 ? 0 - (0 - s >> 14) : s >> 14))[15:0];
+    record_at[v] = record_at[v] + 1;
+    let clocks: u64 = sample_clocks(record_at[v]);
+    all_clocks[v] = all_clocks[v] + clocks - sound_clocks[v];
+    sound_clocks[v] = clocks;
+    if record_at[v] >= recording_n(v) { end_sound(v); }
+  }
+  proc hear() {
+    if ticks < 65536 { make_kernel(ticks[31:0]); }
+    let t: u32 = zext(ticks[5:0], 32);
+    if t < VOICES {
+      let v: u3 = t[2:0];
+      if ahead[v] == 0 && starts_with[v] == 0 && (on[v] == 1 && records[v] == 0 || hold_left[v] != 0 || carried[v] != 0 || level_now[v] != 0) { play_clocks(v, sample_n); }
+    } else if t < 8 + VOICES {
+      if t == 8 {
+        // Of the level, a 512th is lost with each sample.
+        let s: u64 = shifted_down(level_sum, 15);
+        level_sum = level_sum + steps[steps_at] - (s << 6);
+        steps[steps_at] = 0;
+        steps_at = steps_at + 1;
+        sounding = in_16(s)[15:0];
+        let c: u32 = clock_part + CLOCKS % SAMPLES;
+        sample_n = CLOCKS / SAMPLES + (c >= SAMPLES ? 1 : 0);
+        clock_part = c >= SAMPLES ? c - SAMPLES : c;
+      }
+      if records[(t - 8)[2:0]] == 1 && starts_with[(t - 8)[2:0]] == 0 { play_recording((t - 8)[2:0]); }
+    } else if ahead[t[2:0]] != 0 { go_ahead(t[2:0]); }
+    else if ticks - starts_from >= zext(SECOND / 60, 64) { let_go(); }
+  }
+
+  // ----- what the library asks for
+
+  proc sound_call(f: u8) {
+    let v: u3 = int(0)[2:0];
+    if int(0) >= VOICES { nothing(); return; }
+    match f {
+      64 => {                    // (channel, Sounds, clock from which on, repeated, whether what plays goes on afterwards)
+        let p: u32 = channel(v);
+        if p == 0 { nothing(); return; }
+        let goes: u1 = arg(4) == python.TRUE && on[v];
+        if goes == 0 { all_clocks[v] = 0; heap[p + 4] = python.NONE; }
+        else if goes_on[v] == 0 { heap[p + 4] = heap[p + 2]; then_loops[v] = loops[v]; }
+        heap[p + 2] = arg(1);
+        begin(v, zext(arg(2)[47:0], 64), arg(3) == python.TRUE, goes);
+        starts_with[v] = 1;
+        starts_from = ticks;
+        nothing();
+      }
+      65 => { on[v] = 0; records[v] = 0; ahead[v] = 0; be_silent(v); nothing(); }
+      66 => { if on[v] == 0 { nothing(); } else { give_int(playing[v]); } }
+      68 => { on[v] = 0; records[v] = 0; ahead[v] = 0; nothing(); }     // nothing to play
+      67 => { give_f32(f32_div(f32_from_int(0, sound_clocks[v]), single(CLOCKS))); }
+      _ => { nothing(); }
+    }
+  }
+}

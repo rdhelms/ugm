@@ -1,0 +1,99 @@
+// Recorded sounds: files of Vorbis (Ogg) and MP3 become 22,050 samples in a second for one ear.
+
+extend pyxel {
+  reg layer_task: u1;
+  reg layer_voice: u32;
+  reg xiph_task: u2;
+  reg coded_from: u32;
+  reg coded_limit: u32;
+  reg layer_fresh: u1;
+  reg layer_n: u32;
+  reg layer_rate: u32;
+  mem layer_made: u16[2304];
+  reg xiph_from: u32;
+  reg xiph_ears: u32;
+  reg xiph_rate: u32;
+  reg xiph_n: u32;
+  reg xiph_over: u1;
+  mem xiph_made: u16[8192];
+  inst layer_3: mp3(FROM = BYTES, VOICES = 1, source = bytes, task = layer_task, from = coded_from, limit = coded_limit, voice = layer_voice, fresh = layer_fresh,
+    made = layer_made, made_n = layer_n, rate = layer_rate);
+  inst xiph: vorbis(FROM = BYTES, source = bytes, task = xiph_task, from = xiph_from, limit = coded_limit, ears = xiph_ears, rate = xiph_rate,
+    made = xiph_made, made_n = xiph_n, over = xiph_over);
+
+  reg coded_kind: u2;            // 1 MP3, 2 Vorbis; 0 when all is done
+  reg coded_part: u2;            // 0 the file's beginning, 1 the next samples, 2 they are there
+  reg skip_n: u32;               // samples at the beginning that are not heard,
+  reg left_n: u32;               // and how many are left after them
+  reg both: u32;                // the sample before, of both ears together,
+  reg both_n: u32;              // and how many came before it
+  reg out_whole: u32;            // where the next of the new samples lies between those of the file
+  reg out_part: u32;             // in 22,050ths
+  reg out_n: u32;
+  fn from_made(i: u32) -> u32 {
+    if coded_kind == 1 { return sext(layer_made[i * 2], 32) + sext(layer_made[i * 2 + 1], 32); }
+    return xiph_ears == 1 ? sext(xiph_made[i], 32) << 1 : sext(xiph_made[i * 2], 32) + sext(xiph_made[i * 2 + 1], 32);
+  }
+  proc lay_between(a: u32, b: u32, rate_: u32) {   // the new samples between two of the file
+    for i: u32 in 0..32 {
+      if out_whole + 1 != both_n { return; }
+      let v: u64 = sext(a, 64) * zext(SAMPLES, 64) + (sext(b, 64) - sext(a, 64)) * zext(out_part, 64);
+      let size: u64 = (v[63] == 1 ? 0 - v : v) * 32767 / (zext(SAMPLES, 64) << 16);
+      let s: u32 = v[63] == 1 ? 0 - size[31:0] : size[31:0];
+      given[out_n] = s[7:0];
+      given[out_n + 1] = s[15:8];
+      out_n = out_n + 2;
+      let p: u32 = out_part + rate_;
+      out_whole = out_whole + p / SAMPLES;
+      out_part = p % SAMPLES;
+    }
+  }
+  // (1 MP3 or 2 Vorbis or None to go on, n, samples to skip, samples after them): `bytes` has a file of n bytes. The answer is how many bytes of samples
+  // `given` has now, 0 at the end, or None if it is no such file.
+  proc read_recording() {
+    if second == 0 && arg(0) != python.NONE {
+      coded_kind = int(0)[1:0];
+      coded_part = 0;
+      coded_limit = int(1);
+      coded_from = 0;
+      xiph_from = 0;
+      layer_fresh = 1;
+      skip_n = int(2);
+      left_n = int(3);
+      both_n = 0;
+      out_whole = 0;
+      out_part = 0;
+      if coded_kind == 2 { xiph_task = 1; }
+    }
+    if second == 0 { second = 1; so_far = 0; out_n = 0; return; }
+    if coded_kind == 0 { give_int(out_n); return; }
+    if coded_part == 0 {
+      if coded_kind == 2 && xiph_ears == 0 { nothing(); return; }
+      coded_part = 1;
+      return;
+    }
+    if coded_part == 1 {
+      if out_n > 4000000 { give_int(out_n); return; }
+      if coded_kind == 1 { layer_task = 1; } else { xiph_task = 2; }
+      coded_part = 2;
+      so_far = 0;
+      return;
+    }
+    let n: u32 = coded_kind == 1 ? layer_n : xiph_n;
+    let rate_: u32 = coded_kind == 1 ? layer_rate : xiph_rate;
+    layer_fresh = 0;
+    if coded_kind == 1 ? layer_n == 0 : xiph_over == 1 { coded_kind = 0; lay_between(both, both, rate_); return; }
+    for i: u32 in 0..64 {
+      if so_far >= n { coded_part = 1; return; }
+      if left_n == 0 { coded_kind = 0; lay_between(both, both, rate_); return; }
+      if skip_n != 0 { skip_n = skip_n - 1; } else {
+        let v: u32 = from_made(so_far);
+        if both_n != 0 { lay_between(both, v, rate_); }
+        both = v;
+        both_n = both_n + 1;
+        left_n = left_n - 1;
+      }
+      so_far = so_far + 1;
+    }
+  }
+}

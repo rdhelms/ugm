@@ -228,6 +228,8 @@ export const MACHINES = [
   'psx-gpu',
   'psx-spu',
   'pv-1000',
+  'python',
+  'pyxel',
   'ql',
   'r3000',
   'rcp',

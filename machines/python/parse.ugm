@@ -1,0 +1,1928 @@
+// From tokens to a tree (The Python Language Reference, 6 to 8), and which variable each name means.
+//
+// The rules of the grammar call each other. Each call is an entry of the rows call_*: its rule, how far it is (phase), and what it
+// keeps. A step of the machine carries out one phase of the last entry. A rule gives its result in `node`.
+//
+// A node of the tree has a kind, an operator or a kind's own marks, three numbers, and the next node of the list that it is in. What
+// the numbers are stands beside the kinds. Node 0 is none.
+
+extend python {
+  mem n_kind: u8[NODES];
+  mem n_op: u8[NODES];
+  mem n_a: u32[NODES];
+  mem n_b: u32[NODES];
+  mem n_c: u32[NODES];
+  mem n_next: u32[NODES];
+  mem n_at: u32[NODES];           // its line
+  reg node_n: u32;
+  reg node: u32;
+
+  // Expressions
+  const N_VALUE: u8 = 1;          // a, b: the value, its upper half first
+  const N_STRING: u8 = 2;         // a: the atom
+  const N_BYTES: u8 = 3;          // a: the atom, whose characters are the bytes
+  const N_BIG: u8 = 4;            // a: the atom of its digits
+  const N_NAME: u8 = 5;           // a: the atom, b: the variable + 1, or 0; c: the scope that it stands in. op: 1 it gets a value there
+  const N_FORMATTED: u8 = 6;      // a: N_STRING and N_FIELD
+  const N_FIELD: u8 = 7;          // a: the value, b: N_FORMATTED or 0, how it is to look. op: the letter after ! or 0
+  const N_TUPLE: u8 = 8;          // a: items
+  const N_LIST: u8 = 9;
+  const N_SET: u8 = 10;
+  const N_DICT: u8 = 11;          // a: N_PAIR and N_STARS
+  const N_PAIR: u8 = 12;          // a, b
+  const N_STAR: u8 = 13;          // a: after *
+  const N_STARS: u8 = 14;         // a: after **
+  const N_UNARY: u8 = 15;         // a. op: U_*
+  const N_BINARY: u8 = 16;        // a, b. op: O_*; c: 1 b can change variables
+  const N_AND: u8 = 17;           // a, b
+  const N_OR: u8 = 18;
+  const N_COMPARE: u8 = 19;       // a, b: N_THAN
+  const N_THAN: u8 = 20;          // a. op: O_*; c: 1 a can change variables
+  const N_IF_ELSE: u8 = 21;       // b if a else c
+  const N_CALL: u8 = 22;          // a: the function, b: the arguments. op: 1 one of them is N_STAR or N_STARS, 2 one is N_KEYWORD
+  const N_KEYWORD: u8 = 23;       // a: the atom, b
+  const N_ATTRIBUTE: u8 = 24;     // a.b, b: the atom
+  const N_INDEX: u8 = 25;         // a[b]. c: 1 b can change variables
+  const N_SLICE: u8 = 26;         // a:b:c, each may be 0
+  const N_LAMBDA: u8 = 27;        // a: the function, c: N_PARTS
+  const N_COMPREHENSION: u8 = 28; // a: the item (a N_PAIR for a dictionary), b: N_EACH and N_WHERE, c: its scope, or for a generator its function. op: N_LIST, N_SET, N_DICT or 0
+  const N_EACH: u8 = 29;          // a: the place, b: what is gone through. op: 1 async
+  const N_WHERE: u8 = 30;         // a
+  const N_YIELD: u8 = 31;         // a or 0
+  const N_YIELD_FROM: u8 = 32;
+  const N_AWAIT: u8 = 33;
+  const N_WALRUS: u8 = 34;        // a: N_NAME, b
+  const N_MACHINE: u8 = 35;       // a: the number of what the machine does, b: the arguments. op: 1 no call: a function that does it
+  const N_SUPER: u8 = 36;         // a: N_NAME of __class__, b: N_NAME of the function's first parameter
+  // Statements
+  const N_EXPRESSION: u8 = 40;    // a
+  const N_ASSIGN: u8 = 41;        // a: places, b
+  const N_CHANGE: u8 = 42;        // a, b. op: O_*
+  const N_ANNOTATED: u8 = 43;     // a: the place, b: its annotation, c: the value or 0
+  const N_IF: u8 = 44;            // a, b: statements, c: others or 0
+  const N_WHILE: u8 = 45;         // a, b, c: after its end
+  const N_FOR: u8 = 46;           // a: the place, b, c: N_PARTS with a: statements, b: those after its end. op: 1 async
+  const N_TRY: u8 = 47;           // a: statements, b: N_HANDLER, c: N_PARTS with a: after no error, b: at the end. op: 1 except*
+  const N_HANDLER: u8 = 48;       // a: the class or 0, b: N_NAME or 0, c: statements
+  const N_WITH: u8 = 49;          // a, b: the place or 0, c: statements. op: 1 async
+  const N_DEF: u8 = 50;           // a: the function, b: N_NAME, c: N_PARTS
+  const N_CLASS: u8 = 51;         // a: the function that runs its body, b: N_NAME, c: N_PARTS
+  const N_PARTS: u8 = 52;         // a: decorators, b: N_PARAM or the arguments of a class, c: the annotation of the result or 0
+  const N_PARAM: u8 = 53;         // a: N_NAME, b: its default or 0, c: its annotation or 0. op: P_*
+  const N_RETURN: u8 = 54;        // a or 0
+  const N_RAISE: u8 = 55;         // a or 0, b: after `from` or 0
+  const N_BREAK: u8 = 56;
+  const N_CONTINUE: u8 = 57;
+  const N_PASS: u8 = 58;
+  const N_DELETE: u8 = 59;        // a: places
+  const N_ASSERT: u8 = 60;        // a, b or 0
+  const N_IMPORT: u8 = 61;        // a: the atom of the whole name, b: N_NAME. op: 1 b gets the module itself, 0 the first of its name
+  const N_FROM: u8 = 62;          // a: the atom, b: N_ALIAS or 0 for *, c: how many points stand before it
+  const N_ALIAS: u8 = 63;         // a: the atom, b: N_NAME
+  const N_MATCH: u8 = 64;         // a, b: N_CASE
+  const N_CASE: u8 = 65;          // a: a pattern, b: the condition or 0, c: statements
+  // Patterns
+  const N_EQUALS: u8 = 70;        // a
+  const N_IS: u8 = 71;            // a
+  const N_ANY: u8 = 72;           // a: N_NAME or 0
+  const N_AS: u8 = 73;            // a, b: N_NAME
+  const N_EITHER: u8 = 74;        // a: patterns
+  const N_SEQUENCE: u8 = 75;      // a: patterns, of which one can be N_STAR with a: N_NAME or 0
+  const N_MAPPING: u8 = 76;       // a: N_PAIR of an expression and a pattern, b: N_NAME for the rest or 0
+  const N_OBJECT: u8 = 77;        // a: the class, b: patterns, c: N_KEYWORD with patterns
+
+  const U_NOT: u8 = 0;
+  const U_MINUS: u8 = 1;
+  const U_PLUS: u8 = 2;
+  const U_FLIP: u8 = 3;
+
+  const P_FIRST: u8 = 0;          // only by its place
+  const P_PLAIN: u8 = 1;
+  const P_ALL: u8 = 2;            // *args
+  const P_NAMED: u8 = 3;          // only by its name
+  const P_ALL_NAMED: u8 = 4;      // **kwargs
+
+  proc make_node(kind: u8, op: u8, a: u32, b: u32, c: u32) {
+    if node_n + 8 >= NODES { mistake(M_LONG); }
+    node = node_n;
+    node_n = node_n + 1;
+    n_kind[node] = kind;
+    n_op[node] = op;
+    n_a[node] = a;
+    n_b[node] = b;
+    n_c[node] = c;
+    n_next[node] = 0;
+    n_at[node] = tok_at;
+  }
+  proc make_node_at(kind: u8, op: u8, a: u32, b: u32, c: u32, at: u32) {
+    make_node(kind, op, a, b, c);
+    n_at[node] = at;
+  }
+  proc value_node(v: u64) { make_node(N_VALUE, 0, v[63:32], v[31:0], 0); }
+
+  // ----- calls of rules
+
+  const CALLS_MOST: u32 = 16384;
+  mem call_rule: u8[CALLS_MOST];
+  mem call_phase: u8[CALLS_MOST];
+  mem call_x: u32[CALLS_MOST];
+  mem call_y: u32[CALLS_MOST];
+  mem call_z: u32[CALLS_MOST];
+  mem call_w: u32[CALLS_MOST];
+  mem call_v: u32[CALLS_MOST];
+  mem call_u: u32[CALLS_MOST];
+  reg calls: u32;                 // the last entry
+  proc rule(r: u8, x: u32) {
+    if calls + 2 >= CALLS_MOST { mistake(M_DEEP); return; }
+    calls = calls + 1;
+    call_rule[calls] = r;
+    call_phase[calls] = 0;
+    call_x[calls] = x;
+    call_y[calls] = 0;
+    call_z[calls] = 0;
+    call_w[calls] = 0;
+    call_v[calls] = 0;
+    call_u[calls] = 0;
+  }
+  // Calls rule r; then the one that runs now goes on with phase p.
+  proc sub(r: u8, x: u32, p: u8) { call_phase[calls] = p; rule(r, x); }
+  proc phase(p: u8) { call_phase[calls] = p; }
+  proc leave() { calls = calls - 1; }
+  // The list whose first node is in y and whose last in z gets the nodes that n begins.
+  proc append(n: u32) {
+    if n == 0 { return; }
+    if call_y[calls] == 0 { call_y[calls] = n; } else { n_next[call_z[calls]] = n; }
+    var e: u32 = n;
+    for i: u32 in 0..NODES { if n_next[e] == 0 { call_z[calls] = e; return; } e = n_next[e]; }
+  }
+
+  proc expect(t: u8) { if tok == t { advance(); } else { mistake(M_TOKEN); } }
+  proc expect_word(w: u8) { if word(w) == 1 { advance(); } else { mistake(M_TOKEN); } }
+  fn word(w: u8) -> u1 { return tok == T_NAME && tok_word == w; }
+  fn soft(a: u32) -> u1 { return tok == T_NAME && tok_atom == a; }
+
+  // ----- functions, scopes and variables
+
+  const FUNCTIONS: u32 = 32768;
+  mem fn_code: u32[FUNCTIONS];
+  mem fn_regs: u16[FUNCTIONS];    // the values of a call
+  mem fn_params: u16[FUNCTIONS];  // how many parameters get arguments by their place
+  mem fn_first: u16[FUNCTIONS];   // of those, how many only so
+  mem fn_named: u16[FUNCTIONS];   // how many parameters only have a name
+  mem fn_marks: u16[FUNCTIONS];
+  mem fn_name: u32[FUNCTIONS];
+  mem fn_full: u32[FUNCTIONS];    // its name with those of what it stands in
+  mem fn_doc: u32[FUNCTIONS];     // the text that it begins with, or 0
+  mem fn_line: u32[FUNCTIONS];
+  mem fn_file: u32[FUNCTIONS];    // the name of its program
+  mem fn_vars: u32[FUNCTIONS];    // the names of its values from the fourth on: in var_names from here on,
+  mem fn_vars_n: u16[FUNCTIONS];  // and how many there are
+  mem fn_catch_at: u32[FUNCTIONS];
+  mem fn_catch_n: u16[FUNCTIONS];
+  mem fn_outer: u32[FUNCTIONS];   // the first of the variables of functions around it that it uses, in outer_*, + 1
+  mem fn_outer_n: u16[FUNCTIONS];
+  // While it is compiled:
+  mem fn_parent: u32[FUNCTIONS];
+  mem fn_scope: u32[FUNCTIONS];
+  mem fn_head: u32[FUNCTIONS];    // its parameters
+  mem fn_body: u32[FUNCTIONS];
+  reg fn_n: u32;
+  const YIELDS: u16 = 1;
+  const WAITS: u16 = 2;           // it is async
+  const HAS_ALL: u16 = 4;         // *args
+  const HAS_ALL_NAMED: u16 = 8;   // **kwargs
+  const LIBRARY_ONE: u16 = 16;    // it belongs to the machine's library
+  const NAMESPACE: u16 = 32;      // its variables are in a dictionary, the value after the header: the body of a class, or a program with such a one
+  const OF_PROGRAM: u16 = 64;     // a program, whose variables are those of a module
+  const VALUE_ONLY: u16 = 128;    // its body is an expression
+  const SIMPLE: u16 = 256;        // it only has parameters that get arguments by their place, or by their name
+  const PASSES: u16 = 512;        // generator of a comprehension: its parameter has the first iterator
+  const FROM_CLASS: u16 = 1024;   // the body of a class
+  reg fn_now: u32;
+  reg library: u1;                // the text that is compiled belongs to the library
+
+  const NAMES_MOST: u32 = 262144;
+  mem var_names: u32[NAMES_MOST];
+  reg var_names_n: u32;
+
+  const OUTERS: u32 = 65536;
+  mem outer_var: u32[OUTERS];     // the variable's number
+  mem outer_name: u32[OUTERS];
+  mem outer_next: u32[OUTERS];
+  mem outer_place: u16[OUTERS];   // which cell of the function it is
+  reg outer_n: u32;
+
+  const SCOPES: u32 = 65536;
+  mem sc_parent: u32[SCOPES];
+  mem sc_fn: u32[SCOPES];
+  mem sc_kind: u8[SCOPES];
+  mem sc_vars: u32[SCOPES];       // its first variable + 1
+  reg scope_n: u32;
+  reg scope: u32;
+  const S_PROGRAM: u8 = 0;
+  const S_FUNCTION: u8 = 1;
+  const S_CLASS: u8 = 2;          // also of a program whose variables are in a dictionary of their own
+  const S_EACH: u8 = 3;           // of a comprehension
+  const S_CELL: u8 = 4;           // around a class: its __class__
+  proc open_scope(kind: u8) {
+    if scope_n + 2 >= SCOPES { mistake(M_LONG); return; }
+    sc_parent[scope_n] = scope;
+    sc_fn[scope_n] = fn_now;
+    sc_kind[scope_n] = kind;
+    sc_vars[scope_n] = 0;
+    scope = scope_n;
+    scope_n = scope_n + 1;
+  }
+
+  const VARS: u32 = 131072;
+  mem v_name: u32[VARS];
+  mem v_scope: u32[VARS];
+  mem v_kind: u8[VARS];
+  mem v_held: u1[VARS];           // a function inside uses it: it is in a cell
+  mem v_place: u16[VARS];         // which value of the function
+  mem v_next: u32[VARS];          // the next variable of its scope + 1
+  mem v_chain: u32[VARS];
+  mem v_first: u32[8192];
+  reg var_n: u32;
+  const V_OWN: u8 = 1;
+  const V_PARAM: u8 = 2;
+  const V_GLOBAL: u8 = 3;         // `global` names it
+  const V_OUTER: u8 = 4;          // `nonlocal` does
+  reg var_now: u32;               // a variable's number + 1, 0: none
+  fn var_hash(s: u32, name: u32) -> u13 { return (s * 0x9E37 ^ (name >> 1) ^ (name >> 9))[12:0]; }
+  proc find_var(s: u32, name: u32) {
+    var_now = v_first[var_hash(s, name)];
+    for i: u32 in 0..VARS {
+      if var_now == 0 { return; }
+      if v_name[var_now - 1] == name && v_scope[var_now - 1] == s { return; }
+      var_now = v_chain[var_now - 1];
+    }
+  }
+  proc add_var(s: u32, name: u32, kind: u8) {
+    if var_n + 2 >= VARS { mistake(M_LONG); return; }
+    let h: u13 = var_hash(s, name);
+    v_name[var_n] = name;
+    v_scope[var_n] = s;
+    v_kind[var_n] = kind;
+    v_held[var_n] = 0;
+    v_place[var_n] = 0;
+    v_next[var_n] = sc_vars[s];
+    v_chain[var_n] = v_first[h];
+    sc_vars[s] = var_n + 1;
+    var_n = var_n + 1;
+    v_first[h] = var_n;
+    var_now = var_n;
+  }
+  proc declare(s: u32, name: u32, kind: u8) {
+    find_var(s, name);
+    if var_now == 0 { add_var(s, name, kind); }
+    else if kind >= V_PARAM && v_kind[var_now - 1] != kind { if v_kind[var_now - 1] == V_PARAM || kind == V_PARAM { mistake(M_TWICE); } else { v_kind[var_now - 1] = kind; } }
+    else if kind == V_PARAM { mistake(M_TWICE); }
+  }
+
+  // Names that stand in the program, to be resolved when all of it is read.
+  const REFS: u32 = 262144;
+  mem refs: u32[REFS];
+  reg ref_n: u32;
+  proc name_node(name: u32) {
+    private_name(name);
+    make_node(N_NAME, 0, atom, 0, scope);
+    if ref_n + 2 >= REFS { mistake(M_LONG); return; }
+    refs[ref_n] = node;
+    ref_n = ref_n + 1;
+  }
+  // A name whose node gets a value here.
+  proc store_name(n: u32) {
+    n_op[n] = 1;
+    declare(n_c[n], n_a[n], V_OWN);
+  }
+  // In a class, a name that begins with __ and does not end so has the class's name in it: `atom`.
+  reg class_name: u32;
+  proc private_name(name: u32) {
+    atom = name;
+    if class_name == 0 { return; }
+    let n: u32 = len_of(name);
+    if n < 3 || unit(name, 0) != 95 || unit(name, 1) != 95 || (unit(name, n - 1) == 95 && unit(name, n - 2) == 95) { return; }
+    buf_n = 0;
+    put(95);
+    var from: u32 = 0;
+    for i: u32 in 0..64 { if from == i && i < len_of(class_name) && unit(class_name, i) == 95 { from = i + 1; } }
+    for i: u32 in 0..1024 { if from + i < len_of(class_name) { put(unit(class_name, from + i)); } }
+    put_string(name);
+    atom_of_buf(0, buf_n);
+    set_mark(atom, STAYS);
+  }
+
+  proc new_function(name: u32, marks: u16) {
+    if fn_n + 2 >= FUNCTIONS { mistake(M_LONG); return; }
+    let f: u32 = fn_n;
+    fn_n = fn_n + 1;
+    fn_marks[f] = marks | (library == 1 ? LIBRARY_ONE : 0);
+    fn_parent[f] = fn_now;
+    fn_name[f] = name;
+    fn_params[f] = 0;
+    fn_first[f] = 0;
+    fn_named[f] = 0;
+    fn_head[f] = 0;
+    fn_body[f] = 0;
+    fn_code[f] = 0;
+    fn_doc[f] = 0;
+    fn_catch_n[f] = 0;
+    fn_outer[f] = 0;
+    fn_outer_n[f] = 0;
+    fn_line[f] = tok_at;
+    fn_file[f] = file_name;
+    full_name(fn_now, name);
+    fn_full[f] = atom;
+    fn_now = f;
+  }
+  reg file_name: u32;
+  proc full_name(parent: u32, name: u32) {
+    atom = name;
+    if fn_marks[parent] & OF_PROGRAM != 0 || parent == 0 { return; }
+    buf_n = 0;
+    put_string(fn_full[parent]);
+    if fn_marks[parent] & FROM_CLASS == 0 { put_string(A_locals); } else { put(46); }
+    put_string(name);
+    atom_of_buf(0, buf_n);
+    set_mark(atom, STAYS);
+  }
+
+  // ----- the rules
+
+  const R_LIST: u8 = 1;           // expressions with commas between: a N_TUPLE if there is one. x: 1 a * may stand before one; 2 places of `for`, without `in`; 5 a N_LIST, unless a comprehension follows
+  const R_TEST: u8 = 2;           // one expression. x: 1 it may be a N_WALRUS
+  const R_BINARY: u8 = 3;         // x: the lowest rank of its operators
+  const R_UNARY: u8 = 4;
+  const R_POSTFIX: u8 = 5;
+  const R_ATOM: u8 = 6;
+  const R_ROUND: u8 = 7;          // after (
+  const R_SQUARE: u8 = 8;         // after [
+  const R_CURLY: u8 = 9;
+  const R_EACH: u8 = 10;          // the rest of a comprehension. x: the item, y: ref_n, z: scope_n and w: fn_n before it, v: its kind
+  const R_ARGUMENTS: u8 = 11;     // after (: a list; `arguments` its marks
+  const R_SUBSCRIPT: u8 = 12;
+  const R_PARAMETERS: u8 = 13;    // of the function fn_now, whose scope is `scope`. x: 1 of a lambda
+  const R_LAMBDA: u8 = 14;
+  const R_FORMATTED: u8 = 15;     // the pieces of a formatted string. x: 1 the format of a field
+  const R_STRINGS: u8 = 16;       // strings that stand after one another
+  const R_FILE: u8 = 20;
+  const R_BLOCK: u8 = 21;         // from the : on
+  const R_STATEMENT: u8 = 22;     // a line of them, or one with blocks
+  const R_SIMPLE: u8 = 23;
+  const R_IF: u8 = 24;
+  const R_WHILE: u8 = 25;
+  const R_FOR: u8 = 26;           // x: 1 async
+  const R_TRY: u8 = 27;
+  const R_WITH: u8 = 28;
+  const R_DEF: u8 = 29;           // x: decorators, y: 1 async
+  const R_CLASS: u8 = 30;
+  const R_DECORATED: u8 = 31;
+  const R_IMPORT: u8 = 32;
+  const R_FROM: u8 = 33;
+  const R_MATCH: u8 = 34;
+  const R_PATTERNS: u8 = 35;      // with commas between
+  const R_PATTERN: u8 = 36;       // with | and `as`
+  const R_CLOSED: u8 = 37;        // one without
+
+  reg effects: u32;               // how many N_WALRUS were read
+  reg arguments: u8;
+
+  fn rank(t: u8, w: u8) -> u32 {
+    match t {
+      O_OR => { return 5; }
+      O_XOR => { return 6; }
+      O_AND => { return 7; }
+      O_SHL | O_SHR => { return 8; }
+      O_ADD | O_SUB => { return 9; }
+      O_MUL | O_DIV | O_FLOOR | O_REM | O_AT => { return 10; }
+      O_LT | O_LE | O_EQ | O_NE | O_GT | O_GE => { return 4; }
+      T_NAME => {
+        match w {
+          W_or => { return 1; }
+          W_and => { return 2; }
+          W_in | W_is | W_not => { return 4; }
+          _ => { return 0; }
+        }
+      }
+      _ => { return 0; }
+    }
+  }
+
+  proc parse_step() {
+    if calls == 0 { stage = 1; stage_at = 0; return; }
+    match call_rule[calls] {
+      R_LIST => { rule_list(); }
+      R_TEST => { rule_test(); }
+      R_BINARY => { rule_binary(); }
+      R_UNARY => { rule_unary(); }
+      R_POSTFIX => { rule_postfix(); }
+      R_ATOM => { rule_atom(); }
+      R_ROUND => { rule_round(); }
+      R_SQUARE => { rule_square(); }
+      R_CURLY => { rule_curly(); }
+      R_EACH => { rule_each(); }
+      R_ARGUMENTS => { rule_arguments(); }
+      R_SUBSCRIPT => { rule_subscript(); }
+      R_PARAMETERS => { rule_parameters(); }
+      R_LAMBDA => { rule_lambda(); }
+      R_FORMATTED => { rule_formatted(); }
+      R_STRINGS => { rule_strings(); }
+      R_FILE => { rule_file(); }
+      R_BLOCK => { rule_block(); }
+      R_STATEMENT => { rule_statement(); }
+      R_SIMPLE => { rule_simple(); }
+      R_IF => { rule_if(); }
+      R_WHILE => { rule_while(); }
+      R_FOR => { rule_for(); }
+      R_TRY => { rule_try(); }
+      R_WITH => { rule_with(); }
+      R_DEF => { rule_def(); }
+      R_CLASS => { rule_class(); }
+      R_DECORATED => { rule_decorated(); }
+      R_IMPORT => { rule_import(); }
+      R_FROM => { rule_from(); }
+      R_MATCH => { rule_match(); }
+      R_PATTERNS => { rule_patterns(); }
+      R_PATTERN => { rule_pattern(); }
+      R_CLOSED => { rule_closed(); }
+      _ => { mistake(M_TOKEN); }
+    }
+  }
+
+  // ----- expressions
+
+  fn expression_begins() -> u1 { // whether the token can begin one
+    match tok {
+      T_NAME => { return tok_word == 0 || tok_word == W_None || tok_word == W_True || tok_word == W_False || tok_word == W_not || tok_word == W_lambda || tok_word == W_await || tok_word == W_yield; }
+      T_NUMBER | T_STRING | T_BYTE_STRING | T_FORMATTED | T_BIG | T_OPEN | T_LEFT | T_SQUARE | T_DOTS | T_FLIP | O_SUB | O_ADD | O_MUL | T_MACHINE => { return 1; }
+      _ => { return 0; }
+    }
+  }
+  proc rule_list() {
+    let how: u32 = call_x[calls];
+    match call_phase[calls] {
+      0 => {
+        if tok == O_MUL { advance(); sub(R_BINARY, 5, 2); }
+        else if word(W_yield) == 1 && how != 2 { sub(R_UNARY, 0, 3); }
+        else { sub(how == 2 ? R_BINARY : R_TEST, how == 2 ? 5 : 1, 1); }
+      }
+      3 => { leave(); }
+      _ => {
+        if call_phase[calls] == 2 { make_node(N_STAR, 0, node, 0, 0); call_w[calls] = 1; }
+        append(node);
+        if tok == T_COMMA {
+          advance();
+          call_w[calls] = 1;
+          if expression_begins() == 1 { phase(0); return; }
+        }
+        if how == 5 && (call_w[calls] != 0 || each_follows() == 0) { make_node_at(N_LIST, 0, call_y[calls], 0, 0, n_at[call_y[calls]]); }
+        else if call_w[calls] != 0 { make_node_at(N_TUPLE, 0, call_y[calls], 0, 0, n_at[call_y[calls]]); } else { node = call_y[calls]; }
+        leave();
+      }
+    }
+  }
+  proc rule_test() {
+    match call_phase[calls] {
+      0 => {
+        if word(W_lambda) == 1 { sub(R_LAMBDA, 0, 4); return; }
+        sub(R_BINARY, 1, 1);
+      }
+      1 => {
+        if tok == T_WALRUS && call_x[calls] != 0 && n_kind[node] == N_NAME {
+          // It gets its value in the function around the comprehensions.
+          let n: u32 = node;
+          call_y[calls] = n;
+          n_op[n] = 1;
+          var s: u32 = n_c[n];
+          for i: u32 in 0..SCOPES { if sc_kind[s] == S_EACH || (fn_marks[sc_fn[s]] & PASSES != 0 && sc_kind[s] == S_FUNCTION) { s = sc_parent[s]; } }
+          declare(s, n_a[n], V_OWN);
+          effects = effects + 1;
+          advance();
+          sub(R_TEST, 0, 5);
+          return;
+        }
+        if word(W_if) == 1 { call_y[calls] = node; advance(); sub(R_BINARY, 1, 2); return; }
+        leave();
+      }
+      2 => {
+        // (In a comprehension, `if` can also begin a condition.)
+        if word(W_else) == 0 { mistake(M_TOKEN); return; }
+        call_z[calls] = node;
+        advance();
+        sub(R_TEST, 0, 3);
+      }
+      3 => { make_node(N_IF_ELSE, 0, call_z[calls], call_y[calls], node); leave(); }
+      4 => { leave(); }
+      _ => { make_node(N_WALRUS, 0, call_y[calls], node, 0); leave(); }
+    }
+  }
+  // x: the lowest rank, y: the left side, w: the operator, v: the first of N_THAN, z: the last, u: `effects` before the right side
+  proc rule_binary() {
+    let x: u32 = call_x[calls];
+    match call_phase[calls] {
+      0 => {
+        if word(W_not) == 1 && x <= 3 { advance(); sub(R_BINARY, 3, 3); return; }
+        sub(R_UNARY, 0, 1);
+      }
+      3 => { make_node(N_UNARY, U_NOT, node, 0, 0); phase(1); }
+      1 => {
+        let r: u32 = rank(tok, tok_word);
+        if r == 0 || r < x {
+          if call_v[calls] != 0 { finish_compare(); }
+          leave();
+          return;
+        }
+        if call_v[calls] != 0 && r < 4 { finish_compare(); }
+        if call_v[calls] == 0 { call_y[calls] = node; }
+        var op: u8 = tok;
+        if r == 4 && tok == T_NAME {
+          if tok_word == W_in { op = O_IN; advance(); }
+          else if tok_word == W_is { advance(); op = O_IS; if word(W_not) == 1 { op = O_IS_NOT; advance(); } }
+          else { advance(); if word(W_in) == 0 { mistake(M_TOKEN); return; } op = O_NOT_IN; advance(); }
+        } else {
+          if tok == T_NAME { op = tok_word == W_or ? 1 : 2; }
+          advance();
+        }
+        call_w[calls] = zext(op, 32);
+        call_u[calls] = effects;
+        sub(R_BINARY, r + 1, 2);
+      }
+      _ => {
+        let op: u8 = call_w[calls][7:0];
+        let odd: u32 = effects != call_u[calls] ? 1 : 0;
+        phase(1);
+        if op >= O_LT {
+          make_node(N_THAN, op, node, 0, odd);
+          if call_v[calls] == 0 { call_v[calls] = node; } else { n_next[call_z[calls]] = node; }
+          call_z[calls] = node;
+          return;
+        }
+        make_node(op == 1 ? N_OR : (op == 2 ? N_AND : N_BINARY), op, call_y[calls], node, odd);
+      }
+    }
+  }
+  proc finish_compare() {
+    make_node(N_COMPARE, 0, call_y[calls], call_v[calls], 0);
+    call_v[calls] = 0;
+  }
+  proc rule_unary() {
+    match call_phase[calls] {
+      0 => {
+        if tok == O_SUB || tok == O_ADD || tok == T_FLIP {
+          call_x[calls] = zext(tok == O_SUB ? U_MINUS : (tok == O_ADD ? U_PLUS : U_FLIP), 32);
+          advance();
+          sub(R_UNARY, 0, 1);
+          return;
+        }
+        if word(W_yield) == 1 { begin_yield(); return; }
+        if word(W_await) == 1 {
+          if fn_marks[fn_now] & PASSES != 0 { fn_marks[fn_now] = fn_marks[fn_now] | WAITS; }
+          if fn_marks[fn_now] & WAITS == 0 { mistake(M_OUTSIDE); return; }
+          advance();
+          sub(R_POSTFIX, 0, 4);
+          return;
+        }
+        sub(R_POSTFIX, 0, 2);
+      }
+      1 => {
+        let op: u8 = call_x[calls][7:0];
+        if n_kind[node] == N_VALUE && op == U_MINUS {
+          let v: u64 = cat(n_a[node], n_b[node]);
+          if is_float(v) == 1 { value_node(f64_neg(v)); leave(); return; }
+          if v[63:48] == INT { value_node(long_of(0 - whole(v))); leave(); return; }
+        }
+        make_node(N_UNARY, op, node, 0, 0);
+        leave();
+      }
+      2 => {
+        if tok == O_POW { call_y[calls] = node; call_u[calls] = effects; advance(); sub(R_UNARY, 0, 3); return; }
+        leave();
+      }
+      3 => { make_node(N_BINARY, O_POW, call_y[calls], node, effects != call_u[calls] ? 1 : 0); leave(); }
+      4 => { make_node(N_AWAIT, 0, node, 0, 0); effects = effects + 1; phase(2); }
+      5 => { make_node(N_YIELD_FROM, 0, node, 0, 0); effects = effects + 1; leave(); }
+      _ => { make_node(N_YIELD, 0, node, 0, 0); effects = effects + 1; leave(); }
+    }
+  }
+  proc begin_yield() {
+    advance();
+    if fn_marks[fn_now] & (OF_PROGRAM | NAMESPACE) != 0 { mistake(M_OUTSIDE); return; }
+    fn_marks[fn_now] = fn_marks[fn_now] | YIELDS;
+    if word(W_from) == 1 { advance(); sub(R_TEST, 0, 5); return; }
+    if expression_begins() == 0 { node = 0; phase(6); return; }
+    sub(R_LIST, 1, 6);
+  }
+  proc rule_postfix() {
+    match call_phase[calls] {
+      0 => { sub(R_ATOM, 0, 1); }
+      1 => {
+        if tok == T_DOT {
+          let n: u32 = node;
+          advance();
+          if tok != T_NAME { mistake(M_TOKEN); return; }
+          private_name(tok_atom);
+          make_node(N_ATTRIBUTE, 0, n, atom, 0);
+          advance();
+        } else if tok == T_LEFT {
+          call_y[calls] = node;
+          call_z[calls] = tok_at;
+          advance();
+          sub(R_ARGUMENTS, 0, 2);
+        } else if tok == T_SQUARE {
+          call_y[calls] = node;
+          call_u[calls] = effects;
+          advance();
+          sub(R_SUBSCRIPT, 0, 3);
+        } else { leave(); }
+      }
+      2 => {
+        let f: u32 = call_y[calls];
+        phase(1);
+        if n_kind[f] == N_NAME && n_a[f] == A_super && node == 0 && fn_head[fn_now] != 0 {
+          name_node(A___class__);
+          let c: u32 = node;
+          name_node(n_a[n_a[fn_head[fn_now]]]);
+          make_node(N_SUPER, 0, c, node, 0);
+          return;
+        }
+        make_node_at(N_CALL, arguments, f, node, 0, call_z[calls]);
+      }
+      _ => {
+        expect(T_SQUARE_END);
+        make_node(N_INDEX, 0, call_y[calls], node, effects != call_u[calls] ? 1 : 0);
+        phase(1);
+      }
+    }
+  }
+  proc rule_atom() {
+    match call_phase[calls] {
+      0 => {
+        match tok {
+          T_NAME => {
+            match tok_word {
+              0 => { name_node(tok_atom); }
+              W_None => { value_node(NONE); }
+              W_True => { value_node(TRUE); }
+              W_False => { value_node(FALSE); }
+              _ => { mistake(M_TOKEN); return; }
+            }
+            advance();
+            leave();
+          }
+          T_NUMBER => { value_node(tok_number); advance(); leave(); }
+          T_BIG => { make_node(N_BIG, 0, tok_atom, 0, 0); advance(); leave(); }
+          T_STRING | T_BYTE_STRING | T_FORMATTED => { call_rule[calls] = R_STRINGS; }
+          T_DOTS => { value_node(ELLIPSIS); advance(); leave(); }
+          T_LEFT => { advance(); call_rule[calls] = R_ROUND; }
+          T_SQUARE => { advance(); call_rule[calls] = R_SQUARE; }
+          T_OPEN => { advance(); call_rule[calls] = R_CURLY; }
+          T_MACHINE => {
+            machine_number(tok_atom);
+            call_x[calls] = machine_n;
+            advance();
+            if tok == T_LEFT { advance(); sub(R_ARGUMENTS, 0, 1); } else { make_node(N_MACHINE, 1, call_x[calls], 0, 0); leave(); }
+          }
+          _ => { mistake(M_TOKEN); }
+        }
+      }
+      _ => { make_node(N_MACHINE, 0, call_x[calls], node, 0); leave(); }
+    }
+  }
+  reg machine_n: u32;
+  proc machine_number(a: u32) {
+    machine_n = (a - NAMED) / 6 - FIRST_MACHINE_NAME;
+    if a >= NAMED + 6 * NAMES_N || a < NAMED + 6 * FIRST_MACHINE_NAME { mistake(M_LETTER); }
+  }
+  proc note_item() { // before an item that may turn out to be that of a comprehension
+    call_u[calls] = ref_n;
+    call_v[calls] = scope_n;
+    call_w[calls] = fn_n;
+  }
+  proc begin_each(kind: u8, p: u8) { // the node is its item
+    let r: u32 = call_u[calls];
+    let s: u32 = call_v[calls];
+    let f: u32 = call_w[calls];
+    sub(R_EACH, node, p);
+    call_y[calls] = r;
+    call_z[calls] = s;
+    call_w[calls] = f;
+    call_v[calls] = zext(kind, 32);
+  }
+  fn each_follows() -> u1 { return word(W_for) == 1 || word(W_async) == 1; }
+  proc rule_round() {
+    match call_phase[calls] {
+      0 => {
+        if tok == T_RIGHT { make_node(N_TUPLE, 0, 0, 0, 0); advance(); leave(); return; }
+        note_item();
+        sub(R_LIST, 1, 1);
+      }
+      1 => {
+        if each_follows() == 1 { begin_each(0, 2); return; }
+        expect(T_RIGHT);
+        leave();
+      }
+      _ => { expect(T_RIGHT); leave(); }
+    }
+  }
+  proc rule_square() {
+    match call_phase[calls] {
+      0 => {
+        if tok == T_SQUARE_END { make_node(N_LIST, 0, 0, 0, 0); advance(); leave(); return; }
+        note_item();
+        sub(R_LIST, 5, 1);
+      }
+      1 => {
+        if each_follows() == 1 { begin_each(N_LIST, 2); return; }
+        expect(T_SQUARE_END);
+        leave();
+      }
+      _ => { expect(T_SQUARE_END); leave(); }
+    }
+  }
+  proc rule_curly() {
+    match call_phase[calls] {
+      0 => {
+        if tok == T_CLOSE {
+          if call_y[calls] == 0 && call_x[calls] == 0 { call_x[calls] = 1; }
+          make_node(call_x[calls] == 2 ? N_SET : N_DICT, 0, call_y[calls], 0, 0);
+          advance();
+          leave();
+          return;
+        }
+        if call_y[calls] == 0 { note_item(); }
+        if tok == O_POW { advance(); call_x[calls] = 1; sub(R_BINARY, 5, 4); }
+        else if tok == O_MUL { advance(); call_x[calls] = 2; sub(R_BINARY, 5, 5); }
+        else { sub(R_TEST, 1, 1); }
+      }
+      1 => {
+        if tok == T_COLON && call_x[calls] != 2 {
+          call_x[calls] = node * 4 + 1;
+          advance();
+          sub(R_TEST, 0, 2);
+          return;
+        }
+        if call_x[calls] == 1 { mistake(M_TOKEN); return; }
+        if call_y[calls] == 0 && each_follows() == 1 { begin_each(N_SET, 3); return; }
+        call_x[calls] = 2;
+        curly_item();
+      }
+      2 => {
+        make_node(N_PAIR, 0, call_x[calls] >> 2, node, 0);
+        call_x[calls] = 1;
+        if call_y[calls] == 0 && each_follows() == 1 { begin_each(N_DICT, 3); return; }
+        curly_item();
+      }
+      3 => { expect(T_CLOSE); leave(); }
+      4 => { make_node(N_STARS, 0, node, 0, 0); curly_item(); }
+      _ => { make_node(N_STAR, 0, node, 0, 0); curly_item(); }
+    }
+  }
+  proc curly_item() {
+    append(node);
+    phase(0);
+    // (note_item's places are only used for the first item.)
+    if tok == T_COMMA { advance(); } else if tok != T_CLOSE { mistake(M_TOKEN); }
+  }
+
+  // The rest of a comprehension: `for ... in ... if ...`.
+  proc rule_each() {
+    match call_phase[calls] {
+      0 => {
+        // What was read as its item belongs to a scope of its own.
+        let outside: u32 = scope;
+        let fn_around: u32 = fn_now;
+        let r: u32 = call_y[calls];
+        let s: u32 = call_z[calls];
+        let f: u32 = call_w[calls];
+        let kind: u32 = call_v[calls];
+        if kind == 0 { new_function(A_genexpr, YIELDS | PASSES | (word(W_async) == 1 ? WAITS : 0)); open_scope(S_FUNCTION); fn_scope[fn_now] = scope; add_var(scope, A_origin, V_PARAM); v_place[var_now - 1] = 3; fn_params[fn_now] = 1; }
+        else { open_scope(S_EACH); }
+        move_refs(r, outside);
+        move_scopes(s, outside, fn_around);
+        move_functions(f, fn_around);
+        call_w[calls] = outside;
+        call_u[calls] = fn_around;
+        call_y[calls] = 0;
+        call_z[calls] = 0;
+        phase(1);
+      }
+      1 => { // for, if, or the end
+        if each_follows() == 1 {
+          call_v[calls] = call_v[calls] & 255;
+          if word(W_async) == 1 { advance(); call_v[calls] = call_v[calls] | 256; if word(W_for) == 0 { mistake(M_TOKEN); return; } }
+          advance();
+          sub(R_LIST, 2, 2);
+          return;
+        }
+        if word(W_if) == 1 { advance(); sub(R_BINARY, 1, 4); return; }
+        let kind: u8 = call_v[calls][7:0];
+        let of: u32 = kind == 0 ? fn_now : scope;
+        make_node(N_COMPREHENSION, kind, call_x[calls], call_y[calls], of);
+        if kind == 0 { fn_body[of] = node; }
+        scope = call_w[calls];
+        fn_now = call_u[calls];
+        leave();
+      }
+      2 => {
+        to_place(node);
+        make_node(N_EACH, call_v[calls][8:8] == 1 ? 1 : 0, node, 0, 0);
+        append(node);
+        expect_word(W_in);
+        // The first thing gone through is found outside.
+        if call_y[calls] == call_z[calls] { let s: u32 = scope; let f: u32 = fn_now; scope = call_w[calls]; fn_now = call_u[calls]; call_w[calls] = s; call_u[calls] = f; }
+        sub(R_BINARY, 1, 3);
+      }
+      3 => {
+        n_b[call_z[calls]] = node;
+        if call_y[calls] == call_z[calls] { let s: u32 = scope; let f: u32 = fn_now; scope = call_w[calls]; fn_now = call_u[calls]; call_w[calls] = s; call_u[calls] = f; }
+        phase(1);
+      }
+      _ => { make_node(N_WHERE, 0, node, 0, 0); append(node); phase(1); }
+    }
+  }
+  proc move_refs(from: u32, outside: u32) {
+    for i: u32 in 0..REFS { if from + i >= ref_n { return; } let n: u32 = refs[from + i]; if n_c[n] == outside { n_c[n] = scope; } }
+  }
+  proc move_scopes(from: u32, outside: u32, fn_around: u32) {
+    for i: u32 in 0..SCOPES {
+      let s: u32 = from + i;
+      if s >= scope { return; }
+      if sc_parent[s] == outside { sc_parent[s] = scope; }
+      if sc_fn[s] == fn_around { sc_fn[s] = fn_now; }
+    }
+  }
+  proc move_functions(from: u32, fn_around: u32) {
+    if fn_now == fn_around { return; }
+    for i: u32 in 0..FUNCTIONS { let f: u32 = from + i; if f >= fn_now { return; } if fn_parent[f] == fn_around { fn_parent[f] = fn_now; } }
+  }
+
+  proc rule_arguments() { // w: the marks
+    match call_phase[calls] {
+      0 => {
+        if tok == T_RIGHT { advance(); node = call_y[calls]; arguments = call_w[calls][7:0]; leave(); return; }
+        if tok == O_MUL { advance(); call_w[calls] = call_w[calls] | 1; sub(R_TEST, 0, 3); return; }
+        if tok == O_POW { advance(); call_w[calls] = call_w[calls] | 1; sub(R_TEST, 0, 4); return; }
+        call_x[calls] = call_w[calls];
+        note_item();
+        // (note_item needs w, whose marks are in x meanwhile.)
+        sub(R_TEST, 1, 1);
+      }
+      1 => {
+        if tok == O_SET && n_kind[node] == N_NAME {
+          // It was no name of a variable, but that of a parameter.
+          n_kind[node] = N_KEYWORD;
+          n_b[node] = 0;
+          drop_ref(node);
+          let k: u32 = node;
+          call_w[calls] = call_x[calls] | 2;
+          call_x[calls] = k;
+          advance();
+          sub(R_TEST, 0, 2);
+          return;
+        }
+        if each_follows() == 1 { begin_each(0, 5); return; }
+        call_w[calls] = call_x[calls];
+        next_argument(node);
+      }
+      2 => { let k: u32 = call_x[calls]; n_b[k] = node; next_argument(k); }
+      3 => { make_node(N_STAR, 0, node, 0, 0); next_argument(node); }
+      4 => { make_node(N_STARS, 0, node, 0, 0); next_argument(node); }
+      _ => { call_w[calls] = call_x[calls]; next_argument(node); }
+    }
+  }
+  proc next_argument(n: u32) {
+    append(n);
+    phase(0);
+    if tok == T_COMMA { advance(); } else if tok != T_RIGHT { mistake(M_TOKEN); }
+  }
+  proc drop_ref(n: u32) { if ref_n != 0 && refs[ref_n - 1] == n { ref_n = ref_n - 1; } }
+
+  proc rule_subscript() { // x: 1 there was a comma; u, v, w: the parts of a slice
+    match call_phase[calls] {
+      0 => {
+        call_u[calls] = 0;
+        call_v[calls] = 0;
+        call_w[calls] = 0;
+        if tok == T_COLON { advance(); phase(2); return; }
+        if tok == O_MUL { advance(); sub(R_BINARY, 5, 5); return; }
+        sub(R_TEST, 1, 1);
+      }
+      1 => {
+        if tok == T_COLON { call_u[calls] = node; advance(); phase(2); return; }
+        next_subscript(node);
+      }
+      2 => {
+        if tok == T_COLON { advance(); phase(3); return; }
+        if tok == T_COMMA || tok == T_SQUARE_END { end_slice(); return; }
+        sub(R_TEST, 0, 4);
+      }
+      4 => {
+        call_v[calls] = node;
+        if tok == T_COLON { advance(); phase(3); return; }
+        end_slice();
+      }
+      3 => {
+        if tok == T_COMMA || tok == T_SQUARE_END { end_slice(); return; }
+        sub(R_TEST, 0, 6);
+      }
+      5 => { make_node(N_STAR, 0, node, 0, 0); call_x[calls] = 1; next_subscript(node); }
+      _ => { call_w[calls] = node; end_slice(); }
+    }
+  }
+  proc end_slice() { make_node(N_SLICE, 0, call_u[calls], call_v[calls], call_w[calls]); next_subscript(node); }
+  proc next_subscript(n: u32) {
+    append(n);
+    phase(0);
+    if tok == T_COMMA { advance(); call_x[calls] = 1; if tok != T_SQUARE_END { return; } }
+    if call_x[calls] == 1 { make_node(N_TUPLE, 0, call_y[calls], 0, 0); } else { node = call_y[calls]; }
+    leave();
+  }
+
+  // The parameters up to the ) or, of a lambda, the :. u: the scope around and v: the function around, where defaults are found. w: the kind
+  // of the next one.
+  proc rule_parameters() {
+    let ends: u8 = call_x[calls] == 1 ? T_COLON : T_RIGHT;
+    let f: u32 = fn_now;
+    match call_phase[calls] {
+      0 => { call_u[calls] = sc_parent[scope]; call_v[calls] = fn_parent[fn_now]; call_w[calls] = 1; phase(1); }
+      1 => {
+        if tok == ends { finish_parameters(); return; }
+        if tok == O_DIV { all_first(call_y[calls]); fn_first[f] = fn_params[f]; advance(); after_parameter(); return; }
+        if tok == O_MUL {
+          advance();
+          if tok == T_COMMA { call_w[calls] = 3; advance(); return; }
+          call_w[calls] = 2;
+        }
+        if tok == O_POW { advance(); call_w[calls] = 4; }
+        if tok != T_NAME || tok_word != 0 { mistake(M_TOKEN); return; }
+        let kind: u8 = call_w[calls][7:0];
+        make_node(N_NAME, 1, 0, 0, scope);
+        let n: u32 = node;
+        private_name(tok_atom);
+        n_a[n] = atom;
+        declare(scope, atom, V_PARAM);
+        n_b[n] = var_now;
+        make_node(N_PARAM, kind, n, 0, 0);
+        append(node);
+        match kind {
+          P_PLAIN => { fn_params[f] = fn_params[f] + 1; }
+          P_ALL => { fn_marks[f] = fn_marks[f] | HAS_ALL; call_w[calls] = 3; }
+          P_NAMED => { fn_named[f] = fn_named[f] + 1; }
+          _ => { fn_marks[f] = fn_marks[f] | HAS_ALL_NAMED; }
+        }
+        advance();
+        if tok == T_COLON && ends == T_RIGHT { advance(); go_out(); note_from = tok_from; if tok == O_MUL { advance(); } sub(R_TEST, 0, 2); return; }
+        phase(3);
+      }
+      2 => { keep_note(); n_c[call_z[calls]] = node; go_out(); phase(3); }
+      3 => {
+        if tok == O_SET { advance(); go_out(); sub(R_TEST, 0, 4); return; }
+        after_parameter();
+      }
+      _ => { n_b[call_z[calls]] = node; go_out(); after_parameter(); }
+    }
+  }
+  proc go_out() { // to the scope around the function, and back
+    let s: u32 = scope;
+    let f: u32 = fn_now;
+    scope = call_u[calls];
+    fn_now = call_v[calls];
+    call_u[calls] = s;
+    call_v[calls] = f;
+  }
+  proc after_parameter() {
+    phase(1);
+    if tok == T_COMMA { advance(); } else if tok != (call_x[calls] == 1 ? T_COLON : T_RIGHT) { mistake(M_TOKEN); }
+  }
+  proc all_first(from: u32) {
+    var n: u32 = from;
+    for i: u32 in 0..4096 { if n == 0 { return; } n_op[n] = P_FIRST; n = n_next[n]; }
+  }
+  proc finish_parameters() {
+    let f: u32 = fn_now;
+    fn_head[f] = call_y[calls];
+    if fn_marks[f] & (HAS_ALL | HAS_ALL_NAMED) == 0 && fn_named[f] == 0 { fn_marks[f] = fn_marks[f] | SIMPLE; }
+    node = call_y[calls];
+    leave();
+  }
+  proc rule_lambda() {
+    match call_phase[calls] {
+      0 => {
+        advance();
+        call_u[calls] = scope;
+        call_v[calls] = fn_now;
+        new_function(A_lambda_name, VALUE_ONLY);
+        open_scope(S_FUNCTION);
+        fn_scope[fn_now] = scope;
+        sub(R_PARAMETERS, 1, 1);
+      }
+      1 => { call_y[calls] = node; expect(T_COLON); sub(R_TEST, 0, 2); }
+      _ => {
+        fn_body[fn_now] = node;
+        let f: u32 = fn_now;
+        make_node(N_PARTS, 0, 0, call_y[calls], 0);
+        make_node(N_LAMBDA, 0, f, 0, node);
+        scope = call_u[calls];
+        fn_now = call_v[calls];
+        leave();
+      }
+    }
+  }
+
+  // ----- strings
+
+  // Strings that stand after one another. x: what they are together so far, 0: nothing; w: 1 bytes; y, z: the pieces, once one is formatted
+  proc rule_strings() {
+    match call_phase[calls] {
+      0 => {
+        if tok == T_STRING || tok == T_BYTE_STRING {
+          if call_x[calls] == 0 { call_x[calls] = tok_atom; call_w[calls] = tok == T_BYTE_STRING ? 1 : 0; }
+          else {
+            if (tok == T_BYTE_STRING) != (call_w[calls] == 1) { mistake(M_TOKEN); return; }
+            join_atoms(call_x[calls], tok_atom);
+            call_x[calls] = atom;
+          }
+          advance();
+          return;
+        }
+        if tok == T_FORMATTED {
+          if call_w[calls] == 1 { mistake(M_TOKEN); return; }
+          if call_x[calls] != 0 { make_node(N_STRING, 0, call_x[calls], 0, 0); append(node); call_x[calls] = 0; }
+          call_v[calls] = 1;
+          sub(R_FORMATTED, 0, 1);
+          return;
+        }
+        if call_v[calls] == 1 {
+          if call_x[calls] != 0 { make_node(N_STRING, 0, call_x[calls], 0, 0); append(node); }
+          make_node(N_FORMATTED, 0, call_y[calls], 0, 0);
+        } else { make_node(call_w[calls] == 1 ? N_BYTES : N_STRING, 0, call_x[calls], 0, 0); }
+        leave();
+      }
+      _ => { append(node); advance(); phase(0); }
+    }
+  }
+  proc join_atoms(a: u32, b: u32) {
+    buf_n = 0;
+    put_string(a);
+    put_string(b);
+    atom_of_buf(0, buf_n);
+    set_mark(atom, STAYS);
+  }
+  // src_at is in the string. The pieces, as a list; src_at is then after its quotes. Of a field's format (x: 1) it is after the }.
+  // u, v: its quote, for a string in a field has its own; w: field_nest around it, + 1
+  proc rule_formatted() {
+    let inner: u1 = call_x[calls] == 1;
+    match call_phase[calls] {
+      0 => { call_u[calls] = quote; call_v[calls] = cat(29'd0, quote_raw, quote_3, 1'd0); phase(1); }
+      1 => {
+        quote = call_u[calls];
+        quote_3 = call_v[calls][1:1];
+        quote_raw = call_v[calls][2:2];
+        quote_bytes = 0;
+        buf_n = 0;
+        scan_string(inner == 1 ? 2 : 1);
+        if buf_n != 0 { atom_of_buf(0, buf_n); set_mark(atom, STAYS); make_node(N_STRING, 0, atom, 0, 0); append(node); }
+        if unit_at(src_at) == 123 {
+          src_at = src_at + 1;
+          nest = nest + 1;
+          call_w[calls] = field_nest;
+          field_nest = nest + 1;
+          call_x[calls] = zext(inner, 32) + 2 * src_at;
+          advance();
+          sub(R_LIST, 1, 2);
+          return;
+        }
+        if inner == 1 {
+          if unit_at(src_at) != 125 { mistake(M_TOKEN); return; }
+        } else { src_at = src_at + (quote_3 == 1 ? 3 : 1); }
+        node = call_y[calls];
+        leave();
+      }
+      2 => { // after the value of a field; the token is what follows
+        make_node(N_FIELD, 0, node, 0, 0);
+        let f: u32 = node;
+        if tok == O_SET { // = : its text comes first
+          let from: u32 = call_x[calls] >> 1;
+          buf_n = 0;
+          advance();
+          for i: u32 in 0..4096 { if from + i < tok_from { put(source[from + i]); } }
+          atom_of_buf(0, buf_n);
+          set_mark(atom, STAYS);
+          make_node(N_STRING, 0, atom, 0, 0);
+          append(node);
+          n_op[f] = tok == T_COLON ? 0 : 114;
+        }
+        append(f);
+        if tok == T_BANG {
+          advance();
+          if tok != T_NAME { mistake(M_TOKEN); return; }
+          n_op[f] = unit(tok_atom, 0)[7:0];
+          advance();
+        }
+        call_x[calls] = (call_x[calls] & 1);
+        if tok == T_COLON { field_nest = 0; sub(R_FORMATTED, 1, 3); call_u[calls] = call_u[calls - 1]; call_v[calls] = call_v[calls - 1]; call_phase[calls] = 1; quote = call_u[calls]; return; }
+        if tok != T_CLOSE { mistake(M_TOKEN); return; }
+        field_nest = call_w[calls];
+        phase(1);
+      }
+      _ => { // after the format of a field: src_at is at the }
+        make_node(N_FORMATTED, 0, node, 0, 0);
+        n_b[call_z[calls]] = node;
+        src_at = src_at + 1;
+        nest = nest - 1;
+        field_nest = call_w[calls];
+        phase(1);
+      }
+    }
+  }
+
+  // ----- places that get values
+
+  // The expression n, and what is in it, is a place.
+  mem places: u32[1024];
+  reg place_n: u32;
+  proc to_place(n: u32) {
+    places[0] = n;
+    place_n = 1;
+    for i: u32 in 0..NODES {
+      if place_n == 0 || bad != 0 { return; }
+      place_n = place_n - 1;
+      let p: u32 = places[place_n];
+      match n_kind[p] {
+        N_NAME => { store_name(p); }
+        N_ATTRIBUTE | N_INDEX => { }
+        N_STAR => { places[place_n] = n_a[p]; place_n = place_n + 1; }
+        N_TUPLE | N_LIST => { n_kind[p] = N_TUPLE; all_places(n_a[p]); }
+        _ => { mistake(M_TARGET); }
+      }
+    }
+  }
+  proc all_places(from: u32) {
+    var n: u32 = from;
+    for i: u32 in 0..1000 {
+      if n == 0 { return; }
+      if place_n > 1000 { mistake(M_LONG); return; }
+      places[place_n] = n;
+      place_n = place_n + 1;
+      n = n_next[n];
+    }
+    mistake(M_LONG);
+  }
+
+  // ----- statements
+
+  proc rule_file() {
+    match call_phase[calls] {
+      0 => {
+        if fn_marks[fn_now] & VALUE_ONLY != 0 { // for eval
+          if tok == T_NEWLINE || tok == T_INDENT { advance(); return; }
+          sub(R_LIST, 1, 2);
+          return;
+        }
+        if tok == T_END { fn_body[fn_now] = call_y[calls]; note_doc(fn_now, call_y[calls]); leave(); return; }
+        if tok == T_NEWLINE { advance(); return; }
+        sub(R_STATEMENT, 0, 1);
+      }
+      1 => { append(node); phase(0); }
+      _ => { if tok == T_NEWLINE { advance(); return; } if tok != T_END { mistake(M_TOKEN); return; } fn_body[fn_now] = node; leave(); }
+    }
+  }
+  proc note_doc(f: u32, begun: u32) {
+    if begun != 0 && n_kind[begun] == N_EXPRESSION && n_kind[n_a[begun]] == N_STRING { fn_doc[f] = n_a[n_a[begun]]; }
+  }
+  proc rule_block() {
+    match call_phase[calls] {
+      0 => {
+        expect(T_COLON);
+        if tok != T_NEWLINE { call_rule[calls] = R_STATEMENT; call_x[calls] = 1; return; }
+        advance();
+        if tok != T_INDENT { mistake(M_INDENT); return; }
+        advance();
+        phase(1);
+      }
+      1 => {
+        if tok == T_DEDENT { advance(); node = call_y[calls]; leave(); return; }
+        if tok == T_NEWLINE { advance(); return; }
+        if tok == T_END { node = call_y[calls]; leave(); return; }
+        sub(R_STATEMENT, 0, 2);
+      }
+      _ => { append(node); phase(1); }
+    }
+  }
+  proc rule_statement() { // x: 1 only simple ones may stand here
+    match call_phase[calls] {
+      0 => {
+        if tok == T_NAME && call_x[calls] == 0 {
+          match tok_word {
+            W_if => { call_rule[calls] = R_IF; return; }
+            W_while => { call_rule[calls] = R_WHILE; return; }
+            W_for => { call_rule[calls] = R_FOR; return; }
+            W_try => { call_rule[calls] = R_TRY; return; }
+            W_with => { call_rule[calls] = R_WITH; return; }
+            W_def => { call_rule[calls] = R_DEF; return; }
+            W_class => { call_rule[calls] = R_CLASS; return; }
+            W_async => {
+              advance();
+              call_x[calls] = 0;
+              call_y[calls] = 1;
+              if word(W_for) == 1 { call_rule[calls] = R_FOR; call_x[calls] = 1; call_y[calls] = 0; }
+              else if word(W_with) == 1 { call_rule[calls] = R_WITH; call_x[calls] = 1; call_y[calls] = 0; }
+              else if word(W_def) == 1 { call_rule[calls] = R_DEF; }
+              else { mistake(M_TOKEN); }
+              return;
+            }
+            0 => { if tok_atom == A_match && match_follows() == 1 { call_rule[calls] = R_MATCH; return; } }
+            _ => { }
+          }
+        }
+        if tok == O_AT && call_x[calls] == 0 { call_rule[calls] = R_DECORATED; return; }
+        sub(R_SIMPLE, 0, 1);
+      }
+      _ => {
+        append(node);
+        if tok == T_SEMI {
+          advance();
+          if tok != T_NEWLINE { sub(R_SIMPLE, 0, 1); return; }
+        }
+        if tok != T_NEWLINE { mistake(M_TOKEN); return; }
+        advance();
+        node = call_y[calls];
+        leave();
+      }
+    }
+  }
+  // Whether the line that begins with `match` ends with a : outside of brackets, and does not go on as an expression does.
+  fn match_follows() -> u1 {
+    var depth: u32 = 0;
+    var last: u32 = 0;
+    var begun: u32 = 0;
+    var points: u32 = 0;                       // that it begins with
+    var q: u32 = 0;
+    for i: u32 in 0..4096 {
+      let c: u32 = unit_at(src_at + i);
+      if c == 46 && points < 3 && (begun == 0 || (begun == 46 && last == 46)) { points = points + 1; }
+      if q != 0 { if c == q && unit_at(src_at + i - 1) != 92 { q = 0; } else if c == 10 || c == 0 { return 0; } }
+      else {
+        if c == 0 || ((c == 10 || c == 35) && depth == 0) { return last == 58 && begun != 61 && (begun != 46 || points == 3) && begun != 44 && begun != 41 && begun != 58 && begun != 93; }
+        if c == 34 || c == 39 { q = c; }
+        if c == 40 || c == 91 || c == 123 { depth = depth + 1; }
+        if c == 41 || c == 93 || c == 125 { depth = depth - 1; }
+        if c != 32 && c != 9 && c != 13 { last = c; if begun == 0 { begun = c; } }
+      }
+    }
+    return 0;
+  }
+
+  proc rule_simple() {
+    match call_phase[calls] {
+      0 => {
+        call_w[calls] = tok_at;
+        if tok == T_NAME {
+          match tok_word {
+            W_pass => { make_node(N_PASS, 0, 0, 0, 0); advance(); leave(); return; }
+            W_break => { make_node(N_BREAK, 0, 0, 0, 0); advance(); leave(); return; }
+            W_continue => { make_node(N_CONTINUE, 0, 0, 0, 0); advance(); leave(); return; }
+            W_return => {
+              if fn_marks[fn_now] & (OF_PROGRAM | NAMESPACE) != 0 { mistake(M_OUTSIDE); return; }
+              advance();
+              if expression_begins() == 0 { make_node(N_RETURN, 0, 0, 0, 0); leave(); return; }
+              sub(R_LIST, 1, 1);
+              return;
+            }
+            W_raise => {
+              advance();
+              if expression_begins() == 0 { make_node(N_RAISE, 0, 0, 0, 0); leave(); return; }
+              sub(R_TEST, 0, 2);
+              return;
+            }
+            W_global | W_nonlocal => {
+              let kind: u8 = tok_word == W_global ? V_GLOBAL : V_OUTER;
+              for i: u32 in 0..256 {
+                if i == 0 || tok == T_COMMA {
+                  advance();
+                  if tok != T_NAME || tok_word != 0 { mistake(M_TOKEN); return; }
+                  private_name(tok_atom);
+                  if sc_kind[scope] != S_PROGRAM { declare(scope, atom, kind); }
+                  if kind == V_GLOBAL && scope != 1 && fn_marks[first_fn] & NAMESPACE != 0 { declare(1, atom, kind); } // (then the program's own code means the global one too)
+                  advance();
+                }
+              }
+              make_node(N_PASS, 0, 0, 0, 0);
+              leave();
+              return;
+            }
+            W_del => { advance(); sub(R_LIST, 2, 4); return; }
+            W_assert => { advance(); sub(R_TEST, 0, 5); return; }
+            W_import => { call_rule[calls] = R_IMPORT; return; }
+            W_from => { call_rule[calls] = R_FROM; return; }
+            0 => {
+              if tok_atom == A_type && is_letter(char_after()) == 1 { // type X = ...
+                advance();
+                name_node(tok_atom);
+                store_name(node);
+                call_x[calls] = node;
+                advance();
+                if tok != O_SET { mistake(M_TOKEN); return; }
+                advance();
+                call_y[calls] = call_x[calls];
+                sub(R_TEST, 0, 7);
+                return;
+              }
+            }
+            _ => { }
+          }
+        }
+        sub(R_LIST, 1, 7);
+      }
+      1 => { make_node_at(N_RETURN, 0, node, 0, 0, call_w[calls]); leave(); }
+      2 => {
+        call_x[calls] = node;
+        if word(W_from) == 1 { advance(); sub(R_TEST, 0, 3); return; }
+        make_node_at(N_RAISE, 0, call_x[calls], 0, 0, call_w[calls]);
+        leave();
+      }
+      3 => { make_node_at(N_RAISE, 0, call_x[calls], node, 0, call_w[calls]); leave(); }
+      4 => { to_place(node); make_node_at(N_DELETE, 0, node, 0, 0, call_w[calls]); leave(); }
+      5 => {
+        call_x[calls] = node;
+        if tok == T_COMMA { advance(); sub(R_TEST, 0, 6); return; }
+        make_node_at(N_ASSERT, 0, call_x[calls], 0, 0, call_w[calls]);
+        leave();
+      }
+      6 => { make_node_at(N_ASSERT, 0, call_x[calls], node, 0, call_w[calls]); leave(); }
+      7 => { // after an expression. y, z: places that were read before
+        if tok == O_SET {
+          to_place(node);
+          append(node);
+          advance();
+          sub(R_LIST, 1, 7);
+          return;
+        }
+        if call_y[calls] != 0 { make_node_at(N_ASSIGN, 0, call_y[calls], node, 0, call_w[calls]); leave(); return; }
+        if tok >= O_ADD + SETS && tok <= O_AT + SETS {
+          let k: u8 = n_kind[node];
+          if k == N_NAME { store_name(node); } else if k != N_ATTRIBUTE && k != N_INDEX { mistake(M_TARGET); return; }
+          call_x[calls] = node;
+          call_v[calls] = zext(tok - SETS, 32);
+          advance();
+          sub(R_LIST, 1, 8);
+          return;
+        }
+        if tok == T_COLON {
+          let k: u8 = n_kind[node];
+          if k == N_NAME { store_name(node); } else if k != N_ATTRIBUTE && k != N_INDEX { mistake(M_TARGET); return; }
+          call_x[calls] = node;
+          advance();
+          note_from = tok_from;
+          sub(R_TEST, 0, 9);
+          return;
+        }
+        make_node_at(N_EXPRESSION, 0, node, 0, 0, call_w[calls]);
+        leave();
+      }
+      8 => { make_node_at(N_CHANGE, call_v[calls][7:0], call_x[calls], node, 0, call_w[calls]); leave(); }
+      9 => {
+        keep_note();
+        call_v[calls] = node;
+        if tok == O_SET { advance(); sub(R_LIST, 1, 10); return; }
+        make_node_at(N_ANNOTATED, 0, call_x[calls], call_v[calls], 0, call_w[calls]);
+        leave();
+      }
+      _ => { make_node_at(N_ANNOTATED, 0, call_x[calls], call_v[calls], node, call_w[calls]); leave(); }
+    }
+  }
+  fn char_after() -> u32 { // the character after the token and blanks
+    for i: u32 in 0..64 { let c: u32 = unit_at(src_at + i); if c != 32 { return c; } }
+    return 0;
+  }
+
+  proc rule_if() { // w: its line
+    match call_phase[calls] {
+      0 => { call_w[calls] = tok_at; advance(); sub(R_TEST, 1, 1); }
+      1 => { call_x[calls] = node; sub(R_BLOCK, 0, 2); }
+      2 => {
+        call_y[calls] = node;
+        node = 0;
+        if word(W_elif) == 1 { sub(R_IF, 0, 3); return; }
+        if word(W_else) == 1 { advance(); sub(R_BLOCK, 0, 3); return; }
+        phase(3);
+      }
+      _ => { make_node_at(N_IF, 0, call_x[calls], call_y[calls], node, call_w[calls]); leave(); }
+    }
+  }
+  proc rule_while() {
+    match call_phase[calls] {
+      0 => { call_w[calls] = tok_at; advance(); sub(R_TEST, 1, 1); }
+      1 => { call_x[calls] = node; sub(R_BLOCK, 0, 2); }
+      2 => { call_y[calls] = node; node = 0; if word(W_else) == 1 { advance(); sub(R_BLOCK, 0, 3); } else { phase(3); } }
+      _ => { make_node_at(N_WHILE, 0, call_x[calls], call_y[calls], node, call_w[calls]); leave(); }
+    }
+  }
+  proc rule_for() {
+    match call_phase[calls] {
+      0 => { call_w[calls] = tok_at; advance(); sub(R_LIST, 2, 1); }
+      1 => { to_place(node); call_y[calls] = node; expect_word(W_in); sub(R_LIST, 1, 2); }
+      2 => { call_z[calls] = node; sub(R_BLOCK, 0, 3); }
+      3 => { call_v[calls] = node; node = 0; if word(W_else) == 1 { advance(); sub(R_BLOCK, 0, 4); } else { phase(4); } }
+      _ => {
+        make_node(N_PARTS, 0, call_v[calls], node, 0);
+        make_node_at(N_FOR, call_x[calls][7:0], call_y[calls], call_z[calls], node, call_w[calls]);
+        leave();
+      }
+    }
+  }
+  proc rule_try() { // x: the statements, y, z: handlers, w: line, v: N_PARTS; u: the class of a handler
+    match call_phase[calls] {
+      0 => { call_w[calls] = tok_at; advance(); sub(R_BLOCK, 0, 1); }
+      1 => { call_x[calls] = node; make_node(N_PARTS, 0, 0, 0, 0); call_v[calls] = node; phase(2); }
+      2 => {
+        if word(W_except) == 1 {
+          advance();
+          if tok == O_MUL { advance(); call_v[calls] = call_v[calls] | 0x80000000; }
+          if tok == T_COLON { make_node(N_HANDLER, 0, 0, 0, 0); append(node); sub(R_BLOCK, 0, 4); return; }
+          sub(R_LIST, 1, 3);
+          return;
+        }
+        if word(W_else) == 1 && call_y[calls] != 0 { advance(); sub(R_BLOCK, 0, 5); return; }
+        if word(W_finally) == 1 { advance(); sub(R_BLOCK, 0, 6); return; }
+        if call_y[calls] == 0 { mistake(M_TOKEN); return; }
+        end_try();
+      }
+      3 => {
+        let c: u32 = node;
+        node = 0;
+        if word(W_as) == 1 {
+          advance();
+          if tok != T_NAME || tok_word != 0 { mistake(M_TOKEN); return; }
+          name_node(tok_atom);
+          store_name(node);
+          advance();
+        }
+        make_node(N_HANDLER, 0, c, node, 0);
+        append(node);
+        sub(R_BLOCK, 0, 4);
+      }
+      4 => { n_c[call_z[calls]] = node; phase(2); }
+      5 => { n_a[call_v[calls] & 0x7FFFFFFF] = node; if word(W_finally) == 1 { advance(); sub(R_BLOCK, 0, 6); return; } end_try(); }
+      _ => { n_b[call_v[calls] & 0x7FFFFFFF] = node; end_try(); }
+    }
+  }
+  proc end_try() {
+    make_node_at(N_TRY, call_v[calls][31:31] == 1 ? 1 : 0, call_x[calls], call_y[calls], call_v[calls] & 0x7FFFFFFF, call_w[calls]);
+    leave();
+  }
+  proc rule_with() { // x: 1 async; y, z: its N_WITH, one in another; u: 1 they stand in parentheses
+    match call_phase[calls] {
+      0 => {
+        call_w[calls] = tok_at;
+        advance();
+        if tok == T_LEFT && with_closed() == 1 { advance(); call_u[calls] = 1; }
+        phase(1);
+      }
+      1 => { sub(R_TEST, 0, 2); }
+      2 => {
+        make_node_at(N_WITH, call_x[calls][7:0], node, 0, 0, call_w[calls]);
+        if call_y[calls] == 0 { call_y[calls] = node; } else { n_c[call_z[calls]] = node; }
+        call_z[calls] = node;
+        if word(W_as) == 1 { advance(); sub(R_BINARY, 5, 3); return; }
+        phase(4);
+      }
+      3 => { to_place(node); n_b[call_z[calls]] = node; phase(4); }
+      4 => {
+        if tok == T_COMMA { advance(); if !(call_u[calls] == 1 && tok == T_RIGHT) { phase(1); return; } }
+        if call_u[calls] == 1 { expect(T_RIGHT); }
+        sub(R_BLOCK, 0, 5);
+      }
+      _ => { n_c[call_z[calls]] = node; node = call_y[calls]; leave(); }
+    }
+  }
+  // Whether the ( after `with` closes right before the :, and there is an `as` or a comma in it.
+  fn with_closed() -> u1 {
+    var depth: u32 = 1;
+    var seen: u1 = 0;
+    var closed: u1 = 0;
+    for i: u32 in 0..4096 {
+      let c: u32 = unit_at(src_at + i);
+      if closed == 1 { if c == 58 { return seen; } if c != 32 { return 0; } }
+      else {
+        if c == 40 || c == 91 || c == 123 { depth = depth + 1; }
+        if c == 41 || c == 93 || c == 125 { depth = depth - 1; if depth == 0 { closed = 1; } }
+        if depth == 1 && (c == 44 || (c == 32 && unit_at(src_at + i + 1) == 97 && unit_at(src_at + i + 2) == 115 && unit_at(src_at + i + 3) == 32)) { seen = 1; }
+        if c == 0 { return 0; }
+      }
+    }
+    return 0;
+  }
+  // Annotations are kept as texts: 1: because the program begins with `from __future__ import annotations`; 2: of this
+  // function, and 4 more in a class, because it has type parameters.
+  reg later: u8;
+  reg note_from: u32;             // where the annotation begins that is read
+  // The annotation that was read, now `node`, becomes its text.
+  proc keep_note() {
+    if later == 0 { return; }
+    buf_n = 0;
+    if n_kind[node] == N_STRING { put(39); put_text(n_a[node]); put(39); } else { put_source(note_from, last_end); }
+    atom_of_buf(0, buf_n);
+    set_mark(atom, STAYS);
+    make_node(N_STRING, 0, atom, 0, 0);
+  }
+  proc put_text(p: u32) { for i: u32 in 0..HEAP { if i >= len_of(p) { return; } put(unit(p, i)); } }
+  proc put_source(from: u32, to: u32) { for i: u32 in 0..SOURCE { if from + i >= to { return; } put(unit_at(from + i) == 10 ? 32 : unit_at(from + i)); } }
+  // [T], which only tells of types. Nothing gives such names a value.
+  proc skip_type_parameters() {
+    let n: u32 = nest;
+    for i: u32 in 0..256 { if nest >= n { advance(); } }
+    advance();
+  }
+  proc rule_def() { // x: decorators, y: 1 async; z: N_NAME, u, v: scope and function around it, w: its line
+    match call_phase[calls] {
+      0 => {
+        call_w[calls] = tok_at;
+        advance();
+        if tok != T_NAME || tok_word != 0 { mistake(M_TOKEN); return; }
+        name_node(tok_atom);
+        store_name(node);
+        call_z[calls] = node;
+        let name: u32 = tok_atom;
+        call_u[calls] = scope;
+        call_v[calls] = fn_now;
+        new_function(name, call_y[calls] == 1 ? WAITS : 0);
+        fn_line[fn_now] = call_w[calls];
+        advance();
+        if tok == T_SQUARE { skip_type_parameters(); if later == 0 { later = 2; } }
+        open_scope(S_FUNCTION);
+        fn_scope[fn_now] = scope;
+        expect(T_LEFT);
+        sub(R_PARAMETERS, 0, 1);
+      }
+      1 => {
+        make_node(N_PARTS, 0, call_x[calls], node, 0);
+        call_y[calls] = node;
+        expect(T_RIGHT);
+        if tok == T_ARROW {
+          advance();
+          note_from = tok_from;
+          let s: u32 = scope;
+          scope = call_u[calls];
+          call_x[calls] = s;
+          sub(R_LIST, 1, 2);
+          return;
+        }
+        if later == 2 { later = 0; }
+        call_x[calls] = scope;
+        sub(R_BLOCK, 0, 3);
+      }
+      2 => { keep_note(); if later == 2 { later = 0; } n_c[call_y[calls]] = node; scope = call_x[calls]; sub(R_BLOCK, 0, 3); }
+      _ => {
+        let f: u32 = fn_now;
+        fn_body[f] = node;
+        note_doc(f, node);
+        scope = call_u[calls];
+        fn_now = call_v[calls];
+        make_node_at(N_DEF, 0, f, call_z[calls], call_y[calls], call_w[calls]);
+        leave();
+      }
+    }
+  }
+  proc rule_class() { // x: decorators; y: N_NAME, z: arguments, u, v: scope and function around it, w: its line and the class around it
+    match call_phase[calls] {
+      0 => {
+        call_w[calls] = tok_at;
+        advance();
+        if tok != T_NAME || tok_word != 0 { mistake(M_TOKEN); return; }
+        name_node(tok_atom);
+        store_name(node);
+        call_y[calls] = node;
+        advance();
+        if tok == T_SQUARE { skip_type_parameters(); later = later + 4; call_w[calls] = call_w[calls] | 0x80000000; }
+        node = 0;
+        arguments = 0;
+        if tok == T_LEFT { advance(); sub(R_ARGUMENTS, 0, 1); } else { phase(1); }
+      }
+      1 => {
+        make_node(N_PARTS, arguments, call_x[calls], node, 0);
+        call_z[calls] = node;
+        call_x[calls] = class_name;
+        call_u[calls] = scope;
+        call_v[calls] = fn_now;
+        class_name = n_a[call_y[calls]];
+        new_function(class_name, NAMESPACE | FROM_CLASS);
+        fn_line[fn_now] = call_w[calls] & 0x7FFFFFFF;
+        open_scope(S_CELL);
+        add_var(scope, A___class__, V_OWN);
+        open_scope(S_CLASS);
+        fn_scope[fn_now] = scope;
+        sub(R_BLOCK, 0, 2);
+      }
+      _ => {
+        let f: u32 = fn_now;
+        fn_body[f] = node;
+        note_doc(f, node);
+        class_name = call_x[calls];
+        scope = call_u[calls];
+        fn_now = call_v[calls];
+        if call_w[calls][31] == 1 { later = later - 4; }
+        make_node_at(N_CLASS, 0, f, call_y[calls], call_z[calls], call_w[calls] & 0x7FFFFFFF);
+        leave();
+      }
+    }
+  }
+  proc rule_decorated() {
+    match call_phase[calls] {
+      0 => {
+        if tok == O_AT { advance(); sub(R_TEST, 1, 1); return; }
+        let list: u32 = call_y[calls];
+        call_x[calls] = list;
+        call_y[calls] = 0;
+        call_z[calls] = 0;
+        if word(W_async) == 1 { advance(); call_y[calls] = 1; }
+        if word(W_def) == 1 { call_rule[calls] = R_DEF; }
+        else if word(W_class) == 1 && call_y[calls] == 0 { call_rule[calls] = R_CLASS; }
+        else { mistake(M_TOKEN); }
+      }
+      _ => { append(node); if tok != T_NEWLINE { mistake(M_TOKEN); return; } advance(); phase(0); }
+    }
+  }
+
+  // a.b.c: `atom` is all of it, and name_first its first part.
+  reg name_first: u32;
+  proc read_dotted() {
+    if tok != T_NAME || tok_word != 0 { mistake(M_TOKEN); return; }
+    name_first = tok_atom;
+    var all: u32 = tok_atom;
+    advance();
+    for i: u32 in 0..64 {
+      if tok == T_DOT {
+        advance();
+        if tok != T_NAME { mistake(M_TOKEN); return; }
+        buf_n = 0;
+        put_string(all);
+        put(46);
+        put_string(tok_atom);
+        atom_of_buf(0, buf_n);
+        set_mark(atom, STAYS);
+        all = atom;
+        advance();
+      }
+    }
+    atom = all;
+  }
+  proc rule_import() {
+    advance();
+    read_dotted();
+    let all: u32 = atom;
+    var own: u8 = 0;
+    var name: u32 = name_first;
+    if word(W_as) == 1 { advance(); if tok != T_NAME { mistake(M_TOKEN); return; } own = 1; name = tok_atom; advance(); }
+    name_node(name);
+    store_name(node);
+    make_node(N_IMPORT, own, all, node, 0);
+    append(node);
+    if tok != T_COMMA { node = call_y[calls]; leave(); }
+  }
+  proc rule_from() { // x: how many points, w: the atom, u: 1 the names stand in parentheses
+    match call_phase[calls] {
+      0 => {
+        advance();
+        for i: u32 in 0..64 {
+          if tok == T_DOT { call_x[calls] = call_x[calls] + 1; advance(); }
+          else if tok == T_DOTS { call_x[calls] = call_x[calls] + 3; advance(); }
+        }
+        call_w[calls] = NAMED;
+        if word(W_import) == 0 { read_dotted(); call_w[calls] = atom; }
+        expect_word(W_import);
+        if tok == O_MUL { advance(); end_from(0); return; }
+        if tok == T_LEFT { advance(); call_u[calls] = 1; }
+        phase(1);
+      }
+      _ => {
+        if tok != T_NAME || tok_word != 0 { mistake(M_TOKEN); return; }
+        let what: u32 = tok_atom;
+        var name: u32 = tok_atom;
+        if what == A_annotations && call_w[calls] == A___future__ { later = 1; }
+        advance();
+        if word(W_as) == 1 { advance(); if tok != T_NAME { mistake(M_TOKEN); return; } name = tok_atom; advance(); }
+        name_node(name);
+        store_name(node);
+        make_node(N_ALIAS, 0, what, node, 0);
+        append(node);
+        if tok == T_COMMA { advance(); if !(call_u[calls] == 1 && tok == T_RIGHT) { return; } }
+        if call_u[calls] == 1 { expect(T_RIGHT); }
+        end_from(call_y[calls]);
+      }
+    }
+  }
+  proc end_from(list: u32) { make_node(N_FROM, 0, call_w[calls], list, call_x[calls]); leave(); }
+
+  // ----- match
+
+  proc rule_match() { // x: what is matched, y, z: cases, w: its line
+    match call_phase[calls] {
+      0 => { call_w[calls] = tok_at; advance(); sub(R_LIST, 1, 1); }
+      1 => {
+        call_x[calls] = node;
+        expect(T_COLON);
+        if tok != T_NEWLINE { mistake(M_TOKEN); return; }
+        advance();
+        if tok != T_INDENT { mistake(M_INDENT); return; }
+        advance();
+        phase(2);
+      }
+      2 => {
+        if tok == T_NEWLINE { advance(); return; }
+        if tok == T_DEDENT || tok == T_END {
+          if tok == T_DEDENT { advance(); }
+          make_node_at(N_MATCH, 0, call_x[calls], call_y[calls], 0, call_w[calls]);
+          leave();
+          return;
+        }
+        if soft(A_case) == 0 { mistake(M_TOKEN); return; }
+        advance();
+        sub(R_PATTERNS, 0, 3);
+      }
+      3 => {
+        make_node(N_CASE, 0, node, 0, 0);
+        append(node);
+        if word(W_if) == 1 { advance(); sub(R_TEST, 1, 4); return; }
+        sub(R_BLOCK, 0, 5);
+      }
+      4 => { n_b[call_z[calls]] = node; sub(R_BLOCK, 0, 5); }
+      _ => { n_c[call_z[calls]] = node; phase(2); }
+    }
+  }
+  proc rule_patterns() { // x: 0 after `case`, else the token that ends them; w: 1 there was a comma or a *
+    match call_phase[calls] {
+      0 => {
+        if zext(tok, 32) == call_x[calls] { node = call_y[calls]; make_node(N_SEQUENCE, 0, node, 0, 0); leave(); return; }
+        if tok == O_MUL {
+          advance();
+          call_w[calls] = 1;
+          pattern_name();
+          make_node(N_STAR, 0, node, 0, 0);
+          phase(1);
+          return;
+        }
+        sub(R_PATTERN, 0, 1);
+      }
+      _ => {
+        append(node);
+        if tok == T_COMMA { advance(); call_w[calls] = 1; phase(0); if !(tok == T_COLON || word(W_if) == 1) || call_x[calls] != 0 { return; } }
+        if call_w[calls] == 1 || call_x[calls] == zext(T_SQUARE_END, 32) { make_node(N_SEQUENCE, 0, call_y[calls], 0, 0); } else { node = call_y[calls]; }
+        leave();
+      }
+    }
+  }
+  proc pattern_name() { // N_NAME that gets a value, or 0 for _
+    if tok != T_NAME || tok_word != 0 { mistake(M_TOKEN); return; }
+    if tok_atom == A__ { node = 0; } else { name_node(tok_atom); store_name(node); }
+    advance();
+  }
+  proc rule_pattern() {
+    match call_phase[calls] {
+      0 => { sub(R_CLOSED, 0, 1); }
+      _ => {
+        append(node);
+        if tok == O_OR { advance(); sub(R_CLOSED, 0, 1); return; }
+        node = call_y[calls];
+        if n_next[node] != 0 { make_node(N_EITHER, 0, node, 0, 0); }
+        if word(W_as) == 1 {
+          let p: u32 = node;
+          advance();
+          pattern_name();
+          make_node(N_AS, 0, p, node, 0);
+        }
+        leave();
+      }
+    }
+  }
+  proc rule_closed() { // x: a class; y, z: a list; w, v: a second one
+    match call_phase[calls] {
+      0 => {
+        match tok {
+          T_LEFT => { advance(); sub(R_PATTERNS, zext(T_RIGHT, 32), 1); }
+          T_SQUARE => { advance(); sub(R_PATTERNS, zext(T_SQUARE_END, 32), 2); }
+          T_OPEN => { advance(); phase(3); }
+          T_NAME => {
+            if tok_word == W_None || tok_word == W_True || tok_word == W_False { value_node(tok_word == W_None ? NONE : (tok_word == W_True ? TRUE : FALSE)); make_node(N_IS, 0, node, 0, 0); advance(); leave(); return; }
+            if tok_word != 0 { mistake(M_TOKEN); return; }
+            let c: u32 = char_after();
+            if c != 46 && c != 40 { pattern_name(); make_node(N_ANY, 0, node, 0, 0); leave(); return; }
+            name_node(tok_atom);
+            advance();
+            for i: u32 in 0..64 {
+              if tok == T_DOT { advance(); if tok != T_NAME { mistake(M_TOKEN); return; } let n: u32 = node; make_node(N_ATTRIBUTE, 0, n, tok_atom, 0); advance(); }
+            }
+            if tok == T_LEFT { advance(); call_x[calls] = node; phase(6); return; }
+            make_node(N_EQUALS, 0, node, 0, 0);
+            leave();
+          }
+          _ => { sub(R_BINARY, 6, 9); }
+        }
+      }
+      1 => { expect(T_RIGHT); leave(); }
+      2 => { expect(T_SQUARE_END); leave(); }
+      3 => { // {key: pattern, **rest}
+        if tok == T_CLOSE { advance(); make_node(N_MAPPING, 0, call_y[calls], call_w[calls], 0); leave(); return; }
+        if tok == O_POW { advance(); pattern_name(); call_w[calls] = node; closed_comma(T_CLOSE); return; }
+        sub(R_BINARY, 6, 4);
+      }
+      4 => { call_x[calls] = node; expect(T_COLON); sub(R_PATTERN, 0, 5); }
+      5 => { make_node(N_PAIR, 0, call_x[calls], node, 0); append(node); closed_comma(T_CLOSE); }
+      6 => { // Class(pattern, name=pattern)
+        if tok == T_RIGHT { advance(); make_node(N_OBJECT, 0, call_x[calls], call_w[calls], call_y[calls]); leave(); return; }
+        if tok == T_NAME && tok_word == 0 && char_after() == 61 {
+          call_u[calls] = tok_atom;
+          advance();
+          advance();
+          sub(R_PATTERN, 0, 7);
+          return;
+        }
+        sub(R_PATTERN, 0, 8);
+      }
+      7 => { make_node(N_KEYWORD, 0, call_u[calls], node, 0); append(node); closed_comma(T_RIGHT); phase(6); }
+      8 => {
+        if call_w[calls] == 0 { call_w[calls] = node; } else { n_next[call_v[calls]] = node; }
+        call_v[calls] = node;
+        closed_comma(T_RIGHT);
+        phase(6);
+      }
+      _ => { make_node(N_EQUALS, 0, node, 0, 0); leave(); }
+    }
+  }
+  proc closed_comma(ends: u8) {
+    phase(3);
+    if tok == T_COMMA { advance(); } else if tok != ends { mistake(M_TOKEN); }
+  }
+
+  // ----- which variable a name means
+
+  proc resolve(n: u32) {
+    let name: u32 = n_a[n];
+    if n_kind[n] != N_NAME { return; }
+    var s: u32 = n_c[n];
+    n_b[n] = 0;
+    for i: u32 in 0..SCOPES {
+      if sc_kind[s] == S_PROGRAM { return; }
+      if i == 0 || sc_kind[s] != S_CLASS {
+        find_var(s, name);
+        if var_now != 0 {
+          let v: u32 = var_now - 1;
+          if v_kind[v] == V_GLOBAL { return; }
+          if v_kind[v] != V_OUTER {
+            if sc_kind[s] == S_CLASS { n_op[n] = n_op[n] | 2; n_b[n] = 0; return; } // (in the class's dictionary)
+            n_b[n] = var_now;
+            if sc_fn[s] != sc_fn[n_c[n]] { hold(v, sc_fn[s], sc_fn[n_c[n]]); }
+            return;
+          }
+          outer_exists(sc_parent[s], name);
+          if outer_ok == 0 { bad_at = n_at[n]; bad = M_OUTER; return; }
+        } else if i == 0 && sc_kind[s] == S_CLASS { n_op[n] = n_op[n] | 4; } // (it may be in there all the same)
+      }
+      s = sc_parent[s];
+    }
+  }
+  reg outer_ok: u1;
+  proc outer_exists(from: u32, name: u32) {
+    var s: u32 = from;
+    outer_ok = 0;
+    for i: u32 in 0..SCOPES {
+      if sc_kind[s] == S_PROGRAM { return; }
+      if sc_kind[s] != S_CLASS {
+        find_var(s, name);
+        if var_now != 0 && v_kind[var_now - 1] <= V_PARAM { outer_ok = 1; return; }
+      }
+      s = sc_parent[s];
+    }
+  }
+  // Variable v of function f is used in g, which stands in it, however deep: each function between has its cell.
+  proc hold(v: u32, f: u32, g: u32) {
+    v_held[v] = 1;
+    var h: u32 = g;
+    for i: u32 in 0..FUNCTIONS {
+      if h == f { return; }
+      add_outer(h, v);
+      h = fn_parent[h];
+    }
+  }
+  proc add_outer(h: u32, v: u32) {
+    find_outer(h, v);
+    if outer_at != 0 { return; }
+    if outer_n + 2 >= OUTERS { mistake(M_LONG); return; }
+    outer_var[outer_n] = v;
+    outer_name[outer_n] = v_name[v];
+    outer_next[outer_n] = fn_outer[h];
+    outer_place[outer_n] = fn_outer_n[h];
+    outer_n = outer_n + 1;
+    fn_outer[h] = outer_n;
+    fn_outer_n[h] = fn_outer_n[h] + 1;
+  }
+  reg outer_at: u32;              // + 1
+  proc find_outer(h: u32, v: u32) {
+    outer_at = fn_outer[h];
+    for i: u32 in 0..OUTERS {
+      if outer_at == 0 || outer_var[outer_at - 1] == v { return; }
+      outer_at = outer_next[outer_at - 1];
+    }
+  }
+}
