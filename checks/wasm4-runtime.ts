@@ -58,7 +58,7 @@ export function play(design: Design, bytes: Uint8Array, frames: number, stops: b
   m.writeMemory(m.memSlot('program'), Uint32Array.from(bytes));
   m.setReg('size', BigInt(bytes.length));
   const [visible, tone, broken] = ['visible', 'apu.tone', 'vm.stopped'].map((s) => m.signalSlot(s));
-  const words = new Uint32Array(16384);
+  const slot = m.memSlot('memory');
   const seen: Run['frames'] = [];
   const hold = (frame: number): void => {
     const { pads, mouse } = held(frame);
@@ -74,9 +74,8 @@ export function play(design: Design, bytes: Uint8Array, frames: number, stops: b
     if (m.signalValue(tone) === 1n) tones.push(...['frequency', 'duration', 'volume', 'flags'].map((a) => Number(m.signal(`apu.${a}`))));
     if (m.signalValue(broken) === 1n) stopped = true;
     if (m.signalValue(visible) === 1n && seen.length < frames) {
-      m.copyMemory(m.memSlot('memory'), words);
       m.copyMemory(m.memSlot('saved'), disk);
-      memory = new Uint8Array(words.buffer.slice(0));
+      memory = new Uint8Array(BigUint64Array.from({ length: 8192 }, (_, k) => m.memValue(slot, k)).buffer);
       seen.push({ tones, shown: memory.slice(0, SHOWN) });
       tones = [];
       hold(seen.length);

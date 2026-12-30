@@ -14,7 +14,8 @@ export type Command =
   | { k: 'return'; line: number; action: Action; results: Value[] }
   | { k: 'trap'; line: number; action: Action; why: string } // assert_trap or assert_exhaustion
   | { k: 'module-trap'; line: number; bytes: Uint8Array; why: string }
-  | { k: 'refused'; line: number; what: string }; // a module that is not to be instantiated: invalid, malformed or unlinkable
+  | { k: 'unlinkable'; line: number; bytes: Uint8Array; why: string } // a module that is not given what it imports
+  | { k: 'refused'; line: number; what: string }; // a module that is not to be decoded: invalid or malformed
 
 // An S-expression: an atom or a string, or a list; with its place in the source.
 type Sexp = { at: number; end: number; atom?: string; text?: Uint8Array; list?: Sexp[] };
@@ -187,7 +188,8 @@ export async function readScript(name: string, source: string): Promise<Command[
         const why = new TextDecoder().decode(rest[1].text!);
         return rest[0].list![0].atom === 'module' ? { k: 'module-trap', line, bytes: moduleOf(rest[0]).bytes, why } : { k: 'trap', line, action: action(rest[0]), why };
       }
-      case 'assert_invalid': case 'assert_malformed': case 'assert_unlinkable': return { k: 'refused', line, what: op.atom };
+      case 'assert_unlinkable': return { k: 'unlinkable', line, bytes: moduleOf(rest[0]).bytes, why: new TextDecoder().decode(rest[1].text!) };
+      case 'assert_invalid': case 'assert_malformed': return { k: 'refused', line, what: op.atom };
       default: throw new Error(`${name}:${line}: unknown command "${op.atom}"`);
     }
   });

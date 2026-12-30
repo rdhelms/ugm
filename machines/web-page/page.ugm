@@ -38,7 +38,7 @@ component web_page(
   in now: u64;                   // the local time, in seconds since 1970
 
   const FILE: u32 = MIB * 1048576;
-  const HEAP: u32 = MIB * 393216;
+  const HEAP: u32 = MIB * 786432;
   const WIDE: u32 = WINDOW == 0 ? 1280 : (WINDOW == 1 ? 960 : (WINDOW == 2 ? 480 : 640));
   const HIGH: u32 = WINDOW == 0 ? 720 : (WINDOW == 1 ? 960 : (WINDOW == 2 ? 800 : 360));
   const SAMPLES: u32 = 48000;    // of sound in a second
@@ -54,7 +54,7 @@ component web_page(
   mem file: u8[FILE];
   reg file_n: u32;
   const SAVED: u32 = 1048576;
-  mem saved: u8[SAVED];          // what programs keep (localStorage): how long it is, 4 bytes, and a text in UTF-8
+  mem saved: u8[SAVED];          // what programs keep (localStorage, and the databases of indexedDB): how long it is, 4 bytes, and a text in UTF-8
 
   host clock main(ticks = RATE);
   host video screen(memory = picture, width = WIDE, height = HIGH, frame = frame);
@@ -221,7 +221,9 @@ component web_page(
   const TO_PAGE: u32 = TO_SHAPES + LIBRARY_SHAPES_BYTES;
   const TO_GL: u32 = TO_PAGE + LIBRARY_PAGE_BYTES;
   const TO_SOUND: u32 = TO_GL + LIBRARY_GL_BYTES;
-  const TO_START: u32 = TO_SOUND + LIBRARY_SOUND_BYTES;
+  const TO_WASM: u32 = TO_SOUND + LIBRARY_SOUND_BYTES;
+  const TO_STORE: u32 = TO_WASM + LIBRARY_WASM_BYTES;
+  const TO_START: u32 = TO_STORE + LIBRARY_STORE_BYTES;
   const TO_END: u32 = TO_START + LIBRARY_START_BYTES;
   proc ask_page() {
     match asked {
@@ -239,6 +241,8 @@ component web_page(
           for i: u32 in 0..LIBRARY_PAGE_BYTES { given[TO_PAGE + i] = LIBRARY_PAGE[i]; }
           for i: u32 in 0..LIBRARY_GL_BYTES { given[TO_GL + i] = LIBRARY_GL[i]; }
           for i: u32 in 0..LIBRARY_SOUND_BYTES { given[TO_SOUND + i] = LIBRARY_SOUND[i]; }
+          for i: u32 in 0..LIBRARY_WASM_BYTES { given[TO_WASM + i] = LIBRARY_WASM[i]; }
+          for i: u32 in 0..LIBRARY_STORE_BYTES { given[TO_STORE + i] = LIBRARY_STORE[i]; }
           for i: u32 in 0..LIBRARY_START_BYTES { given[TO_START + i] = LIBRARY_START[i]; }
           return;
         }
@@ -337,6 +341,7 @@ component web_page(
         done(int_value(file_n));
       }
       60 | 61 | 62 | 63 | 64 => { ask_graphics(); }
+      70 | 71 | 72 | 73 | 74 | 75 | 76 | 77 | 78 | 79 | 80 | 81 => { ask_program(); }
       _ => { if asked >= 100 { ask_sound(); } else { ask_canvas(); } }
     }
   }
@@ -348,7 +353,7 @@ component web_page(
 
   // ----- WebGL: machines/opengl-es draws
 
-  const GL_STORE: u32 = MIB * 1048576;
+  const GL_STORE: u32 = MIB * 786432;
   const GL_TEXT: u32 = MIB >= 64 ? 262144 : 16384;
   const GL_CALLS: u32 = 16400;
   mem gl_calls: u32[GL_CALLS];
@@ -461,6 +466,7 @@ component web_page(
         heap[state + S_GIVEN] = f64_div(real_of(fa_rise[f]), real_of(fa_units[f]));
         heap[state + S_GIVEN + 1] = f64_div(real_of(fa_fall[f]), real_of(fa_units[f]));
         heap[state + S_GIVEN + 2] = f64_div(real_of(fa_gap[f]), real_of(fa_units[f]));
+        if fa_units[f] == 0 { heap[state + S_GIVEN] = 0; heap[state + S_GIVEN + 1] = 0; heap[state + S_GIVEN + 2] = 0; }   // (the page got no letters)
         done(int_value(f));
         return;
       }

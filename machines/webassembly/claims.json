@@ -5,7 +5,7 @@
     {
       "id": "passes-the-standards-tests",
       "subject": "webassembly",
-      "statement": "On the WebAssembly tier (src/wasm.ts), webassembly passes every case of the 83 scripts of the WebAssembly specification's core test suite at release 2.0 that have a case: a module is instantiated or traps as the script says, and each call and each global gives the bits that the script gives, a NaN where it asks for one, or a trap for the script's reason. The machine is given 64 MiB for memory. Not cases: modules that the script says are refused before they run, since the description does not check modules; and modules that import from another module of the script, with what depends on them, since one machine holds one module. The scripts of the vector instructions are not run.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), webassembly passes every case of the 83 scripts of the WebAssembly specification's core test suite at release 2.0 that have a case: a module is instantiated or traps as the script says, and each call and each global gives the bits that the script gives, a NaN where it asks for one, or a trap for the script's reason. The machine is given 64 MiB for memory. Not cases: modules that the script says are refused before they run, since the description does not check modules; and modules that import from another module of the script, with what depends on them, since the check gives the machine one module at a time. The scripts of the vector instructions are not run.",
       "evidence": "corpus",
       "source": {
         "name": "The core test suite of the WebAssembly specification, release 2.0 (test/core)",

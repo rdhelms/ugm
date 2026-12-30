@@ -17,7 +17,7 @@
 
 import type * as I from './ir.ts';
 import { forChildren, fnWidth } from './analysis.ts';
-import { expressions } from './optimize.ts';
+import { expressions, statements } from './optimize.ts';
 import { andV, armOf, below, big, binaryVal, fit, isZero, maskB, maskN, maskV, orV, shrV, toVal, wide, xorV, type Val } from './values.ts';
 import { INSTRUCTIONS, NAN, type Instruction } from './instructions.ts';
 import { Body, LOAD, Module, STORE, markWritten, T_F32, T_F64, T_I32, T_I64, alignOf, bytesOf, kindOf, typesOf, type Kind } from './wasmcode.ts';
@@ -104,7 +104,8 @@ const MIXED: Act = { k: 'call', halves: [] };
 // The steps of a path, what they do, and what they write of that state: all writes in order, and how many of them come
 // before each step and, last, before the path's end. `starts` has, by slot, what the path has read of the state that it
 // starts from.
-export type Path = { steps: number; acts: Act[]; writes: [slot: number, value: Node][]; before: number[]; starts: Map<number, Node> };
+// `again`: it ends at the place where it starts.
+export type Path = { steps: number; again: boolean; acts: Act[]; writes: [slot: number, value: Node][]; before: number[]; starts: Map<number, Node> };
 
 // A loop with "same_path".
 export type PathLoop = {
@@ -124,6 +125,7 @@ export type PathHost = {
   fnAt: (number | null)[]; // the address of the table of each tabled fn
   called: (CalledFn | null)[]; // the fns that paths can call, each of which the module exports as F and its number
   writtenAt: (number | null)[]; // the address of the marks of each memory whose writes are followed (wasm.ts, Layout.written)
+  programAt: (number | null)[]; // for each memory that holds programs (programMemories), the address of one byte for each element
   regAt: number[]; // the address of each register
   sigs: (string[] | bigint)[]; // the names of each signal's globals, or its constant value
   regClass: bigint[]; // the bits of `changed` that a write of each register sets
@@ -132,7 +134,37 @@ export type PathHost = {
   next: number; // the address of the table that gives, for each path, the next path of its place
   bytes: Bytes; // what recorders have found where the program is
   steady: Steady; // and in the state
+  relies: (mem: number, index: number) => boolean; // see programMemories
 };
+
+// The memories of which a loop with "same_path" reads the element that the first of the values that tell its places apart is the
+// index of: those that hold nothing but programs, for a machine that keeps them apart from what they work on. Such an element
+// seldom changes, so a path does not test it: whoever makes the path says that it relies on the element (PathHost.relies), and
+// all paths are given up when one is written. When that has come too often, relies gives false: paths then test what they read there.
+// (Not for memories of bytes, of which paths test eight at once.)
+export function programMemories(d: I.Design): Set<number> {
+  const out = new Set<number>();
+  const loops: (I.Stmt & { k: 'for' })[] = [];
+  for (const r of [...d.ticks, ...d.procs]) statements(r.body, (s) => { if (s.k === 'for' && s.samePath) loops.push(s); });
+  for (const l of loops) {
+    const key = l.samePath![0];
+    if (key.k !== 'reg') continue;
+    const isKey = (e: I.Expr): boolean => (e.k === 'reg' && e.slot === key.slot) || (e.k === 'slice' && e.lo === 0 && isKey(e.e)) || (e.k === 'zext' && isKey(e.e));
+    const seen = new Set<I.Stmt[]>();
+    const look = (body: I.Stmt[]): void => {
+      if (seen.has(body)) return;
+      seen.add(body);
+      expressions(body, function visit(e): void {
+        if (e.k === 'mem' && isKey(e.index) && d.mems[e.slot].width > 8 && d.mems[e.slot].size > CELLS) out.add(e.slot);
+        if (e.k === 'call') look(d.fns[e.fn].body);
+        forChildren(e, visit);
+      });
+      statements(body, (s) => { if (s.k === 'proc') look(d.procs[s.proc].body); });
+    };
+    look(l.body);
+  }
+  return out;
+}
 
 // The elements of memories that paths have been made for as parts of the program, with the values that they had. One
 // that a recorder finds with another value than an earlier one did is from then on not taken for the program: a program
@@ -207,8 +239,9 @@ export const PLACES = 1 << 15; // the entries of a loop's table of places, a pow
 export const PLACE_BYTES = 16;
 export const MOST_PATHS = 1 << 13; // the most paths of one machine, about 80 MB of WebAssembly
 
-const LEAST_STEPS = 8; // a path of so many steps ends where another one starts
-const MOST_STEPS = 40; // the most steps of a path
+const LEAST_STEPS = 8; // a path of so many steps
+const LEAST_ACTS = 80; // and acts ends where another one starts, or where it starts itself
+const MOST_STEPS = 240; // the most steps of a path
 const MOST_ACTS = 260; // the most acts, after which a path ends with the step that it is in
 // The most acts and computed values of a path with its last step. A step that would take it further, such as one that moves much of a
 // memory, is not in it: engines refuse a function of more than 50,000 locals or 7,654,321 bytes, and are slow to compile a long one.
@@ -269,6 +302,16 @@ function constant(w: number, v: Val): Node {
 const keyOf = (x: Node | null): number => (x === null ? 7 : x.id !== 0 ? x.id : 0x40000 + (typeof x.v === 'bigint' ? Number(x.v & 0xffffffn) : x.v & 0xffffff));
 const alike = (x: Node | null, y: Node | null): boolean => x === y || (x !== null && y !== null && x.id === 0 && y.id === 0 && x.w === y.w && x.v === y.v);
 
+// An index of a memory as a key, and whether two indices are certainly of different elements: those that differ by a constant.
+const placeKey = (at: Node): number | string => (isC(at) ? `${at.v}` : at.id);
+const apart = (x: Node, y: Node): boolean => {
+  if (x.w !== y.w) return false;
+  if (isC(x) && isC(y)) return x.v !== y.v;
+  const [a, i] = x.op === 'add' && isC(x.b!) ? [x.a!, big(x.b!.v)] : [x, 0n];
+  const [b, j] = y.op === 'add' && isC(y.b!) ? [y.a!, big(y.b!.v)] : [y, 0n];
+  return a === b && i !== j;
+};
+
 // ----- recording ---------------------------------------------------------------------------------------------------
 
 // The nodes of the path being recorded, by their keys.
@@ -301,6 +344,7 @@ export class Recorder {
   private writes: Write[] = []; // the step's writes of memories that are not held element by element
   private readonly version: number[]; // how many of the path's acts so far store into each memory
   private readonly stored: (Map<number, Val> | undefined)[] = []; // the elements that they stored, as recorded
+  private readonly holds: (Map<number | string, { at: Node; value: Node }> | undefined)[] = []; // see `holding`
   private acts: Act[] = [];
   private readonly bounded: [node: Node, least: number, most: number, leastBy: Act | null, mostBy: Act | null][] = []; // the nodes whose bounds tests have shown, and what was known before
   private readonly learned: Node[] = []; // the nodes that tests have shown to be constants, in order
@@ -330,11 +374,14 @@ export class Recorder {
     const before = [0];
     let acts = 0;
     let steps = 0;
+    let again = false;
     try {
       const code = Code.of(this.host).loop(l);
       const at: Frame = { locals: [], widths: l.locals, result: null };
+      const start: Val[] = [];
       code.keys.forEach((e, i) => {
         const x = e(this, at);
+        start.push(x.v);
         if (isC(x)) return;
         // The places' own test is made before the path is entered.
         if (i < l.inKey) this.learn(x, x.v); else this.value(x);
@@ -349,8 +396,13 @@ export class Recorder {
         // Where the program goes on at a place that it has computed, as after a return, the path goes on only at the same one.
         if (steps > 0) {
           let key = 0n;
-          code.keys.forEach((e, i) => { const x = this.value(e(this, f)); if (i < l.inKey) key = (key << BigInt(x.w)) | big(x.v); });
-          if (steps >= LEAST_STEPS && known(key)) break;
+          let same = true;
+          code.keys.forEach((e, i) => { const x = this.value(e(this, f)); same &&= x.v === start[i]; if (i < l.inKey) key = (key << BigInt(x.w)) | big(x.v); });
+          if (steps >= LEAST_STEPS && this.acts.length >= LEAST_ACTS) {
+            again = same && code.ends.every((e) => { const x = this.now(e(this, f)); return isC(x) && isZero(x.v); });
+            if (again) acts = this.acts.length; // (with the tests that it is there)
+            if (again || known(key)) break;
+          }
         }
         if (code.body(this, f)) break;
         this.commit();
@@ -362,7 +414,7 @@ export class Recorder {
       if (!(e instanceof Stop)) throw e;
     }
     if (steps === 0) return null;
-    return { steps, acts: this.acts.slice(0, acts), writes: this.written, before, starts: this.starts };
+    return { steps, again, acts: this.acts.slice(0, acts), writes: this.written, before, starts: this.starts };
   }
 
   // ----- nodes -----
@@ -883,8 +935,15 @@ export class Recorder {
     if (isC(x)) return x;
     if (x.w > 64) return this.pair(this.value(this.high(x)), this.value(this.low(x)), x.w);
     const v = this.constant(x.w, x.v);
+    const acts = this.acts.length;
     this.truth(this.bin('eq', x, v));
-    return this.constant(x.w, x.v);
+    // (The test may be one of what x is made of.)
+    if (!x.shown) {
+      this.testing = this.acts[acts] ?? MIXED;
+      this.learn(x, x.v);
+      this.testing = null;
+    }
+    return v;
   }
 
   // Notes that x has the value v, and what follows for the nodes that it is made of.
@@ -1072,8 +1131,12 @@ export class Recorder {
       const x = this.writes[k];
       if (x.mem === mem && this.equal(x.at, at)) return this.now(x.value);
     }
+    const held = this.holding(mem)?.get(placeKey(at));
+    if (held) return this.now(held.value);
     const i = Number(at.v);
+    if (isC(at) && this.host.programAt[mem] !== null && this.host.relies(mem, i)) return this.constant(width, this.element(mem, i));
     const x = this.load(mem, at, 1, this.element(mem, i));
+    this.holding(mem)?.set(placeKey(at), { at, value: x });
     // What is at a place that the path's own start gives is most often the program: its value is tested.
     return isC(at) && !isC(x) && x.op === 'load' && !this.host.bytes.found(mem, i, x.v) ? this.value(x) : x;
   }
@@ -1082,9 +1145,14 @@ export class Recorder {
   private equal(x: Node, y: Node): boolean {
     if (x.w !== y.w) { const w = Math.max(x.w, y.w); return this.equal(this.zext(x, w), this.zext(y, w)); }
     if (this.same(x, y)) return true;
-    const base = (n: Node): Node => (n.op === 'add' && isC(n.b!) ? n.a! : n);
-    if (base(x) === base(y)) return false;
+    if (apart(x, y)) return false;
     return this.truth(this.bin('eq', x, y));
+  }
+
+  // What the path knows of the elements of a memory from having read or written them, by their indices. Not for a memory of
+  // bytes, whose neighbours are read and written together (`joined`, `gathered`).
+  private holding(mem: number): Map<number | string, { at: Node; value: Node }> | null {
+    return this.d.mems[mem].width === 8 ? null : (this.holds[mem] ??= new Map());
   }
 
   // Where a write of an element of a memory goes; null when there is no such element.
@@ -1096,6 +1164,7 @@ export class Recorder {
   }
 
   write(mem: number, at: Node, value: Node): void {
+    if (this.host.programAt[mem] !== null) throw new Stop('a write of a program');
     if (this.d.mems[mem].size <= CELLS) {
       this.wrote[mem] = true;
       this.put(Recorder.cell(mem, Number(at.v), this.d.regs.length), value);
@@ -1135,7 +1204,14 @@ export class Recorder {
     }
     // (The tests and loads that the stores need come before them all.)
     this.acts.push(...stores);
-    for (const x of ws) this.version[x.mem]++;
+    for (const { mem, at, value } of ws) {
+      this.version[mem]++;
+      const holds = this.holding(mem);
+      if (!holds) continue;
+      // Of an element that may be the written one, nothing is known any more.
+      for (const [k, x] of holds) if (!apart(x.at, at)) holds.delete(k);
+      holds.set(placeKey(at), { at, value });
+    }
     this.writes = [];
   }
 
@@ -1599,6 +1675,7 @@ class PathCode {
   private readonly held: (Node | null)[];
   private readonly rank = new Map<number, number>(); // by slot, the place's number among them
   private done = 0; // how many of the path's writes `held` has
+  private top: object = {}; // the start of the path's code
 
   constructor(host: PathHost, path: Path) {
     this.host = host;
@@ -1677,6 +1754,7 @@ class PathCode {
     this.global = global;
     this.fn = fn;
     const b = this.b;
+    this.top = b.loop();
     // Every step of the path must be a step of the loop.
     b.get(0);
     b.i32(l.loop.to - BigInt(this.path.steps));
@@ -1764,6 +1842,8 @@ class PathCode {
     }
     // (Every way above has returned.)
     b.op(0x00);
+    b.end();
+    b.op(0x00);
     return b;
   }
 
@@ -1814,7 +1894,7 @@ class PathCode {
     }
     b.get(0);
     if (steps) { b.i32(steps); b.op(0x6a); }
-    b.op(0x0f);
+    if (this.path.again && this.exit === 0) { b.set(0); b.br(this.top); } else b.op(0x0f);
   }
 
   // Whether what a place is to hold after `steps` steps is a constant that those steps have shown it to hold already.
@@ -2117,6 +2197,14 @@ class PathCode {
         if (isC(r)) {
           value();
           by(Math.min(Number(r.v), ow - 1));
+          b.op(code);
+          mask();
+          return;
+        }
+        if (below(r.can) < ow) {
+          value();
+          this.gen(r);
+          this.convert(kindOf(r.w), ok);
           b.op(code);
           mask();
           return;

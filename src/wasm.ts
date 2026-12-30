@@ -20,7 +20,7 @@
 import type * as I from './ir.ts';
 import { WRITTEN_BLOCK, type Executor, type Tier } from './executor.ts';
 import { checkFits } from './interpret.ts';
-import { Bytes, Steady, calledFns, MOST_PATHS, PLACES, PLACE_BYTES, Recorder, pathModule, type Path, type PathHost, type PathLoop } from './paths.ts';
+import { Bytes, Steady, calledFns, MOST_PATHS, PLACES, PLACE_BYTES, Recorder, pathModule, programMemories, type Path, type PathHost, type PathLoop } from './paths.ts';
 import { bodySize, expressions, optimize, statements } from './optimize.ts';
 import { Body, LOAD, Module, STORE, markWritten, T_F32, T_F64, T_I32, T_I64, Unsupported, alignOf, bytesOf, kindOf, maskOf, s32, s64, typesOf, type Kind } from './wasmcode.ts';
 import { INSTRUCTIONS, NAN, type Instruction } from './instructions.ts';
@@ -84,6 +84,7 @@ export type Layout = {
   sigs: (string[] | bigint)[]; // each signal's globals (those of the signal it equals), or its constant value
   mems: { at: number; bytes: number }[]; // each memory's address and the bytes of each element
   written: (number | null)[]; // for each memory whose writes are followed, the address of its blocks' marks, 32 bits each
+  program: (number | null)[]; // for each memory that holds programs (paths.ts, programMemories), the address of one byte for each element: whether a path relies on it
   mark: string; // the global that holds the mark that a write gives its block
   stale: string; // the global that is 1 when the host has written a memory since the last settle
   round: string | null; // the global that counts the rounds of a module that tells what it reads (wasmSeen); null: it does not
@@ -145,6 +146,7 @@ class Generator {
   private often = 0; // the global that holds how often steps start at a place before a path is made for it
   private readonly pathType: number;
   private readonly fRecord: number;
+  private readonly fRewrite: number;
   private readonly inlineFn: boolean[];
   private readonly inlineProc: boolean[];
   // In a module that tells what it reads: for each memory of more elements than it is asked to leave out, the address of
@@ -152,6 +154,7 @@ class Generator {
   private readonly toldAt: (number | null)[] = [];
   private readonly round: number = 0;
   private readonly writtenAt: (number | null)[]; // Layout.written
+  private readonly programAt: (number | null)[]; // Layout.program
   private readonly mark: number;
   private readonly fSaw: number = 0;
   private tests = 0; // the number of the next test (tally.ts)
@@ -173,6 +176,7 @@ class Generator {
     this.fWide = m.import('env', 'wide', [T_I32, T_I64, T_I64, T_I64, T_I64, T_I32], [T_I64, T_I64]);
     this.fVisit = m.import('env', 'visit', [T_I32], [T_I32]);
     this.fRecord = m.import('env', 'record', [T_I32, T_I32, T_I32], []);
+    this.fRewrite = m.import('env', 'rewrite', [], []);
     if (seenOver !== null) this.fSaw = m.import('env', 'saw', [T_I32, T_I32], []);
     this.fWideDiv = m.declare('wideDiv', [T_I64, T_I64, T_I64, T_I64, T_I32, T_I32], [T_I64, T_I64]);
     this.fWideMul = m.declare('wideMul', [T_I64, T_I64, T_I64, T_I64], [T_I64, T_I64]);
@@ -199,6 +203,8 @@ class Generator {
     d.regs.forEach((x, i) => { if (x.width > 32) this.regAt[i] = this.alloc(x.width <= 64 ? 8 : 16); });
     for (const x of d.mems) this.memAt.push(this.alloc(bytesOf(x.width) * x.size));
     this.writtenAt = d.mems.map((x) => (x.size > FOLLOWED_OVER ? this.alloc(4 * Math.ceil(x.size / WRITTEN_BLOCK)) : null));
+    const programs = programMemories(d);
+    this.programAt = d.mems.map((x, i) => (programs.has(i) ? this.alloc(x.size) : null));
     if (seenOver !== null) for (const x of d.mems) this.toldAt.push(x.size > seenOver ? this.alloc(x.size) : null);
     for (const t of d.tables) {
       const b = bytesOf(t.width);
@@ -334,6 +340,7 @@ class Generator {
         sigs: this.sigPlace.map((p) => (p.k === 'c' ? p.v : p.g.map(exportName))),
         mems: d.mems.map((x, i) => ({ at: this.memAt[i], bytes: bytesOf(x.width) })),
         written: this.writtenAt,
+        program: this.programAt,
         mark: 'mark',
         stale: 'stale',
         round: this.round ? 'round' : null,
@@ -348,6 +355,8 @@ class Generator {
           fnAt: d.fns.map((_, i) => (this.tabled[i] ? this.qAt[i] : null)),
           called: calledFns(d),
           writtenAt: this.writtenAt,
+          programAt: this.programAt,
+          relies: () => false,
           regAt: this.regAt,
           sigs: this.sigPlace.map((p) => (p.k === 'c' ? p.v : p.g.map(exportName))),
           regClass: d.regs.map((_, i) => this.changes.of({ k: 'reg', slot: i })),
@@ -1006,7 +1015,8 @@ class Generator {
         b.set(counter);
         if (k === 'i32' && !s.samePath && !this.round && !this.raw) this.fours(s, counter);
         const comes = b.local(T_I32); // for a loop that has paths: whether the step comes first, or after a path
-        if (s.samePath) { b.i32(1); b.set(comes); }
+        const long = s.to - s.from > BigInt(LONG);
+        if (s.samePath && !long) { b.i32(1); b.set(comes); }
         const out = b.block();
         const loop = b.loop();
         b.get(counter);
@@ -1054,6 +1064,9 @@ class Generator {
     const body = this.current?.body;
     if (!body) return;
     const { b, d } = this;
+    let writes = false;
+    statements(s.body, (x) => { if (x.k === 'set' && x.place.k === 'mem' && this.programAt[x.place.slot] !== null) writes = true; });
+    if (writes) return;
     const outside = (local: number): boolean => {
       let reads = false;
       expressions([{ k: 'if', cond: { k: 'const', w: 1, v: 1n }, then: without(body, s), else: [] }], function visit(e): void {
@@ -1094,7 +1107,9 @@ class Generator {
   // At the start of a step of a loop that has paths: runs the paths of the place at which the step starts, each until
   // one does a step, and then goes on with the loop from the step after it. When none does, the step runs as always.
   // A step that comes first in the loop, or after a path, is then counted: when enough of them have started here, the
-  // host is asked to record a path. (The steps after it are in that path, and need none of their own.)
+  // host is asked to record a path. (The steps after it are in that path, and need none of their own.) In a loop of very many
+  // steps, which mostly ends in the middle of what the program does, the first is not counted, but one at a place that is not
+  // beyond that of the step before, as where the program does something once more.
   //
   // The places are in a table of PLACES entries of PLACE_BYTES bytes: the 64 bits of the first of the loop's keys, the
   // steps counted, and the first path (its number in the module's table of functions; 0: none). A place is at one of
@@ -1124,6 +1139,11 @@ class Generator {
     });
     b.get(key); b.i64(PLACE_HASH); b.op(0x7e); b.i64(64 - Math.log2(PLACES)); b.op(0x88, 0xa7);
     b.i32(Math.log2(PLACE_BYTES)); b.op(0x74); b.set(entry);
+    if (s.to - s.from > BigInt(LONG)) {
+      const last = b.local(T_I64);
+      b.get(key); b.get(last); b.op(0x58); b.get(comes); b.op(0x72); b.set(comes); // le_u
+      b.get(key); b.set(last);
+    }
     const out = b.block();
     const found = b.block();
     const is = (): void => { b.get(entry); b.mem(0x29, 3, at); b.get(key); b.op(0x51); b.brIf(found); };
@@ -1221,6 +1241,13 @@ class Generator {
       b.mem(STORE[`${eb}${k}`], alignOf(eb), at);
       const written = this.writtenAt[p.slot];
       if (written !== null) markWritten(b, () => b.get(addr), eb, written, this.mark);
+      const program = this.programAt[p.slot];
+      if (program !== null) {
+        b.get(addr); b.i32(alignOf(eb)); b.op(0x76); b.mem(LOAD['1i32'], 0, program);
+        b.if();
+        b.call(this.fRewrite);
+        b.end();
+      }
     };
     this.index(p.index, mem.size, eb, addr, store);
   }
@@ -2304,8 +2331,10 @@ const OFTEN = 3000; // how many steps start at a place before a path is made for
 // Making paths may take this part of the time that the machine runs before more steps are asked for: a program that goes
 // on to new places runs each path less. The number rises with the square of how far the time is beyond that.
 const SHARE = 0.15;
+const LONG = 512; // a loop of more steps is of very many
 const NEVER = -0x40000000; // a count of steps from which no path is made for a place
 const LATER = -20000; // a count of steps for a place whose next step gave no path
+const FORGETS = 12; // how often all paths are given up because the program was written, before paths test it instead
 const EACH = 6; // the most paths of one place
 const TOGETHER = 24; // how many paths are waited for before their module is made while the machine runs
 
@@ -2326,6 +2355,9 @@ class Paths {
   private waiting: { loop: number; entry: number; key: bigint; path: Path }[] = [];
   readonly modules: Made[];
   private readonly often: number;
+  private readonly memory: Uint8Array;
+  private readonly program: (Uint8Array | null)[]; // see Layout.program
+  private forgets = 0;
   private made = 1; // the number of the next path
 
   // `modules`: those that a machine has made whose linear memory this one's now holds.
@@ -2350,8 +2382,21 @@ class Paths {
       },
       sig: (i) => m.signalValue(i),
     };
+    this.memory = bytes;
+    this.program = host.programAt.map((at, i) => (at === null ? null : bytes.subarray(at, at + mems[i].size)));
     for (const x of modules) this.place(x);
     this.ask();
+  }
+
+  // Whether a path relies on an element of a memory that holds programs.
+  reliesOn(mem: number, index: number): boolean { return this.program[mem]?.[index] === 1; }
+
+  // Gives up all paths, since an element that one relies on is written. (Their functions stay in the table.)
+  forget(): void {
+    this.forgets++;
+    this.waiting = [];
+    this.program.forEach((x) => x?.fill(0));
+    for (const l of this.host.loops) this.memory.fill(0, l.places, l.places + PLACES * PLACE_BYTES);
   }
 
   private making = 0; // the milliseconds that making paths has taken
@@ -2390,6 +2435,7 @@ class Paths {
     const at = l.places + entry;
     if (this.made + this.waiting.length >= MOST_PATHS) { this.counts[at / 4 + 2] = NEVER; return; }
     const began = performance.now();
+    this.host.relies = (mem, index) => { if (this.forgets >= FORGETS) return false; this.program[mem]![index] = 1; return true; };
     const path = new Recorder(this.host, this.from).record(l, step, (key) => this.has(l, key));
     this.making += performance.now() - began;
     this.counts[at / 4 + 2] = path ? NEVER : LATER;
@@ -2471,6 +2517,7 @@ export class WasmMachine implements Executor {
       visit: (n: number) => (this.visit(n) ? 1 : 0),
       saw: this.saw,
       record: (loop: number, entry: number, step: number) => this.paths!.record(loop, entry, step),
+      rewrite: () => this.paths!.forget(),
     } });
     this.ex = instance.exports as Exports;
     const g = (n: string): WebAssembly.Global => this.ex[n] as WebAssembly.Global;
@@ -2608,6 +2655,7 @@ export class WasmMachine implements Executor {
 
   setMemValue(slot: number, index: number, value: bigint): void {
     const v = this.views[slot];
+    if (this.paths?.reliesOn(slot, index) && BigInt(v[index]) !== value) this.paths.forget();
     if (v instanceof BigUint64Array) v[index] = value;
     else v[index] = Number(value);
     this.wrote(slot, index, 1);
@@ -2643,6 +2691,9 @@ export class WasmMachine implements Executor {
   writeMemory(slot: number, from: Uint32Array, at = 0): void {
     const c = this.views[slot];
     if (c instanceof BigUint64Array) throw new Error(`memory ${this.design.mems[slot].path} is wider than 32 bits`);
+    if (this.layout.program[slot] !== null && this.paths) {
+      for (let i = 0; i < from.length && at + i < c.length; i++) if (this.paths.reliesOn(slot, at + i) && c[at + i] !== from[i]) { this.paths.forget(); break; }
+    }
     c.set(from.length > c.length - at ? from.subarray(0, Math.max(0, c.length - at)) : from, at);
     this.wrote(slot, at, from.length);
     this.stale.value = 1;

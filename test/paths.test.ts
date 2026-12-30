@@ -135,6 +135,109 @@ test('paths give what the reference interpreter gives for programs of any kind, 
   assert.ok(made > 100, `${made} paths were made`);
 });
 
+// A processor that keeps its program apart from what it works on, in words of 64 bits that its instructions find by a
+// base and a distance, as a stack and its frames are: a path relies on such a program, knows the words that it has read
+// and written, and goes round a loop by itself. A place to return to is a word too, computed from one of two.
+const WORDS = `component words {
+  mem program: u32[512];
+  mem data: u64[128];
+  mem lengths: u16[64];
+  mem regs: u32[4];
+  reg pc: u16;
+  reg base: u32;
+  reg state: u2;
+  fn turned(x: u64, by: u6) -> u64 { return (x << by) | (x >> (7'd64 - zext(by, 7))); }
+  tick {
+    for i: u12 in 0..700 same_path(pc, state) {
+      if state == 3 { return; }
+      let op = program[pc[8:0]];
+      let near = (base + zext(op[13:8], 32))[6:0];
+      let far = (regs[op[7:6]] + zext(op[13:8], 32))[6:0];
+      let x = data[near];
+      let y = data[far];
+      pc = pc + 1;
+      match op[3:0] {
+        0 => { data[near] = x + y; }
+        1 => { data[near] = x - sext(op[23:14], 64); }
+        2 => { data[far] = x ^ sext(op[23:14], 64); }
+        3 => { data[near] = turned(x, y[5:0]); }
+        4 => { regs[op[5:4]] = x[31:0] + zext(op[23:14], 32); }
+        5 => { regs[op[5:4]] = regs[op[7:6]] - 1; }
+        6 => { data[near] = cat(x[63:16], op[23:14], x[5:0]); }
+        7 => { data[near] = zext(x[31:0] >> y[4:0], 64); }
+        8 | 9 => { if x[7:0] >= op[31:24] { pc = zext(op[22:14], 16); } }
+        10 => { if regs[op[7:6]] != 0 { pc = zext(op[22:14], 16); } }
+        11 => { data[near] = cat(base, 7'd0, pc[8:0], pc); base = base + zext(op[7:6], 32); pc = zext(op[22:14], 16) + zext(lengths[y[5:0]], 16); }
+        12 => { base = x[63:32]; pc = x[15:0]; }
+        13 => { data[near] = zext(lengths[x[5:0]], 64) + y; if x[4] == 1 { lengths[y[5:0]] = x[15:0] & 3; } }
+        14 => { if op[31:24] == 0 { program[y[8:0]] = x[31:0]; } else { data[near] = x; } }
+        15 => { if op[31:28] == 0 { state = state + 1; } else { regs[op[5:4]] = regs[op[7:6]] + zext(op[13:8], 32); } }
+      }
+    }
+  }
+}`;
+
+test('paths that go round a loop, over a program that is kept apart, give what the reference interpreter gives', () => {
+  let made = 0;
+  for (let seed = 1; seed <= 24; seed++) {
+    let x = seed * 0x9e3779b1;
+    const random = (n: number): number => { x = Math.imul(x ^ (x >>> 15), 0x2c1b3c6d) + 0x6d2b79f5; return ((x ^ (x >>> 12)) >>> 0) % n; };
+    const d = elaborate([{ file: 'words.ugm', text: WORDS }], 'words');
+    const fast = wasmWithPaths(3)(d);
+    const both = [interpreter(d), fast];
+    const write = (mem: string, at: number, v: bigint): void => both.forEach((m) => m.setMemValue(fast.memSlot(mem), at, v));
+    const word = (): bigint => (BigInt(random(65536)) << 48n) | (BigInt(random(65536)) << 24n) | BigInt(random(65536));
+    // Loops of 6 to 45 instructions that are seldom left, some of which call the last 32 instructions, which return.
+    const op = (code: number, to = random(512), of = random(256)): bigint => (BigInt(of) << 24n) | (BigInt(to) << 14n) | BigInt((random(16) << 8) | (random(16) << 4) | code);
+    const usual = (): bigint => op([0, 1, 2, 3, 4, 5, 6, 7, 13, 14, 15][random(11)], random(512), seed % 4 === 0 && random(20) === 0 ? 0 : 16 + random(240));
+    const [seldom, calls] = [random(3), 8 + random(12)];
+    const fill = (): void => {
+      for (let i = 0; i < 480;) {
+        const n = 6 + random(40);
+        for (let k = 0; k < n; k++) write('program', (i + k) % 480, random(8) < seldom ? op(8 + random(2), i, 200 + random(56)) : random(calls) === 0 ? op(11, 480) : usual());
+        write('program', (i + n) % 480, random(4) === 0 ? op(10, i) : op(8, i, random(40)));
+        i += n + 1;
+      }
+      for (let i = 480; i < 512; i++) write('program', i, i % 16 === 15 ? op(12) & ~0xff0n : usual());
+    };
+    fill();
+    for (let i = 0; i < 128; i++) write('data', i, word());
+    for (let i = 0; i < 64; i++) write('lengths', i, BigInt(random(4)));
+    const [pc, state, base] = ['pc', 'state', 'base'].map((n) => d.regs.findIndex((r) => r.path.endsWith(n)));
+    for (let t = 0; t < 150; t++) {
+      if (t % 4 === 3) { const to = BigInt(random(480)); both.forEach((m) => { m.setRegValue(pc, to); m.setRegValue(state, 0n); m.setRegValue(base, to & 63n); }); }
+      if (t % 3 === 2) write('data', random(128), word());
+      if (t % 40 === 39) write('program', random(512), usual());
+      for (const m of both) m.run(1, [], () => false);
+      assert.equal(stateDigest(both[1]), stateDigest(both[0]), `program ${seed}, after tick ${t}`);
+    }
+    made += fast.pathsMade;
+  }
+  assert.ok(made > 100, `${made} paths were made`);
+});
+
+test('a path does not write a program that is kept apart: what relied on it would be wrong', () => {
+  const d = elaborate([{ file: 'words.ugm', text: WORDS }], 'words');
+  const fast = wasmWithPaths(3)(d);
+  const both = [interpreter(d), fast];
+  const write = (mem: string, at: number, v: bigint): void => both.forEach((m) => m.setMemValue(fast.memSlot(mem), at, v));
+  const op = (code: number, at: number, reg: number, n = 0): bigint => (BigInt(n) << 14n) | BigInt((at << 8) | (reg << 6) | code);
+  // Word 1 is an instruction whose number goes up each time round; it is put at place 2.
+  const program = [op(0, 1, 1), op(14, 1, 2), 0n, ...Array.from({ length: 20 }, (_, i) => op(0, 8 + i, 1)), op(8, 0, 0, 0)];
+  program.forEach((v, i) => write('program', i, v));
+  write('regs', 1, 64n);
+  write('regs', 2, 65n);
+  write('data', 1, op(1, 4, 0));
+  write('data', 65, 1n << 14n);
+  write('data', 66, 2n);
+  for (let i = 0; i < 20; i++) write('data', 72 + i, BigInt(i + 1));
+  for (let t = 0; t < 40; t++) {
+    for (const m of both) m.run(1, [], () => false);
+    assert.equal(stateDigest(both[1]), stateDigest(both[0]), `after tick ${t}`);
+  }
+  assert.ok(fast.pathsMade > 0, 'no path was made');
+});
+
 // Runs a program on the tier with paths and on the reference interpreter, and compares them after every tick; `change`
 // may change both before a tick. Returns how many paths were made.
 function same(program: number[], ticks: number, change: (tick: number, write: (at: number, v: number) => void) => void = () => {}): number {

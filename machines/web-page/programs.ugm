@@ -1,0 +1,300 @@
+// Of a web page: the machine that runs its programs in WebAssembly (machines/webassembly). What a program of the page can do with it is
+// in library-wasm.ugm, which asks for what is here.
+//
+// Not there: memories that several programs share (threads), which need a program that runs beside the page (Worker); instructions with
+// vectors; and what version 3 of the standard adds, such as exceptions, memories of 64 bits and objects that are freed by themselves. A module
+// that is not valid is refused only when it cannot be read; the other mistakes that a browser finds in one are not found.
+//
+// A memory of such a program is an ArrayBuffer of JavaScript's machine, so that both work on the same bytes: `heap`.
+
+extend web_page {
+  const LARGE_PAGE: u1 = MIB >= 64;
+  const WA_MODULES: u32 = LARGE_PAGE == 1 ? 33554432 : 65536;
+  const WA_STACK: u32 = LARGE_PAGE == 1 ? 18 : 12;
+  const WA_FUNCS: u32 = LARGE_PAGE == 1 ? 131072 : 1024;
+  const WA_TYPES: u32 = LARGE_PAGE == 1 ? 8192 : 256;
+  const WA_GLOBALS: u32 = LARGE_PAGE == 1 ? 8192 : 256;
+  const WA_TABLES: u32 = LARGE_PAGE == 1 ? 64 : 4;
+  const WA_ELEMS: u32 = LARGE_PAGE == 1 ? 65536 : 256;
+  const WA_MEMORIES: u32 = LARGE_PAGE == 1 ? 256 : 8;
+  const WA_IMPORTS: u32 = 1024;
+  const WA_EXPORTS: u32 = LARGE_PAGE == 1 ? 16384 : 256;
+  mem wa_module: u8[WA_MODULES];
+  reg wa_module_n: u32;
+  mem wa_stack: u64[1 << WA_STACK];
+  mem wa_type_at: u32[WA_TYPES];
+  mem wa_type_params: u16[WA_TYPES];
+  mem wa_type_results: u16[WA_TYPES];
+  mem wa_func_type: u32[WA_FUNCS];
+  mem wa_globals: u64[WA_GLOBALS];
+  mem wa_global_type: u8[WA_GLOBALS];
+  mem wa_global_free: u1[WA_GLOBALS];
+  reg wa_global_n: u32;
+  mem wa_table: u32[WA_TABLES * WA_ELEMS];
+  mem wa_table_size: u32[WA_TABLES];
+  mem wa_table_max: u32[WA_TABLES];
+  mem wa_table_most: u32[WA_TABLES];
+  mem wa_table_type: u8[WA_TABLES];
+  reg wa_table_n: u32;
+  reg wa_memories: u32;
+  mem wa_memory_at: u32[WA_MEMORIES];
+  mem wa_memory_pages: u32[WA_MEMORIES];
+  mem wa_memory_max: u32[WA_MEMORIES];
+  mem wa_memory_most: u32[WA_MEMORIES];
+  mem wa_import_to: u32[WA_IMPORTS];
+  mem wa_export_index: u32[WA_EXPORTS];
+  reg wa_order: u3;
+  reg wa_from: u32;
+  reg wa_length: u32;
+  reg wa_entry: u32;
+  reg wa_top: u32;
+  reg wa_doing: u4;
+  reg wa_trapped: u8;
+  reg wa_fp: u32;
+  mem wa_func_code: u32[WA_FUNCS];
+  reg wa_host_call: u32;
+  reg wa_first_func: u32;
+  reg wa_func_imports: u32;
+  reg wa_grow_what: u32;
+  reg wa_grow_by: u32;
+  inst wa: webassembly(STEPS = 8192, MODULE = WA_MODULES, CODE = LARGE_PAGE == 1 ? 22 : 12, STACK = WA_STACK, CALLS = LARGE_PAGE == 1 ? 16384 : 256, ENTRIES = 256,
+    WORDS = HEAP, MOVES = 1, MEMORIES = WA_MEMORIES, TYPES = WA_TYPES, FUNCS = WA_FUNCS, GLOBALS = WA_GLOBALS, TABLES = WA_TABLES, ELEMS = WA_ELEMS,
+    SEGMENTS = LARGE_PAGE == 1 ? 32768 : 256, ITEMS = LARGE_PAGE == 1 ? 131072 : 512, IMPORTS = WA_IMPORTS, EXPORTS = WA_EXPORTS, BLOCKS = LARGE_PAGE == 1 ? 4096 : 256,
+    memory = heap, module = wa_module, stack = wa_stack, type_at = wa_type_at, type_params = wa_type_params, type_results = wa_type_results, func_type = wa_func_type,
+    globals = wa_globals, global_type = wa_global_type, global_free = wa_global_free, global_n = wa_global_n, table = wa_table, table_size = wa_table_size,
+    table_max = wa_table_max, table_most = wa_table_most, table_type = wa_table_type, table_n = wa_table_n, memories = wa_memories, memory_at = wa_memory_at,
+    memory_pages = wa_memory_pages, memory_max = wa_memory_max, memory_most = wa_memory_most, import_to = wa_import_to, export_index = wa_export_index, top = wa_top, order = wa_order, from = wa_from, length = wa_length, entry = wa_entry,
+    doing = wa_doing, trapped = wa_trapped, fp = wa_fp, func_code = wa_func_code, host_call = wa_host_call, first_func = wa_first_func, func_imports = wa_func_imports, grow_what = wa_grow_what, grow_by = wa_grow_by);
+
+  proc tell_program(what: u3) { wa_order = what; second = 1; }
+
+  // Values. A number of JavaScript's stands for one of 32 bits or a binary64; two whole ones, the lower half first, for one of 64 bits; and
+  // the machine's own number of a reference for the reference.
+  const V_I32: u8 = 0x7F;
+  const V_I64: u8 = 0x7E;
+  const V_F32: u8 = 0x7D;
+  const V_F64: u8 = 0x7C;
+  fn low_word(v: u64) -> u32 {
+    if v[63:48] == javascript.INT { return v[31:0]; }
+    let e: u11 = v[62:52];
+    if v[63:48] > javascript.INT || e < 1023 || e >= 1107 { return v == javascript.TRUE ? 1 : 0; }
+    let m: u64 = zext(cat(1'd1, v[51:0]), 64);
+    let w: u32 = e < 1075 ? (m >> (1075 - e))[31:0] : (m << (e - 1075))[31:0];
+    return v[63] == 1 ? 0 - w : w;
+  }
+  fn as_real(v: u64) -> u64 {
+    return v[63:48] < javascript.INT ? v : (v[63:48] == javascript.INT ? real_of(v[31:0]) : (v == javascript.UNDEFINED ? NAN64 : (v == javascript.TRUE ? 0x3FF0000000000000 : 0)));
+  }
+  // Number i of the row at `from`, or with 0 argument i, and for 64 bits the one after it, as a value of a type.
+  fn value_from(from: u32, i: u32) -> u64 { return from == 0 ? value_in(i) : heap[from + i]; }
+  fn given_as(type: u8, from: u32, i: u32) -> u64 {
+    let v: u64 = value_from(from, i);
+    match type {
+      V_I64 => { return cat(low_word(value_from(from, i + 1)), low_word(v)); }
+      V_F32 => { return zext(f32_from_f64(as_real(v)), 64); }
+      V_F64 => { return as_real(v); }
+      _ => { return zext(low_word(v), 64); }
+    }
+  }
+  fn told_as(type: u8, w: u64) -> u64 {
+    match type {
+      V_F32 => { return f64_from_f32(w[31:0]); }
+      V_F64 => { return f64_nan(w) == 1 ? NAN64 : w; }
+      _ => { return int_value(w[31:0]); }
+    }
+  }
+  fn param_type(t: u32, k: u32) -> u8 { return wa_module[wa_type_at[t] + k]; }
+  // (How many results there are comes between, in one byte for up to 127.)
+  fn result_type(t: u32, k: u32) -> u8 { return wa_module[wa_type_at[t] + zext(wa_type_params[t], 32) + (wa_type_results[t] < 128 ? 1 : 2) + k]; }
+
+  // Values from number i on go to the program's stack: those that a function of type t takes, or gives.
+  proc put_values(t: u32, results: u1, from: u32, i: u32, to: u32) {
+    var at: u32 = i;
+    for k: u32 in 0..65536 {
+      if k >= zext(results == 1 ? wa_type_results[t] : wa_type_params[t], 32) { return; }
+      let type: u8 = results == 1 ? result_type(t, k) : param_type(t, k);
+      wa_stack[to + k] = given_as(type, from, at);
+      at = at + (type == V_I64 ? 2 : 1);
+    }
+  }
+  // And back, to the numbers in the row `to`.
+  proc take_values(t: u32, results: u1, from: u32, to: u32) {
+    var at: u32 = to;
+    for k: u32 in 0..65536 {
+      if k >= zext(results == 1 ? wa_type_results[t] : wa_type_params[t], 32) { return; }
+      let type: u8 = results == 1 ? result_type(t, k) : param_type(t, k);
+      let w: u64 = wa_stack[from + k];
+      heap[at] = real_or(told_as(type, w));
+      at = at + 1;
+      if type == V_I64 { heap[at] = real_of(w[63:32]); at = at + 1; }
+    }
+  }
+  fn real_or(v: u64) -> u64 { return v[63:48] == javascript.INT ? real_of(v[31:0]) : v; }
+  // Whether one of the arguments from i on is none that `given_as` knows.
+  fn strange_values(i: u32) -> u1 {
+    for k: u32 in 0..65536 {
+      if i + k >= asked_n { return 0; }
+      if value_in(i + k)[63:48] > javascript.ONE { return 1; }
+    }
+    return 0;
+  }
+
+  // What the machine came to, in the words of the library: `true` when it waits for the library, whose first number then says for what, the
+  // others with what; `false` when it has trapped, and the first number why; or it is ready, and this is the result of function f (none: NOTHING).
+  const NOTHING: u32 = 0xFFFFFFFF;
+  proc program_rests(f: u32) {
+    let to: u32 = row_in(0) + ROW_HEAD;
+    if wa_doing == webassembly.WAIT {
+      heap[to] = real_of(wa_func_code[wa_host_call] & 0x7FFFFFFF);
+      take_values(wa_func_type[wa_host_call], 0, wa_fp, to + 1);
+      done(javascript.TRUE);
+    } else if wa_doing == webassembly.GROW {
+      heap[to] = real_of(0xFFFFFFFF);        // (-1)
+      heap[to + 1] = real_of(wa_grow_what);
+      heap[to + 2] = real_of(wa_grow_by);
+      done(javascript.TRUE);
+    } else if wa_doing == webassembly.LINK {
+      heap[to] = real_of(0xFFFFFFFE);        // (-2)
+      done(javascript.TRUE);
+    } else if wa_doing == webassembly.STOPPED {
+      heap[to] = real_of(zext(wa_trapped, 32));
+      done(javascript.FALSE);
+    } else if wa_doing == webassembly.READY {
+      if f == NOTHING { done(javascript.UNDEFINED); return; }
+      let t: u32 = wa_func_type[f];
+      if wa_type_results[t] == 1 && result_type(t, 0) != V_I64 { done(told_as(result_type(t, 0), wa_stack[wa_top])); return; }
+      take_values(t, 1, wa_top, to);
+      done(javascript.UNDEFINED);
+    }
+  }
+
+  proc ask_program() {
+    if second == 1 {
+      program_rests(asked <= 72 || asked >= 80 ? count_in(1) : NOTHING);
+      return;
+    }
+    match asked {
+      70 => {                    // (numbers, function, values ...): calls it; null when the library must first make the values numbers
+        if strange_values(2) == 1 { done(javascript.NULL); return; }
+        wa_entry = count_in(1);
+        put_values(wa_func_type[wa_entry], 0, 0, 2, wa_top);
+        tell_program(webassembly.CALL);
+      }
+      71 => {                    // (numbers, function that was called, values ...): what the library's function gives to the program, which goes on; likewise
+        if strange_values(2) == 1 { done(javascript.NULL); return; }
+        put_values(wa_func_type[wa_host_call], 1, 0, 2, wa_fp);
+        tell_program(webassembly.DONE);
+      }
+      80 => {                    // (numbers, function): the same as 70, with the values from the numbers
+        wa_entry = count_in(1);
+        put_values(wa_func_type[wa_entry], 0, row_in(0) + ROW_HEAD, 0, wa_top);
+        tell_program(webassembly.CALL);
+      }
+      81 => {                    // (numbers, function that was called): the same as 71, likewise
+        put_values(wa_func_type[wa_host_call], 1, row_in(0) + ROW_HEAD, 0, wa_fp);
+        tell_program(webassembly.DONE);
+      }
+      72 => { tell_program(webassembly.GROWN); }                                            // (numbers, function that was called): a memory has grown, or can not
+      73 => { tell_program(webassembly.UNDO); }                                             // (numbers): what runs is given up
+      74 => {                    // (numbers, bytes, from, how many): a module is read; null when there is no room for it
+        let n: u32 = count_in(3);
+        if n > WA_MODULES - wa_module_n { done(javascript.NULL); return; }
+        for i: u32 in 0..WA_MODULES { if i < n { wa_module[wa_module_n + i] = byte_at(row_in(1) + ROW_HEAD, count_in(2) + i)[7:0]; } }
+        wa_from = wa_module_n;
+        wa_length = n;
+        wa_module_n = wa_module_n + n;
+        tell_program(webassembly.LOAD);
+      }
+      75 => {                    // (numbers, how many): what it imports, whose places in the store are the numbers
+        for i: u32 in 0..WA_IMPORTS { if i < count_in(1) { wa_import_to[i] = low_word(heap[row_in(0) + ROW_HEAD + i]); } }
+        tell_program(webassembly.LINKED);
+      }
+      76 => { done(int_value(wa_export_index[count_in(0)])); }                       // (which export): its place in the store
+      77 => { make_shared(); }
+      78 => { ask_shared(); }
+      79 => { find_references(row_in(0) + ROW_HEAD, count_in(1)); done(javascript.UNDEFINED); }
+      _ => { done(javascript.UNDEFINED); }
+    }
+  }
+
+  // Something that the library makes for the programs: its place in the store, or 0xFFFFFFFF when there is no room.
+  proc make_shared() {
+    match count_in(0) {
+      1 => {                     // (1, type, size, the most, or 0xFFFFFFFF): a table, whose elements are null
+        let t: u32 = wa_table_n;
+        if t >= WA_TABLES || count_in(2) > WA_ELEMS { done(int_value(0xFFFFFFFF)); return; }
+        wa_table_type[t] = count_in(1)[7:0];
+        wa_table_size[t] = count_in(2);
+        wa_table_most[t] = low_word(value_in(3));
+        wa_table_max[t] = least_of(low_word(value_in(3)), WA_ELEMS);
+        for i: u32 in 0..WA_ELEMS { if i < count_in(2) { wa_table[t * WA_ELEMS + i] = 0; } }
+        wa_table_n = t + 1;
+        done(int_value(t));
+      }
+      2 => {                     // (2, the most pages, or 0xFFFFFFFF): a memory, without its bytes yet
+        let m: u32 = wa_memories + 1;
+        if m >= WA_MEMORIES { done(int_value(0xFFFFFFFF)); return; }
+        wa_memory_pages[m] = 0;
+        wa_memory_most[m] = low_word(value_in(1));
+        wa_memory_max[m] = least_of(low_word(value_in(1)), 65536);
+        wa_memories = m;
+        done(int_value(m));
+      }
+      _ => {                     // (3, type, whether it can be written, value ...): a global
+        let g: u32 = wa_global_n;
+        if g >= WA_GLOBALS { done(int_value(0xFFFFFFFF)); return; }
+        wa_global_type[g] = count_in(1)[7:0];
+        wa_global_free[g] = count_in(2)[0];
+        wa_globals[g] = given_as(count_in(1)[7:0], 0, 3);
+        wa_global_n = g + 1;
+        done(int_value(g));
+      }
+    }
+  }
+  fn least_of(a: u32, b: u32) -> u32 { return a < b ? a : b; }
+
+  // (what, which one, ...). The library has seen to it that the element is there.
+  proc ask_shared() {
+    let k: u32 = count_in(1);
+    match count_in(0) {
+      0 => { done(told_as(wa_global_type[k], wa_globals[k])); }
+      1 => { wa_globals[k] = given_as(wa_global_type[k], 0, 2); done(javascript.UNDEFINED); }
+      2 => { done(int_value(wa_table[k * WA_ELEMS + count_in(2)])); }
+      3 => { wa_table[k * WA_ELEMS + count_in(2)] = count_in(3); done(javascript.UNDEFINED); }
+      4 => { done(int_value(wa_table_size[k])); }
+      5 => {                     // (5, table, how many more, their value): how many there were, or -1
+        let n: u32 = wa_table_size[k];
+        if count_in(2) > wa_table_max[k] - n { done(int_value(0xFFFFFFFF)); return; }
+        for i: u32 in 0..WA_ELEMS { if i < count_in(2) { wa_table[k * WA_ELEMS + n + i] = count_in(3); } }
+        wa_table_size[k] = n + count_in(2);
+        done(int_value(n));
+      }
+      6 => { wa_memory_at[k] = row_in(2) + ROW_HEAD; wa_memory_pages[k] = count_in(3); done(javascript.UNDEFINED); }   // (6, memory, row, pages)
+      7 => { done(int_value(wa_globals[k][63:32])); }                                // the upper half of a global of 64 bits
+      8 => { done(int_value(wa_func_type[k])); }
+      9 => {                     // (9, type, i): how many it takes, how many it gives, and then what these are
+        let i: u32 = count_in(2);
+        let n: u32 = zext(wa_type_params[k], 32);
+        done(int_value(i == 0 ? n : (i == 1 ? zext(wa_type_results[k], 32) : zext(i - 2 < n ? param_type(k, i - 2) : result_type(k, i - 2 - n), 32))));
+      }
+      10 => { done(int_value(wa_table_most[k])); }
+      11 => { done(int_value(wa_memory_most[k])); }
+      12 => { done(int_value(zext(wa_table_type[k], 32))); }
+      13 => { done(int_value(zext(wa_global_type[k], 32))); }
+      14 => { done(int_value(zext(wa_global_free[k], 32))); }
+      15 => { done(int_value(wa_first_func)); }                                      // of the module given last: the place of its first function,
+      _ => { done(int_value(wa_first_func - wa_func_imports)); }                     // and that less the functions that it imports
+    }
+  }
+
+  // Which of the library's n references a program may still have: a 1 for each goes to the bytes at `to`. A value on the stack is taken for one that it
+  // may not be.
+  proc find_references(to: u32, n: u32) {
+    for i: u32 in 0..1 << WA_STACK { if wa_stack[i][63:32] == 0 { found_reference(to, n, wa_stack[i][31:0]); } }
+    for i: u32 in 0..WA_GLOBALS { if i < wa_global_n && wa_global_type[i] == 0x6F { found_reference(to, n, wa_globals[i][31:0]); } }
+    for t: u32 in 0..WA_TABLES {
+      if t < wa_table_n && wa_table_type[t] == 0x6F { for i: u32 in 0..WA_ELEMS { if i < wa_table_size[t] { found_reference(to, n, wa_table[t * WA_ELEMS + i]); } } }
+    }
+  }
+  proc found_reference(to: u32, n: u32, r: u32) { if r != 0 && r <= n { put_byte(to, r - 1, 1); } }
+}

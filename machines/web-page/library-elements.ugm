@@ -1,7 +1,7 @@
 // Of the part of a web page that is written in JavaScript: what a page is made of: its elements, and how they are found.
 
 extend web_page {
-  const LIBRARY_ELEMENTS_BYTES: u32 = 57196;
+  const LIBRARY_ELEMENTS_BYTES: u32 = 57720;
   const LIBRARY_ELEMENTS: u8[LIBRARY_ELEMENTS_BYTES] = [
     10,
     "  // The window: how much of the page is seen, and from where. Some of what the parts above ask is answered further below.", 10,
@@ -812,6 +812,11 @@ extend web_page {
     "      if (ENDS_P.has(name)) for (let j = this.open.length - 1; j > 0; j--) { const n = this.open[j].name; if (n === 'p') { this.open.length = j; break; } if (!/^(b|i|u|s|em|strong|small|big|code|font|span|a|tt)$/.test(n)) break; }", 10,
     "      const c = CLOSES[name];", 10,
     "      if (c) for (let j = this.open.length - 1; j > 0; j--) { const n = this.open[j].name; if (c[1].split(' ').includes(n)) break; if (c[0].split(' ').includes(n)) this.open.length = j; }", 10,
+    "      // The parts of a table that stand between, where the text leaves them out.", 10,
+    "      const between = n => { const d = dataOf(newElement(n)); this.add(d); this.open.push(d); }, cell = name === 'td' || name === 'th';", 10,
+    "      if (this.top.name === 'colgroup' && name !== 'col' && name !== 'template') this.open.pop();", 10,
+    "      if (this.top.name === 'table') { if (cell || name === 'tr') between('tbody'); else if (name === 'col') between('colgroup'); }", 10,
+    "      if (cell && /^t(body|head|foot)$/.test(this.top.name)) between('tr');", 10,
     "      if (HEADING.test(name) && HEADING.test(this.top.name)) this.open.pop();", 10,
     "      if (name === 'a') for (let j = this.open.length - 1; j > 0 && !HOLDS.has(this.open[j].name); j--) if (this.open[j].name === 'a') { this.open.splice(j, 1); break; }", 10,
     "      const inSvg = name === 'svg' || !!this.top.space && this.top.name !== 'foreignObject';", 10,

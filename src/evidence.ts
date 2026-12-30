@@ -56,7 +56,8 @@ export type Claim = {
   evidence: EvidenceKind;
   source: { name: string; url: string; revision: string; licence: string; origin: Origin };
   check: string; // the id of the check that reruns the evidence
-  expect: { unit: string; total: number; passing: number }; // the result the check must give
+  // The result the check must give; failing: the ids of the units that do not pass, every one of them, when the claim names them.
+  expect: { unit: string; total: number; passing: number; failing?: string[] };
   // The game whose files the check runs, as catalog.json titles it among the games of the claim's machine; absent
   // when the check runs no game made for the machine.
   game?: string;
@@ -267,9 +268,16 @@ export function parseClaims(data: unknown): Claims {
     if (originKind === 'written-from-specification' || originKind === 'simulated-from-die-netlist' || (originKind === 'generated-by-implementation' && 'from' in org)) origin.from = str(org, 'from', `${what}.source.origin`);
     else if ('from' in org) fail(`${what}.source.origin.from is given, but ${originKind} names nothing`);
     const exp = obj(o.expect, `${what}.expect`);
-    only(exp, ['unit', 'total', 'passing'], `${what}.expect`);
-    const expect = { unit: str(exp, 'unit', `${what}.expect`), total: count(exp, 'total', `${what}.expect`), passing: count(exp, 'passing', `${what}.expect`) };
+    only(exp, ['unit', 'total', 'passing', 'failing'], `${what}.expect`);
+    const expect: Claim['expect'] = { unit: str(exp, 'unit', `${what}.expect`), total: count(exp, 'total', `${what}.expect`), passing: count(exp, 'passing', `${what}.expect`) };
     if (expect.passing > expect.total) fail(`${what}.expect.passing is more than its total`);
+    if ('failing' in exp) {
+      const failing = exp.failing;
+      if (!Array.isArray(failing) || failing.some((id) => typeof id !== 'string' || id === '')) fail(`${what}.expect.failing is not a list of unit ids`);
+      const ids = failing as string[];
+      if (new Set(ids).size !== ids.length || ids.length !== expect.total - expect.passing) fail(`${what}.expect.failing does not name each of the ${expect.total - expect.passing} units that do not pass once`);
+      expect.failing = ids;
+    }
     const claim: Claim = {
       id: str(o, 'id', what),
       subject: str(o, 'subject', what),
@@ -286,6 +294,15 @@ export function parseClaims(data: unknown): Claims {
   const ids = claims.map((c) => c.id);
   if (new Set(ids).size !== ids.length) fail('claim ids repeat');
   return { machine, original: top.original as boolean, claims };
+}
+
+// How the units that do not pass in a result differ from those that a claim names as `failing`, or null when they are the same.
+function notAsNamed(r: CheckResult, failing: readonly string[]): string | null {
+  const fail = new Set(r.items.filter((i) => i.passed !== i.total).map((i) => i.id));
+  const named = new Set(failing);
+  const says = (ids: string[], what: string): string[] => (ids.length > 0 ? [`${ids.join(' ')} ${what}`] : []);
+  const out = [...says([...fail].filter((id) => !named.has(id)), 'fail, which the claim does not name'), ...says([...named].filter((id) => !fail.has(id)), 'do not fail, which the claim names')];
+  return out.length > 0 ? out.join('; ') : null;
 }
 
 // Judges every claim of every machine against the registered checks and their results. Each problem is one
@@ -305,8 +322,11 @@ export function judge(machines: Claims[], checks: Check[], results: Map<string, 
       if (!r) { out.push(v('the check has not been run')); continue; }
       const got = { unit: r.unit, total: r.items.length, passing: passingItems(r) };
       const e = claim.expect;
+      const others = e.failing ? notAsNamed(r, e.failing) : null;
       if (got.unit !== e.unit || got.total !== e.total || got.passing !== e.passing) {
-        out.push(v(`claimed ${e.passing}/${e.total} ${e.unit}s pass; the check gives ${got.passing}/${got.total} ${got.unit}s`));
+        out.push(v(`claimed ${e.passing}/${e.total} ${e.unit}s pass; the check gives ${got.passing}/${got.total} ${got.unit}s${others ? `: ${others}` : ''}`));
+      } else if (others) {
+        out.push(v(others));
       } else {
         out.push(v(null));
       }
@@ -318,16 +338,17 @@ export function judge(machines: Claims[], checks: Check[], results: Map<string, 
   return out;
 }
 
-// Whether a claim can be judged from the shares of its check's run (judgeShare): it claims that every unit passes, so
-// that each unit's own result, wherever it is run, is enough to judge it.
-export const judgedByShares = (claim: Claim): boolean => claim.expect.passing === claim.expect.total;
+// Whether a claim can be judged from the shares of its check's run (judgeShare): it claims that every unit passes, or
+// names every one that does not, so that each unit's own result, wherever it is run, is enough to judge it.
+export const judgedByShares = (claim: Claim): boolean => claim.expect.passing === claim.expect.total || claim.expect.failing !== undefined;
 
 // Judges the claims of one check from a run over one share of its units (Check.divide, shareOf): `units` is every unit
 // of a whole run, and `result` is the run over `share`. A claim holds for the share when the result gives exactly the
 // share's units, in order (no unit lost or added), in the claimed unit; the whole run's units number the claimed
-// total; and every unit of the share passes every one of its cases. So a claim holds for every share of a division
-// exactly when judge() would find that it holds for the whole run. A claim that some unit fails is not judged from
-// shares.
+// total; every unit that the claim names as failing is one of them; and the units of the share that do not pass every
+// one of their cases are those that the claim names. So a claim holds for every share of a division exactly when judge()
+// would find that it holds for the whole run. A claim that some unit fails, and that does not name it, is not judged
+// from shares.
 export function judgeShare(machines: Claims[], check: Check, units: readonly string[], share: readonly string[], result: CheckResult): Verdict[] {
   const out: Verdict[] = [];
   for (const m of machines) {
@@ -336,12 +357,15 @@ export function judgeShare(machines: Claims[], check: Check, units: readonly str
       const v = (problem: string | null): Verdict => ({ machine: m.machine, claim: claim.id, check: check.id, problem });
       const e = claim.expect;
       const ids = result.items.map((i) => i.id);
-      const failing = result.items.filter((i) => i.passed !== i.total).map((i) => i.id);
+      const failing = e.failing ?? [];
+      const others = notAsNamed(result, failing.filter((id) => share.includes(id)));
+      const unknown = failing.filter((id) => !units.includes(id));
       if (check.machine !== m.machine) out.push(v(`check "${check.id}" belongs to machine "${check.machine}"`));
       else if (!judgedByShares(claim)) out.push(v(`claimed ${e.passing}/${e.total} ${e.unit}s pass, which names no units, so a share of the run cannot judge it`));
       else if (JSON.stringify(ids) !== JSON.stringify(share)) out.push(v(`the share's run gives the units ${ids.join(' ')}, not the share's units ${share.join(' ')}`));
       else if (result.unit !== e.unit || units.length !== e.total) out.push(v(`claimed ${e.total} ${e.unit}s; the check has ${units.length} ${result.unit}s`));
-      else if (failing.length > 0) out.push(v(`claimed every ${e.unit} passes; in this share ${failing.join(' ')} fail`));
+      else if (unknown.length > 0) out.push(v(`the claim names ${unknown.join(' ')}, which the check does not have`));
+      else if (others) out.push(v(`in this share ${others}`));
       else out.push(v(null));
     }
   }

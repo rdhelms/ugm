@@ -1220,13 +1220,18 @@ extend javascript {
     }
   }
 
+  // The innermost expression with an assignment's rule that is being read. (Its call_x is where it began.)
+  fn expression() -> u32 {
+    var c: u32 = calls;
+    for i: u32 in 0..CALLS { if call_rule[c] == R_ASSIGN || c == 0 { return c; } c = c - 1; }
+    return c;
+  }
   // The rule that runs goes on as an arrow function, whose => is looked at, and whose parameters are `list`: an N_NAME, or an N_LIST.
   // The names read since ref number `from_ref`, and the scopes opened since `from_scope`, stand in it.
   proc begin_arrow(list: u32, from_ref: u32, from_scope: u32, marks: u16) {
     let outside: u32 = scope;
-    let from: u32 = n_kind[list] == N_NAME ? n_at[list] : tok_from;
     new_function(ARROW | marks);
-    fn_from[fn_now] = from;
+    fn_from[fn_now] = call_x[expression()];
     open_scope(S_FUNCTION);
     fn_scope[fn_now] = scope;
     if marks & WAITS != 0 { no_await(from_ref); }

@@ -12,7 +12,7 @@ import { Session } from '../src/host.ts';
 import { wasm, type WasmMachine } from '../src/wasm.ts';
 import { ungzipped, zip } from '../web/zip.ts';
 import { unitsOfRun } from './singlestep.ts';
-import { LETTERS, webPageDesign } from './web-page-canvas.ts';
+import { LETTERS, webPageDesign } from './web-platform-tests.ts';
 import { PAGES } from './web-page-webgl-pages.ts';
 
 const REVISION = '2b9666b8a8d14939e0f3133b6b1e74f0e41b8d4b';
