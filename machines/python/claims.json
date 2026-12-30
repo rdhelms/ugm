@@ -1,0 +1,95 @@
+{
+  "machine": "python",
+  "original": false,
+  "claims": [
+    {
+      "id": "passes-pythons-tests-of-the-language",
+      "subject": "python",
+      "statement": "On the WebAssembly tier (src/wasm.ts), python passes 1,201 of 1,742 tests that CPython has for itself, of the 39 files of its folder Lib/test that are about the language itself: its statements, functions, classes, generators, exceptions and patterns, which checks/python-tests.ts lists. Python's own module unittest says which test passes. Tests that are about CPython's own workings, about files and processes, or about gigabytes of memory are skipped and not counted, as are tests written as sessions in the documentation (doctest). A test that takes more than 1.6 million ticks fails. Not run are the files test_grammar, test_type_params and test_type_aliases, whose text python does not take as a whole because of the syntax `except*` and of type parameters, and those files that hold only sessions.",
+      "evidence": "corpus",
+      "source": {
+        "name": "CPython's own tests, version 3.13.11 (Lib/test)",
+        "url": "https://github.com/python/cpython/tree/627894459a84be3488a1789919679c997056a03c/Lib/test",
+        "revision": "627894459a84be3488a1789919679c997056a03c",
+        "licence": "PSF-2.0; fetched when the check runs and never stored here",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/python/cpython/tree/627894459a84be3488a1789919679c997056a03c/Lib/test"
+        }
+      },
+      "check": "python-language-tests",
+      "expect": {
+        "unit": "test",
+        "total": 1742,
+        "passing": 1201
+      }
+    },
+    {
+      "id": "passes-pythons-tests-of-its-types",
+      "subject": "python",
+      "statement": "On the WebAssembly tier (src/wasm.ts), python passes 907 of 1,106 tests that CPython has for itself, of the 21 files of its folder Lib/test that are about its built-in types, such as numbers, texts, lists and dictionaries, which checks/python-tests.ts lists. Python's own module unittest says which test passes. Tests that are about CPython's own workings, about files and processes, or about gigabytes of memory are skipped and not counted, as are tests written as sessions in the documentation (doctest). A test that takes more than 1.6 million ticks fails. Not run are test_set, which takes minutes, and test_array.",
+      "evidence": "corpus",
+      "source": {
+        "name": "CPython's own tests, version 3.13.11 (Lib/test)",
+        "url": "https://github.com/python/cpython/tree/627894459a84be3488a1789919679c997056a03c/Lib/test",
+        "revision": "627894459a84be3488a1789919679c997056a03c",
+        "licence": "PSF-2.0; fetched when the check runs and never stored here",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/python/cpython/tree/627894459a84be3488a1789919679c997056a03c/Lib/test"
+        }
+      },
+      "check": "python-type-tests",
+      "expect": {
+        "unit": "test",
+        "total": 1106,
+        "passing": 907
+      }
+    },
+    {
+      "id": "passes-pythons-tests-of-its-modules",
+      "subject": "python",
+      "statement": "On the WebAssembly tier (src/wasm.ts), python passes 4,315 of 4,859 tests that CPython has for itself, of the 48 files of its folder Lib/test that are about modules of its standard library, such as re, json, random and math, which checks/python-tests.ts lists. Python's own module unittest says which test passes. Tests that are about CPython's own workings, about files and processes, or about gigabytes of memory are skipped and not counted, as are tests written as sessions in the documentation (doctest). A test that takes more than 1.6 million ticks fails. Not run are the files about the modules that python does not have, about those that reach the computer around a program, such as os, io, shutil, threading and time, and test_datetime, test_argparse and test_logging.",
+      "evidence": "corpus",
+      "source": {
+        "name": "CPython's own tests, version 3.13.11 (Lib/test)",
+        "url": "https://github.com/python/cpython/tree/627894459a84be3488a1789919679c997056a03c/Lib/test",
+        "revision": "627894459a84be3488a1789919679c997056a03c",
+        "licence": "PSF-2.0; fetched when the check runs and never stored here",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/python/cpython/tree/627894459a84be3488a1789919679c997056a03c/Lib/test"
+        }
+      },
+      "check": "python-module-tests",
+      "expect": {
+        "unit": "test",
+        "total": 4859,
+        "passing": 4315
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "python",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), python runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that python uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs python). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "python-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

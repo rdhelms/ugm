@@ -1,0 +1,479 @@
+// Pyxel 3.0.8, the console for small games in the style of old ones, with 16 colours and four voices, that are written in Python
+// (https://github.com/kitao/pyxel). The language is machines/python. Of what Pyxel gives a program, most is a program in Python, too
+// (library.ugm); here is what that cannot do by itself or not fast enough: the files, the keys, the mouse, the gamepad, the clock and
+// what is kept; drawing.ugm draws, sound.ugm has the voices, recordings.ugm unpacks sound files, and numbers.ugm has sines, random
+// numbers and noise.
+//
+// Derived from Pyxel 3.0.8 and the libraries rand, noise and fontdue that it uses (MIT, revisions in about.json). Evidence: the claims in claims.json.
+//
+// Time. Pyxel says nothing about how fast a program runs. Here a tick, of which there are 23,520 in a 60th of a second, runs up to
+// STEPS of its steps, or one of the functions below. As Pyxel does, a program that is late calls its update several times before it
+// draws again.
+//
+// A game can reach nothing but its own files, and those that it wrote. An error that ends it is shown on the screen, where Pyxel prints it.
+//
+// Not described: the module pyxel.cube, the editor, films of the screen (screencast), sounds written to files (Sound.save, Music.save),
+// the music that gen_bgm composes, and the key combinations with Alt. Pictures are PNG or JPEG, recorded sounds WAV, Ogg Vorbis or MP3, and
+// fonts BDF or TrueType. A screen has 1,024 by 1,024 dots at most, and 8 channels can be heard. icon, title and fullscreen do nothing.
+
+const PYXEL_KEYS: u32 = 104;
+// The keys: the place of each on a keyboard, as USB numbers them, and what it types, alone and with Shift.
+const PYXEL_PLACES: u8[PYXEL_KEYS] = [
+  4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+  30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 51, 52, 53, 54, 55, 56, 57,
+  58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83,
+  84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 224, 225, 226, 227, 228, 229, 230, 231, 100, 101
+];
+const PYXEL_TYPES: u8[PYXEL_KEYS] = [
+  "abcdefghijklmnopqrstuvwxyz", "1234567890", 13, 27, 8, 9, " -=[]", 92, ";'`,./", 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127, 0, 0, 0, 0, 0, 0, 0,
+  "/*-+", 13, "1234567890.", 0, 0, 0, 0, 0, 0, 0, 0, 92, 0
+];
+const PYXEL_SHIFTED: u8[PYXEL_KEYS] = [
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "!@#$%^&*()", 13, 27, 8, 9, " _+{}|:", 34, "~<>?", 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 127, 0, 0, 0, 0, 0, 0, 0,
+  "/*-+", 13, "1234567890.", 0, 0, 0, 0, 0, 0, 0, 0, "|", 0
+];
+
+component pyxel(
+  STEPS: u32 = 32,               // of the program in a tick, at most
+  MIB: u32 = 1                   // how much the machine can hold, in units of 1,048,576 words. 32 is enough for every example of Pyxel
+) {
+  in keys: u104;
+  in pad: u15;                   // the gamepad: 0 to 3 up, down, left, right, then a, b, x, y, back, start, the left and the right shoulder, the left and the right stick pressed
+  in stick_x: u16;
+  in stick_y: u16;
+  in stick2_x: u16;
+  in stick2_y: u16;
+  in mouse_x: u16;
+  in mouse_y: u16;
+  in mouse_dx: u16;
+  in mouse_dy: u16;
+  in mouse_buttons: u3;
+  in wheel_x: u16;
+  in wheel_y: u16;
+  in now: u64;                   // the local time, in seconds since 1970
+
+  const WIDE: u32 = 1024;        // the largest screen
+  const HIGH: u32 = 1024;
+  const SAMPLES: u32 = 22050;    // of sound in a second
+  const FINE: u32 = 64;          // ticks for each
+  const SECOND: u32 = SAMPLES * FINE;
+
+  mem picture: u24[WIDE * HIGH];
+  reg picture_w: u32;
+  reg picture_h: u32;
+  reg shows: u1;                 // the picture is a new one
+  wire frame: u1;
+  wire heard: u1;
+  wire level_out: u16;
+  wire shown_w: u32;
+  wire shown_h: u32;
+  const FILE: u32 = MIB * 8388608;
+  mem file: u8[FILE];
+  reg file_n: u32;
+  const SAVED: u32 = 1048576;
+  mem saved: u8[SAVED];          // the files that games write: how long all is, 4 bytes, and the library's list of them
+
+  host clock main(ticks = SECOND);
+  host video screen(memory = picture, width = WIDE, height = HIGH, frame = frame, shown_width = shown_w, shown_height = shown_h);
+  host audio speaker(samples = SAMPLES, strobe = heard, channels = [level_out]);
+  host media game(memory = file, length = file_n);
+  host save storage(memory = saved);
+  host keyboard typing(input = keys, chars = PYXEL_TYPES);
+  host keyboard shifted(input = keys, chars = PYXEL_SHIFTED, held = [95, 99]);
+  host places keyboard(input = keys, usages = PYXEL_PLACES);
+  host pad gamepad(input = pad, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+    labels = ["A", "B", "X", "Y", "Back", "Start", "L", "R", "Left stick", "Right stick"], sticks = [stick_x, stick_y, stick2_x, stick2_y]);
+  host pointer mouse(video = screen, x = mouse_x, y = mouse_y, motion_x = mouse_dx, motion_y = mouse_dy, buttons = mouse_buttons, wheel_x = wheel_x, wheel_y = wheel_y);
+  host time clock(input = now);
+
+  // ----- Python's machine, and what it shares with Pyxel
+
+  mem heap: u64[MIB * 1048576];
+  mem stack: u64[262144];
+  mem given: u8[4194304];
+  mem kept: u64[64];
+  reg doing: u4;
+  reg asked: u8;
+  reg ask_at: u32;
+  reg asked_n: u32;
+  reg answer: u64;
+  reg need: u32;
+  reg free_at: u32;
+  inst vm: python(STEPS = STEPS, HEAP = MIB * 1048576, heap = heap, stack = stack, given = given, kept = kept, doing = doing, asked = asked, ask_at = ask_at,
+    asked_n = asked_n, answer = answer, need = need, free_at = free_at);
+  const SCREEN: u32 = 48;        // in `kept`, for the machine: the canvas that is shown,
+  const LETTERS: u32 = 49;       // the Image with the letters,
+  const IMAGES: u32 = 50;        // the list of the Images,
+  const TILEMAPS: u32 = 51;      // that of the Tilemaps,
+  const COLOURS: u32 = 52;       // and that of the colours
+
+  proc give(v: u64) { answer = v; doing = python.ANSWERED; }
+  proc give_int(v: u32) { give(cat(python.INT, sext(v, 48))); }
+  proc give_f32(v: u32) { let d: u64 = f64_from_f32(v); give(f64_nan(d) == 1 ? 0x7FF8000000000000 : d); }
+  proc give_truth(v: u1) { give(v == 1 ? python.TRUE : python.FALSE); }
+  proc nothing() { give(python.NONE); }
+  // The library's own function does it, which also finds what is wrong with the arguments.
+  proc otherwise() { doing = python.REFUSES; }
+  fn int(i: u32) -> u32 { return arg(i)[31:0]; }
+  fn length(p: u32) -> u32 { return heap[p + 2][31:0]; }                // of a list or bytes
+  fn item(list: u64, i: u32) -> u64 { return i < length(list[31:0]) ? heap[heap[list[31:0] + 2][63:32] + 1 + i] : python.NONE; }
+
+  // ----- the clock
+
+  reg ticks: u64;                // since the start
+  reg fps: u32;
+  reg part_of_frame: u32;        // the fps are added to it in every tick, up to the ticks in a second
+  reg due: u32;                  // the frames that have begun and were not taken yet
+  reg resting: u32;              // for how many ticks what was drawn keeps the machine busy
+  comb {
+    frame = shows;
+    heard = ticks[5:0] == 63;
+    level_out = sounding;
+    shown_w = picture_w == 0 ? 256 : picture_w;
+    shown_h = picture_h == 0 ? 256 : picture_h;
+    vm.wake = 0;
+  }
+
+  // ----- the keys, the mouse and the gamepad: what they do waits here until the library takes it
+
+  // 43..40: 1 the mouse is moved, 2 a button goes down, 3 up, 4 the wheel turns, 5 a key goes down, 6 up, 7 it is still down, 8 the gamepad's button goes down,
+  // 9 up, 10 a stick is moved; then two numbers of 16 bits: 31..16 and 15..0.
+  mem queue: u48[256];
+  reg queue_at: u8;
+  reg queue_n: u8;
+  reg were: u104;
+  reg looked: u7;
+  reg held: u32;                 // the key that went down last, plus 1
+  reg again: u32;                // in how many ticks it types again
+  reg was_x: u16;
+  reg was_y: u16;
+  reg was_dx: u16;
+  reg was_dy: u16;
+  reg were_buttons: u3;
+  reg was_wheel_y: u16;
+  reg was_pad: u15;
+  mem was_stick: u16[4];
+  proc tell(what: u4, a: u16, b: u16) {
+    if queue_n < 255 {
+      queue[queue_at + queue_n] = cat(4'd0, what, 8'd0, b, a);
+      queue_n = queue_n + 1;
+    }
+  }
+  // Of a key: its place, and what it types.
+  fn typed(k: u7) -> u16 { return zext((keys[95] | keys[99]) == 1 ? PYXEL_SHIFTED[k] : PYXEL_TYPES[k], 16); }
+  proc look() {
+    let k: u7 = looked;
+    looked = zext(k, 32) == PYXEL_KEYS - 1 ? 0 : k + 1;
+    if held != 0 && again != 0 { again = again - 1; }
+    if (keys >> k)[0] != (were >> k)[0] {
+      were = were ^ (104'd1 << k);
+      if (keys >> k)[0] == 1 {
+        tell(5, zext(PYXEL_PLACES[k], 16), typed(k));
+        held = zext(k, 32) + 1;
+        again = SECOND / 2;
+      } else {
+        tell(6, zext(PYXEL_PLACES[k], 16), 0);
+        if held == zext(k, 32) + 1 { held = 0; }
+      }
+    } else if held != 0 && again == 0 {
+      tell(7, 0, typed((held - 1)[6:0]));
+      again = SECOND / 30;
+    } else if mouse_x != was_x || mouse_y != was_y || mouse_dx != was_dx || mouse_dy != was_dy {
+      if queue_n < 128 {
+        tell(1, mouse_x, mouse_y);
+        was_x = mouse_x;
+        was_y = mouse_y;
+        was_dx = mouse_dx;
+        was_dy = mouse_dy;
+      }
+    } else if mouse_buttons != were_buttons {
+      let b: u32 = mouse_buttons[0] != were_buttons[0] ? 0 : (mouse_buttons[1] != were_buttons[1] ? 1 : 2);
+      were_buttons = were_buttons ^ (3'd1 << b[1:0]);
+      tell((mouse_buttons >> b[1:0])[0] == 1 ? 2 : 3, b[15:0], 0);
+    } else if wheel_y != was_wheel_y {
+      tell(4, was_wheel_y - wheel_y, 0);
+      was_wheel_y = wheel_y;
+    } else if pad != was_pad {
+      for i: u32 in 0..14 {
+        if (pad >> i[3:0])[0] != (was_pad >> i[3:0])[0] { tell((pad >> i[3:0])[0] == 1 ? 8 : 9, i[15:0], 0); }
+      }
+      was_pad = pad;
+    } else {
+      see_stick(k[1:0], k[1] == 0 ? (k[0] == 0 ? stick_x : stick_y) : (k[0] == 0 ? stick2_x : stick2_y));
+    }
+  }
+  proc see_stick(i: u2, v: u16) {
+    if was_stick[i] != v && queue_n < 192 { was_stick[i] = v; tell(10, zext(i, 16), v); }
+  }
+
+  // ----- files and pictures
+
+  const BYTES: u32 = MIB * 8388608;
+  mem bytes: u8[BYTES];          // a file, or a part of one, that is unpacked or read
+  const DOTS: u32 = MIB * 1048576;
+  mem loaded: u32[DOTS];           // a picture
+  reg inflate_task: u1;
+  reg inflate_from: u32;
+  reg inflate_to: u32;
+  reg inflate_limit: u32;
+  inst unpack: inflate(FROM = BYTES, TO = 4194304, SYMBOLS = 64, source = bytes, target = given, task = inflate_task, from = inflate_from, to = inflate_to,
+    limit = inflate_limit);
+  reg png_task: u1;
+  reg jpeg_task: u1;
+  reg pic_from: u32;
+  reg pic_limit: u32;
+  reg pic_to: u32;
+  reg got_wide: u32;
+  reg got_high: u32;
+  inst pngs: png(FROM = BYTES, TO = DOTS, RAW = DOTS * 4 + 65536, SYMBOLS = 64, source = bytes, target = loaded, task = png_task, from = pic_from, limit = pic_limit,
+    to = pic_to, wide = got_wide, high = got_high);
+  inst jpegs: jpeg(FROM = BYTES, TO = DOTS, source = bytes, target = loaded, task = jpeg_task, from = pic_from, limit = pic_limit, to = pic_to,
+    wide = got_wide, high = got_high);
+  fn working() -> u1 { return inflate_task | png_task | jpeg_task | layer_task | (xiph_task != 0); }
+  mem said: u8[65536];           // what programs print
+  reg said_n: u32;
+
+  // ----- what the library asks for. 0 to 10 are those of the language (python.ugm).
+
+  reg second: u1;                // the first part of the work is done
+  reg so_far: u32;               // how far it is
+  reg skipped: u32;                // where the arguments after the canvas begin
+  const PART: u32 = 1024;        // bytes that are moved in a tick
+  fn byte_of(p: u32, i: u32) -> u8 { return (heap[heap[p + 2][63:32] + 1 + (i >> 3)] >> cat(i[2:0], 3'd0))[7:0]; }   // of a bytes object
+  proc serve() {
+    skipped = asked[7:5] == 1 ? 1 : 0;
+    if asked < 32 { system_call(asked); }
+    else if asked[6:5] == 1 { draw_call(asked[4:0]); }
+    else if asked < 96 { sound_call(asked); }
+    else { number_call(asked); }
+    if doing != python.ASK && doing != python.ROOM { second = 0; so_far = 0; }
+  }
+  proc system_call(f: u8) {
+    match f {
+      1 | 5 => {                 // (string): what the program prints
+        let p: u32 = int(0);
+        let n: u32 = zext(heap[p + 1][23:0], 32);
+        for i: u32 in 0..PART { if so_far < n { let c: u32 = unit(p, so_far); said[said_n[15:0]] = c > 126 ? 63 : c[7:0]; said_n = said_n + 1; so_far = so_far + 1; } }
+        if so_far >= n { nothing(); }
+      }
+      2 => { give(f64_add(f64_from_int(0, now), f64_div(f64_from_int(0, ticks), 0x4135888000000000))); }
+      4 => { }                   // the end: the last picture stays
+      6 => {                     // (seconds)
+        if second == 0 { second = 1; so_far = f64_int(f64_mul(double_of(arg(0)), 0x4135888000000000))[31:0]; }
+        if so_far == 0 { nothing(); } else { so_far = so_far - 1; }
+      }
+      10 => { find_text(int(0)); }
+      11 => { let_go(); wait_for_frame(); }
+      12 => {                    // what a key, the mouse or the gamepad did next
+        if queue_n == 0 { nothing(); return; }
+        give(cat(python.INT, queue[queue_at]));
+        queue_at = queue_at + 1;
+        queue_n = queue_n - 1;
+      }
+      13 => { if file_n == 0 { return; } give_int(file_n); }
+      14 => {                    // (from, n): a part of the game's file
+        let from_at: u32 = int(0) + so_far;
+        for i: u32 in 0..PART { bytes[so_far + i] = file[from_at + i]; }
+        so_far = so_far + PART;
+        if so_far >= int(1) { nothing(); }
+      }
+      15 => {                    // (bytes, from, n)
+        for i: u32 in 0..PART { bytes[so_far + i] = byte_of(int(0), int(1) + so_far + i); }
+        so_far = so_far + PART;
+        if so_far >= int(2) { nothing(); }
+      }
+      16 => {                    // (n): what `bytes` has, unpacked, up to n bytes
+        if second == 0 { second = 1; inflate_task = 1; inflate_from = 0; inflate_to = 0; inflate_limit = int(0); return; }
+        give_int(inflate_to);
+      }
+      17 => {                    // (n): what `bytes` has, as it is
+        for i: u32 in 0..PART { given[so_far + i] = bytes[so_far + i]; }
+        so_far = so_far + PART;
+        if so_far >= int(0) { nothing(); }
+      }
+      18 => {                    // (n, jpeg): the picture that `bytes` has. Its size, or None
+        if second == 0 {
+          second = 1;
+          pic_from = 0;
+          pic_limit = int(0);
+          pic_to = 0;
+          got_wide = 0;
+          if arg(1) == python.TRUE { jpeg_task = 1; } else { png_task = 1; }
+          return;
+        }
+        if got_wide == 0 { nothing(); } else { give(cat(python.INT, got_high[23:0], got_wide[23:0])); }
+      }
+      19 => {                    // (bytes): what is kept
+        let n: u32 = length(int(0));
+        if n + 4 > SAVED { give_truth(0); return; }
+        for i: u32 in 0..PART { if so_far < n { saved[4 + so_far] = byte_of(int(0), so_far); so_far = so_far + 1; } }
+        if so_far >= n {
+          for i: u32 in 0..4 { saved[i] = (n >> cat(i[1:0], 3'd0))[7:0]; }
+          give_truth(1);
+        }
+      }
+      20 => {                    // the same back, in `given`: how many bytes
+        let n: u32 = cat(saved[3], saved[2], saved[1], saved[0]);
+        if n + 4 > SAVED { give_int(0); return; }
+        for i: u32 in 0..PART { if so_far < n { given[so_far] = saved[4 + so_far]; so_far = so_far + 1; } }
+        if so_far >= n { give_int(n); }
+      }
+      21 => { fps = int(0); part_of_frame = 0; due = 0; nothing(); }
+      22 => { colour_dots(); }
+      23 => { read_numbers(); }
+      24 => { give(f64_div(f64_from_int(0, ticks), 0x4135888000000000)); }
+      25 => { give_int(known_colour(int(0))); }
+      26 => { read_recording(); }
+      _ => { nothing(); }
+    }
+  }
+  // (name): the library's module of this name, as text in `given`.
+  proc find_text(p: u32) {
+    let n: u32 = zext(heap[p + 1][23:0], 32);
+    if second == 0 {
+      if so_far >= PYXEL_TEXT_N || text_byte(so_far) == 0 { nothing(); return; }
+      var stands: u1 = text_byte(so_far + n) == 0;
+      for i: u32 in 0..32 { if i < n && zext(text_byte(so_far + i), 32) != unit(p, i) { stands = 0; } }
+      if stands == 1 { second = 1; need = so_far + n + 1; so_far = 0; }
+      else { so_far = text_end(text_end(so_far)); }
+      return;
+    }
+    for i: u32 in 0..PART {
+      let c: u8 = text_byte(need + so_far);
+      if c == 0 { need = 0; give_int(so_far); return; }
+      given[so_far] = c;
+      so_far = so_far + 1;
+    }
+  }
+  fn text_end(at: u32) -> u32 { for i: u32 in 0..PYXEL_TEXT_N { if text_byte(at + i) == 0 { return at + i + 1; } } return at; }
+
+  // ----- the picture
+
+  mem shown: u24[256];           // the colours
+  proc wait_for_frame() {
+    let c: u32 = canvas_at(kept[SCREEN]);
+    if second == 0 {
+      if c == 0 { second = 1; return; }
+      let n: u32 = length(kept[COLOURS][31:0]);
+      for i: u32 in 0..256 { let v: u64 = item(kept[COLOURS], i < n ? i : n - 1); shown[i] = v[63:48] == python.INT ? v[23:0] : 0; }
+      if so_far == 0 { picture_w = least(heap[c][31:0], WIDE); picture_h = least(heap[c][63:32], HIGH); }
+      draw_from(c);
+      for i: u32 in 0..8 { if so_far + i < picture_h { picture_row(so_far + i); } }
+      so_far = so_far + 8;
+      if so_far >= picture_h { second = 1; shows = 1; }
+      return;
+    }
+    if due != 0 { give_int(due); due = 0; }
+  }
+  proc picture_row(y: u32) {
+    for i: u32 in 0..128 {
+      if i * 8 >= picture_w { return; }
+      let w: u64 = heap[from_dots + y * from_row + i];
+      let a: u32 = y * picture_w + i * 8;    // (what is too much at the end of a row, the next one covers)
+      picture[a] = shown[w[7:0]];
+      picture[a + 1] = shown[w[15:8]];
+      picture[a + 2] = shown[w[23:16]];
+      picture[a + 3] = shown[w[31:24]];
+      picture[a + 4] = shown[w[39:32]];
+      picture[a + 5] = shown[w[47:40]];
+      picture[a + 6] = shown[w[55:48]];
+      picture[a + 7] = shown[w[63:56]];
+    }
+  }
+  // (canvas, extract): the picture in `loaded`, in the nearest of the colours. The colour of a dot is then in its upper byte.
+  // With `extract`, the colours are those of the picture, in the order in which they come; the answer is how many.
+  mem known: u32[256];
+  reg known_n: u32;
+  fn apart(a: u8, b: u8) -> u32 { let d: u32 = zext(a, 32) - zext(b, 32); return d * d; }
+  reg near: u32;                 // the colour nearest to near_to
+  reg near_to: u32;
+  proc find_near(c: u32, extract: u1) {
+    if near_to == c && so_far != 0 { return; }
+    near_to = c;
+    near = 0;
+    var least_far: u32 = 0xFFFFFFFF;
+    for i: u32 in 0..256 {
+      if i < known_n {
+        let k: u32 = known[i];
+        let d: u32 = apart(c[23:16], k[23:16]) + apart(c[15:8], k[15:8]) + apart(c[7:0], k[7:0]);
+        if d < least_far { least_far = d; near = i; }
+      }
+    }
+    if extract == 1 && least_far != 0 {
+      near = known_n;
+      if known_n < 256 { known[known_n] = c; }
+      known_n = known_n + 1;
+    }
+  }
+  proc colour_dots() {
+    draw_on(canvas_at(arg(0)));
+    let extract: u1 = arg(1) == python.TRUE;
+    let n: u32 = got_wide * got_high;
+    if so_far == 0 {
+      known_n = 0;
+      for i: u32 in 0..256 { if i < length(kept[COLOURS][31:0]) && extract == 0 { known[i] = item(kept[COLOURS], i)[31:0]; known_n = i + 1; } }
+    }
+    for i: u32 in 0..64 {
+      if so_far >= n { give_int(known_n); return; }
+      find_near(zext(loaded[so_far][23:0], 32), extract);
+      put(so_far % got_wide, so_far / got_wide, near);
+      so_far = so_far + 1;
+    }
+  }
+  fn known_colour(i: u32) -> u32 { return known[i & 255]; }
+
+  // (canvas, at): rows of numbers in `given`, as [[1, 2], [3]], go to the canvas. The last number of a row stands for those that are
+  // missing after it, and so does the last row. A tile is two numbers. The answer is where they end.
+  reg row_n: u32;                // numbers in this row
+  reg rows_n: u32;
+  reg depth: u2;
+  reg number: u16;
+  reg in_number: u1;
+  proc put_number(i: u32, y: u32) {
+    if tiles == 0 { if i < heap[to][31:0] && y < heap[to][63:32] { put(i, y, zext(number, 32)); } return; }
+    if i >= heap[to][31:0] * 2 || y >= heap[to][63:32] { return; }
+    let a: u32 = to_dots + y * to_row + (i >> 2);
+    let s: u6 = cat(i[1:0], 4'd0);
+    heap[a] = heap[a] & ~(64'd65535 << s) | zext(number, 64) << s;
+  }
+  proc fill_row() { for i: u32 in 0..65536 { if row_n + i >= heap[to][31:0] * 2 { return; } put_number(row_n + i, rows_n); } }
+  proc fill_rows() {
+    for y: u32 in 0..65536 {
+      if rows_n + y >= heap[to][63:32] || rows_n == 0 { return; }
+      for i: u32 in 0..16384 { if i < to_row { heap[to_dots + (rows_n + y) * to_row + i] = heap[to_dots + (rows_n - 1) * to_row + i]; } }
+    }
+  }
+  proc end_number() { if in_number == 1 { put_number(row_n, rows_n); row_n = row_n + 1; in_number = 0; } }
+  proc read_numbers() {
+    draw_on(canvas_at(arg(0)));
+    if second == 0 { second = 1; so_far = int(1); depth = 0; row_n = 0; rows_n = 0; in_number = 0; number = 0; }
+    for i: u32 in 0..PART {
+      let c: u8 = given[so_far];
+      so_far = so_far + 1;
+      if c >= 48 && c < 58 { number = (in_number == 1 ? number * 10 : 0) + zext(c - 48, 16); in_number = 1; }
+      else {
+        end_number();
+        if c == 91 { depth = depth + 1; row_n = 0; }
+        else if c == 93 {
+          depth = depth - 1;
+          if depth == 1 { fill_row(); rows_n = rows_n + 1; }
+          else { fill_rows(); give_int(so_far); return; }
+        } else if c == 0 { give_int(so_far); return; }
+      }
+    }
+  }
+
+  // ----- what a tick does
+
+  tick {
+    ticks = ticks + 1;
+    shows = 0;
+    if part_of_frame + fps >= SECOND { part_of_frame = part_of_frame + fps - SECOND; due = due + 1; } else { part_of_frame = part_of_frame + fps; }
+    look();
+    if resting != 0 { resting = resting - 1; }
+    else if doing == python.ASK && working() == 0 { serve(); }
+    hear();
+  }
+}

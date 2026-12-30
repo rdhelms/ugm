@@ -1,0 +1,2398 @@
+// What the library, and the built-in functions, ask of the machine: $name(...) is number Q_name. Its arguments are n values of `stack`
+// from `at` on. What it cannot do with these arguments it refuses, and the library's function does it.
+
+extend python {
+  // A text that the embedder gives, as bytes. $given_text reads it as UTF-8.
+  const GIVEN_BYTES: u32 = 4194304;
+  mem given: u8[GIVEN_BYTES];
+
+  const NOWHERE_IN: u32 = 0xFFFFFFFF;
+  proc refuse() { outcome = REFUSED; }
+  proc machine(q: u32, at: u32, n: u32) {
+    let x: u64 = n > 0 ? stack[at] : NONE;
+    let y: u64 = n > 1 ? stack[at + 1] : NONE;
+    let z: u64 = n > 2 ? stack[at + 2] : NONE;
+    outcome = DONE;
+    result = NONE;
+    if q >= Q_iter_or_gone { ask_softly(q, at, n, x, y, z); }
+    else if q < Q_list_append { of_objects(q, at, n, x, y, z); }
+    else if q < Q_dict_n { of_rows(q, at, n, x, y, z); }
+    else if q < Q_str { of_tables(q, at, n, x, y, z); }
+    else if q < Q_math { of_texts(q, at, n, x, y, z); }
+    else { of_numbers(q, at, n, x, y, z); }
+  }
+  fn int_in(v: u64) -> u32 { return v[31:0]; }
+  fn small(v: u64) -> u1 { return v[63:48] == INT && v[47:31] == 0; }
+
+  // ----- the machine itself, objects and functions
+
+  proc of_objects(q: u32, at: u32, n: u32, x: u64, y: u64, z: u64) {
+    let p: u32 = x[31:0];
+    match q {
+      Q_type_at => { result = obj(types[p]); }
+      Q_helpers => { for i: u32 in 0..HELPERS { if i < n { helpers[i] = stack[at + i][31:0]; } } }
+      Q_keep => { kept[p[5:0]] = y; }
+      Q_kept => { result = kept[p[5:0]]; }
+      Q_ask => {
+        asked = p[7:0];
+        ask_at = at + 1;
+        asked_n = n - 1;
+        ask_embedder();
+      }
+      Q_given_text => { given_as_text(int_in(x), int_in(y)); result = str(made); }
+      Q_given_bytes => {
+        let m: u32 = int_in(y);
+        new_bytes(m, T_BYTES);
+        if extra != 0 { return; }
+        let r: u32 = heap[made + 2][63:32];
+        for i: u32 in 0..GIVEN_BYTES { if i >= m { result = obj(made); return; } put_byte_in(r, i, given[int_in(x) + i]); }
+      }
+      Q_compiled => { // (text, kind, file, dictionary): a function
+        begin_compile(p, fp + place_in(native_how), y[1:0], n > 4 && stack[at + 4] == TRUE, z[31:0], stack[at + 3]);
+        outcome = WENT;
+      }
+      Q_own_module => { // the text of a module that the machine has, or None
+        find_module(p);
+        if module_at != 0 { given_module(module_at); result = str(made); }
+      }
+      Q_not_implemented => { result = NOT_DONE; }
+      Q_globals => { result = heap[stack[fp][31:0] + 6]; }
+      Q_namespace => { result = stack[fp + 3]; }
+      Q_set_own_names => { heap[p + 3] = y; } // of a module
+      Q_atom => { atomize(p); set_mark(atom, STAYS); result = str(atom); }
+      Q_module_names => { set_mark(p, NAMES_OF); names_added = names_added + 1; }
+      Q_mistake => { // of a SyntaxError: why and where
+        result = int_of(zext(bad, 32));
+      }
+      Q_kind => { result = int_of(x[63:48] == OBJ ? zext(kind_of(p), 32) : (x[63:48] == INT ? 1 : (x[63:48] < INT ? 2 : (x[63:48] == STR ? 3 : (x == NONE ? 0 : (is_bool(x) == 1 ? 4 : 5)))))); }
+      Q_class_of => { result = obj(class_of(x)); }
+      Q_number_of => { // the number of what the machine does under this name, or None
+        buf_n = 0;
+        put(36);
+        put_string(p);
+        atom_of_buf(0, buf_n);
+        if atom >= NAMED + 6 * FIRST_MACHINE_NAME && atom < NAMED + 6 * NAMES_N { result = int_of((atom - NAMED) / 6 - FIRST_MACHINE_NAME); }
+      }
+      Q_make => { // (kind, class, values...)
+        let size: u32 = (n - 2 < 1 ? 1 : n - 2) + 2;
+        room(size + 2);
+        if short == 1 { no_room(); return; }
+        make_object(p[7:0], size, y[31:0]);
+        for i: u32 in 0..16 { if i + 2 < size { heap[made + 2 + i] = i + 2 < n ? stack[at + 2 + i] : NONE; } }
+        result = obj(made);
+      }
+      Q_how_many => { // arguments a function takes: the most (31..16), and the fewest
+        let f: u32 = heap[p + 2][31:0];
+        let d: u32 = heap[p + 4] == NONE ? 0 : heap[heap[p + 4][31:0] + 2][31:0];
+        result = int_of((fn_marks[f] & HAS_ALL != 0 ? 0xFFFF : zext(fn_params[f], 32)) << 16 | zext(fn_params[f], 32) - d);
+      }
+      Q_new => { new_object(p); }
+      Q_new_tuple => { // (class, list or tuple)
+        let m: u32 = heap[y[31:0] + 2][31:0];
+        room(m + 8);
+        if short == 1 { no_room(); return; }
+        make_tuple(m);
+        copy_words(made + 3, items_of(y[31:0]), m);
+        heap[made + 1] = zext(p, 64);
+        set_low(made, heap[p + 6][31:0]);
+        result = obj(made);
+      }
+      Q_slot => { result = heap[p + int_in(y)]; }
+      Q_put_slot => { heap[p + int_in(y)] = z; }
+      Q_len_of => { result = int_of(heap[p + 2][31:0]); }  // of a list, tuple or bytes
+      Q_set_class => { set_class(p, y[31:0]); }
+      Q_traits => { result = int_of(traits(p)); }
+      Q_put_traits => { heap[p + 5] = y; heap[p + 6] = y[13:13] == 1 || y[12:12] == 1 ? int_of(0) : heap[p + 6]; count_change(); }
+      Q_changed => { count_change(); }
+      Q_make_class => { // (class of it, name, bases, names, order, traits)
+        room(16);
+        if short == 1 { no_room(); return; }
+        make(TYPE, 0, 10, 0);
+        let c: u32 = made;
+        shape_of_class(c);
+        if shape == 0 { no_room(); return; }
+        heap[c + 1] = zext(p, 64);
+        heap[c + 2] = y;
+        heap[c + 3] = stack[at + 4];
+        heap[c + 4] = stack[at + 3];
+        heap[c + 5] = stack[at + 5];
+        heap[c + 6] = int_of(stack[at + 5][13:12] != 0 ? 0 : shape);
+        heap[c + 7] = z;
+        heap[c + 8] = int_of(0);
+        heap[c + 9] = NONE;
+        result = obj(c);
+      }
+      Q_seek => { // (class, name, how many classes of its order are left out): what one of them has, or GONE
+        atomize(y[31:0]);
+        class_seek(p, atom, n > 2 ? int_in(z) : 0);
+        result = class_spot == 0 ? GONE : heap[class_spot];
+      }
+      Q_bind => { // (what a class has, object): as `find` would have it
+        room(8);
+        if short == 1 { no_room(); return; }
+        match way_of(x) {
+          W_FUNC => { make_method(x, y); result = obj(made); }
+          W_CLASS => { make_method(heap[p + 2], is_type(y) == 1 ? y : obj(class_of(y))); result = obj(made); }
+          W_STATIC => { result = heap[p + 2]; }
+          W_VALUE => { result = x; }
+          _ => { refuse(); }
+        }
+      }
+      Q_own => { // the dictionary of its attributes
+        room(ATTRIBUTE_ROOM);
+        if short == 1 { no_room(); return; }
+        unshape(p);
+        result = obj(attrs_of(p));
+      }
+      Q_set_own => { // another dictionary in its place
+        heap[p + 1] = cat(y[31:0], heap[p + 1][31:0]);
+        set_low(p, 0);
+      }
+      Q_own_get => {
+        atomize(y[31:0]);
+        result = GONE;
+        if low_of(p) == 0 {
+          if attrs_of(p) != 0 { dict_seek_name(attrs_of(p), atom); if at_entry != 0 { result = dict_value(attrs_of(p)); } }
+          return;
+        }
+        let k: u32 = shape_place(low_of(p), atom);
+        if k != 0 { result = heap[attrs_of(p) + k]; }
+      }
+      Q_own_put => { atomize(y[31:0]); let k: u32 = atom; put_new(p, k, z); }
+      Q_own_delete => {
+        room(ATTRIBUTE_ROOM);
+        if short == 1 { no_room(); return; }
+        atomize(y[31:0]);
+        let k: u32 = atom;
+        unshape(p);
+        dict_seek_name(attrs_of(p), k);
+        result = bool(at_entry != 0);
+        if at_entry != 0 { dict_remove(attrs_of(p), at_entry); }
+      }
+      Q_info => { function_info(p, int_in(y)); }
+      Q_id => { result = x[63:48] >= STR ? int_of(p * 8) : (x[63:48] == ONE ? int_of(1000 + 8 * zext(x[2:0], 32)) : long_of(zext(x[46:0], 64))); }
+      Q_hash => { hash_of(x); if hash_way != 0 { refuse(); return; } whole_result(hash); }
+      Q_hash_or => { hash_of(x); if hash_way != 0 { result = hash_way == 2 ? GONE : NONE; } else { whole_result(hash); } }
+      Q_whole_hash => { // of an int's object
+        load_big(0, x);
+        var h: u64 = 0;
+        for i: u32 in 0..BIG_DIGITS { if i < large_n[0] { h = add_reduced(shift_reduced(h), zext(large[large_n[0] - 1 - i], 64)); } }
+        whole_result(large_minus[0] == 1 ? (h == 1 ? 0 - 64'd2 : 0 - h) : h);
+      }
+      Q_equal => { compare_plain(O_EQ, x, y); result = known == 1 ? bool(holds) : NONE; }
+      Q_resume => { resume(p, native_how, y == TRUE, z); outcome = WENT; }
+      Q_next => { if n != 1 { refuse(); return; } call_on(x, NONE); }
+      Q_iter => { if n != 1 { refuse(); return; } iterator_of(x); if outcome == DONE { result = obj(made); } }
+      Q_isinstance => { is_instance(x, y); }
+      Q_step => { // the next value of an ITERATOR
+        if heap[p + 5][31:0] == I_KIND_ITEMS { room(8); if short == 1 { no_room(); return; } }
+        step_iterator(p);
+        if outcome == DONE && extra == 0 && result == GONE { fault(F_STOP, NONE); }
+      }
+      Q_getplain => { // the same, but not by the class's __getattribute__; refused where it is not there
+        atomize(y[31:0]);
+        let k: u32 = atom;
+        plainly = 1;
+        find(x, k);
+        if way == W_VALUE { result = heap[spot]; } else if way == W_NONE { refuse(); } else { call_on(x, str(k)); }
+        plainly = 0;
+      }
+      Q_getattr => {
+        if n != 2 || y[63:48] != STR { refuse(); return; }
+        atomize(y[31:0]);
+        let k: u32 = atom;
+        if x[63:48] == OBJ && kind_of(p) == SUPER { find_super(p, k); if way == W_NONE { refuse(); return; } } else { find(x, k); }
+        if way == W_VALUE { result = heap[spot]; return; }
+        if way == W_ASK { refuse(); return; }
+        call_on(x, str(k));
+      }
+      Q_callable => {
+        if x[63:48] != OBJ { result = FALSE; return; }
+        let k: u8 = kind_of(p);
+        if k == FUNCTION || k == NATIVE || k == TYPE || k == METHOD { result = TRUE; return; }
+        find_in_class(class_of(x), A___call__);
+        result = bool(way != W_NONE);
+      }
+      Q_handled => { result = handled; }
+      Q_trace => { // what a traceback's number says: (name, file, line)
+        let w: u64 = whole(x);
+        let f: u32 = zext(w[39:24], 32);
+        room(8);
+        if short == 1 { no_room(); return; }
+        make_tuple(3);
+        heap[made + 3] = str(f == 0 ? NAMED : fn_name[f]);
+        heap[made + 4] = str(f == 0 ? NAMED : fn_file[f]);
+        heap[made + 5] = int_of(code_line[w[23:0]]);
+        result = obj(made);
+      }
+      Q_outer_frame => { // the variables of the module (or 1: of the function) that called the library's function, or that of one of its modules
+        var b: u32 = fp;
+        var f: u32 = func;
+        let own: u64 = heap[stack[fp][31:0] + 6];
+        for i: u32 in 0..64 {
+          if f != 0 && (heap[stack[b][31:0] + 6] == own || heap[stack[b][31:0] + 6] == kept[K_LIBRARY]) { let c: u64 = stack[b + 1]; f = zext(c[59:44], 32); b = zext(c[19:0], 32); }
+        }
+        // (And y calls further out, without the library's.)
+        var more: u32 = n > 1 ? int_in(y) : 0;
+        for i: u32 in 0..4096 {
+          if f != 0 && more != 0 {
+            let c: u64 = stack[b + 1];
+            f = zext(c[59:44], 32);
+            b = zext(c[19:0], 32);
+            if f != 0 && heap[stack[b][31:0] + 6] != kept[K_LIBRARY] { more = more - 1; }
+          }
+        }
+        if f == 0 { return; }
+        if x == int_of(1) { frame_values(f, b); return; }
+        result = heap[stack[b][31:0] + 6];
+      }
+      Q_unbound_name => { name_of_place(int_in(x)); }
+      Q_function => { // the same function with other variables of a module
+        room(12);
+        if short == 1 { no_room(); return; }
+        make_function(heap[p + 2][31:0], 0, heap[p + 4], heap[p + 5], y);
+        heap[made + 3] = heap[p + 3];
+        result = obj(made);
+      }
+      Q_wide_stop => { doing = FAILED; outcome = WENT; }
+      _ => { refuse(); }
+    }
+  }
+  // The table of modules: for each one its name, a 0, its text, a 0.
+  reg module_at: u32;             // where the text of the one that was found begins
+  proc find_module(p: u32) {
+    let n: u32 = len_of(p);
+    var at: u32 = 0;
+    module_at = 0;
+    for i: u32 in 0..256 {
+      if at < OWN_MODULES_BYTES + TAKEN_MODULES_BYTES + MORE_MODULES_BYTES + THIRD_MODULES_BYTES && module_at == 0 {
+        stands = 1;
+        for j: u32 in 0..64 { if j < n && zext(module_letter(at + j), 32) != unit(p, j) { stands = 0; } }
+        if stands == 1 && module_letter(at + n) == 0 { module_at = at + n + 1; }
+        else { at = end_of_text(end_of_text(at)); }
+      }
+    }
+  }
+  fn module_letter(at: u32) -> u8 { // the tables of modules, one after the other
+    if at < OWN_MODULES_BYTES { return OWN_MODULES[at]; }
+    let i: u32 = at - OWN_MODULES_BYTES;
+    if i < TAKEN_MODULES_BYTES { return TAKEN_MODULES[i]; }
+    let j: u32 = i - TAKEN_MODULES_BYTES;
+    if j < MORE_MODULES_BYTES { return MORE_MODULES[j]; }
+    return j - MORE_MODULES_BYTES < THIRD_MODULES_BYTES ? THIRD_MODULES[j - MORE_MODULES_BYTES] : 0;
+  }
+  fn end_of_text(at: u32) -> u32 { for i: u32 in 0..BUFFER { if module_letter(at + i) == 0 { return at + i + 1; } } return at; }
+  proc given_module(at: u32) {
+    buf_n = 0;
+    for i: u32 in 0..BUFFER { let c: u8 = module_letter(at + i); if c == 0 { string_of(0, buf_n); return; } put(zext(c, 32)); }
+  }
+  fn add_reduced(a: u64, b: u64) -> u64 { let s: u64 = a + b; return s >= HASH_MODULUS ? s - HASH_MODULUS : s; }
+  fn shift_reduced(h: u64) -> u64 { return ((h << 32) & HASH_MODULUS) | (h >> 29); }
+  proc call_on(v: u64, key: u64) { once_a = v; once_b = key; once_c = bool(plainly); extra = CALLS_ON; outcome = WENT; }
+  proc whole_result(v: u64) {
+    if fits(v) == 1 { result = long_of(v); return; }
+    big_from_long(v);
+    result = obj(made);
+  }
+  proc set_class(p: u32, c: u32) { // its attributes stay
+    room(ATTRIBUTE_ROOM);
+    if short == 1 { no_room(); return; }
+    let had: u32 = low_of(p);
+    unshape(p);
+    heap[p + 1] = cat(attrs_of(p), c);
+  }
+  // An empty object of class c, whose traits say what it is.
+  proc new_object(c: u32) {
+    room(64);
+    if short == 1 { no_room(); return; }
+    match traits(c)[7:0] {
+      LIST => { make_object(LIST, 3, c); heap[made + 2] = 0; }
+      DICT => { make_object(DICT, 4, c); heap[made + 2] = 0; heap[made + 3] = 0; }
+      SET => { make_set(c); }
+      OTHER => { make_object(OTHER, 8, c); for i: u32 in 2..8 { heap[made + i] = NONE; } }
+      BOXED => { make_object(BOXED, 3, c); heap[made + 2] = NONE; }
+      PROPERTY => { make_object(PROPERTY, 6, c); for i: u32 in 2..6 { heap[made + i] = NONE; } }
+      MODULE => { make_object(MODULE, 4, c); heap[made + 2] = NONE; heap[made + 3] = NONE; }
+      BYTES => { make_object(BYTES, 3, c); heap[made + 2] = 0; }
+      STATIC => { make_object(STATIC, 3, c); heap[made + 2] = NONE; }
+      OF_CLASS => { make_object(OF_CLASS, 3, c); heap[made + 2] = NONE; }
+      _ => { make_object(INSTANCE, 2, c); }
+    }
+    result = obj(made);
+  }
+  proc is_instance(x: u64, y: u64) {
+    let c: u32 = class_of(x);
+    result = FALSE;
+    if is_type(y) == 1 && is_own(y[31:0], T_TYPE) == 1 { result = bool(inherits(c, y[31:0])); return; }
+    if is_kind(y, TUPLE) == 1 {
+      let m: u32 = heap[y[31:0] + 2][31:0];
+      for i: u32 in 0..4096 {
+        if i >= m { return; }
+        let t: u64 = heap[y[31:0] + 3 + i];
+        if is_type(t) == 0 || is_own(t[31:0], T_TYPE) == 0 { refuse(); return; }
+        if inherits(c, t[31:0]) == 1 { result = TRUE; return; }
+      }
+    }
+    refuse();
+  }
+  proc function_info(p: u32, what: u32) {
+    let f: u32 = heap[p + 2][31:0];
+    match what {
+      0 => { result = int_of(zext(fn_params[f], 32)); }
+      1 => { result = int_of(zext(fn_first[f], 32)); }
+      2 => { result = int_of(zext(fn_named[f], 32)); }
+      3 => { result = int_of(zext(fn_marks[f], 32)); }
+      4 => { // the names of its values
+        let n: u32 = zext(fn_vars_n[f], 32);
+        room(n + 8);
+        if short == 1 { no_room(); return; }
+        make_tuple(n);
+        for i: u32 in 0..4096 { if i < n { heap[made + 3 + i] = str(var_names[fn_vars[f] + i]); } }
+        result = obj(made);
+      }
+      5 => { result = int_of(fn_line[f]); }
+      6 => { result = str(fn_file[f]); }
+      _ => { }
+    }
+  }
+  // A dictionary of the values of the call at b, of function f.
+  proc frame_values(f: u32, b: u32) {
+    let n: u32 = zext(fn_vars_n[f], 32);
+    if fn_marks[f] & NAMESPACE != 0 { result = stack[b + 3]; return; }
+    if fn_marks[f] & OF_PROGRAM != 0 { result = heap[stack[b][31:0] + 6]; return; }
+    room(16);
+    if short == 1 { no_room(); return; }
+    make_dict();
+    result = obj(made);
+    let d: u32 = made;
+    for i: u32 in 0..4096 {
+      if i < n && extra == 0 {
+        var v: u64 = stack[b + 3 + i];
+        if is_kind(v, CELL) == 1 { v = heap[v[31:0] + 2]; }
+        if v != HOLE && var_names[fn_vars[f] + i] != A_origin { put_name(d, var_names[fn_vars[f] + i], v); }
+      }
+    }
+    // Those of the functions around it that it uses.
+    var o: u32 = fn_outer[f];
+    for i: u32 in 0..4096 {
+      if o != 0 && extra == 0 {
+        let v: u64 = heap[heap[heap[stack[b][31:0] + 3][31:0] + 3 + zext(outer_place[o - 1], 32)][31:0] + 2];
+        if v != HOLE { put_name(d, outer_name[o - 1], v); }
+        o = outer_next[o - 1];
+      }
+    }
+  }
+  // Which variable the instruction at k could not read.
+  proc name_of_place(k: u32) {
+    let w: u64 = code[k];
+    let f: u32 = trace_n != 0 ? func : func;
+    var g: u32 = 0;
+    // The function that the instruction belongs to.
+    for i: u32 in 1..FUNCTIONS { if i < fn_n && fn_code[i] <= k && fn_code[i] >= fn_code[g] { g = i; } }
+    let m: u32 = zext(fn_vars_n[g], 32);
+    result = str(NAMED);
+    if w[7:0] == I_GET_F {        // that of a function around it: in a tuple
+      room(8);
+      if short == 1 { no_room(); return; }
+      make_tuple(1);
+      result = obj(made);
+      var o: u32 = fn_outer[g];
+      for i: u32 in 0..4096 { if o != 0 { if zext(outer_place[o - 1], 32) == zext(w[31:20], 32) { heap[made + 3] = str(outer_name[o - 1]); } o = outer_next[o - 1]; } }
+      return;
+    }
+    if w[7:0] == I_CLEAR && w[31:20] == 3 { result = NONE; return; }
+    let a: u32 = zext(w[7:0] == I_RETURN || w[7:0] == I_IF || w[7:0] == I_UNLESS || w[7:0] == I_CLEAR ? w[19:8] : w[31:20], 32);
+    if a >= 3 && a - 3 < m { result = str(var_names[fn_vars[g] + a - 3]); }
+  }
+  // Bytes of `given` as UTF-8: `made`.
+  proc given_as_text(from: u32, n: u32) {
+    buf_n = 0;
+    var c: u32 = 0;
+    var more: u32 = 0;
+    for i: u32 in 0..GIVEN_BYTES {
+      if i >= n { string_of(0, buf_n); return; }
+      let b: u32 = zext(given[from + i], 32);
+      if b >= 0x80 && b < 0xC0 && more != 0 {
+        c = (c << 6) | (b & 63);
+        more = more - 1;
+        if more == 0 { put(c); }
+      } else {
+        if more != 0 { put(0xFFFD); more = 0; }
+        if b < 0x80 { put(b); }
+        else if b >= 0xF0 { c = b & 7; more = 3; }
+        else if b >= 0xE0 { c = b & 15; more = 2; }
+        else if b >= 0xC0 { c = b & 31; more = 1; }
+        else { put(0xFFFD); }
+      }
+    }
+  }
+
+  // ----- lists, tuples, ranges and slices
+
+  proc of_rows(q: u32, at: u32, n: u32, x: u64, y: u64, z: u64) {
+    let p: u32 = x[31:0];
+    match q {
+      Q_list_append => { if n != 2 { refuse(); return; } list_add(p, y); }
+      Q_list_pop => {
+        let m: u32 = list_n(p);
+        if n > 2 || (n == 2 && y[63:48] != INT) { refuse(); return; }
+        if m == 0 { refuse(); return; }
+        let i: u32 = n == 1 ? m - 1 : index_in(y, m);
+        if i == m { refuse(); return; }
+        let r: u32 = list_row(p) + 1;
+        result = heap[r + i];
+        copy_words(r + i, r + i + 1, m - 1 - i);
+        heap[r + m - 1] = NONE;
+        set_list_n(p, m - 1);
+      }
+      Q_list_insert => {
+        if n != 3 || y[63:48] != INT { refuse(); return; }
+        let m: u32 = list_n(p);
+        let i: u64 = whole(y)[63] == 1 ? whole(y) + zext(m, 64) : whole(y);
+        let k: u32 = i[63] == 1 ? 0 : (i > zext(m, 64) ? m : i[31:0]);
+        widen(p, m + 1);
+        if extra != 0 { return; }
+        let r: u32 = list_row(p) + 1;
+        copy_words_up(r + k + 1, r + k, m - k);
+        heap[r + k] = z;
+        set_list_n(p, m + 1);
+      }
+      Q_list_extend => { if n == 2 && is_row(y) == 1 { list_extend(p, y[31:0]); } else { refuse(); } }
+      Q_list_clear => { heap[p + 2] = 0; }
+      Q_list_reverse => {
+        let m: u32 = list_n(p);
+        let r: u32 = list_row(p) + 1;
+        for i: u32 in 0..HEAP { if i + i + 1 >= m { return; } let v: u64 = heap[r + i]; heap[r + i] = heap[r + m - 1 - i]; heap[r + m - 1 - i] = v; }
+      }
+      Q_row_index => { // (row, value, from): where it is, or -1; for all rows
+        let m: u32 = heap[p + 2][31:0];
+        let r: u32 = items_of(p);
+        if n > 3 || (n == 3 && small(z) == 0) { refuse(); return; }
+        for i: u32 in 0..HEAP {
+          let k: u32 = i + (n == 3 ? int_in(z) : 0);
+          if k >= m { result = signed_int(0 - 1); return; }
+          compare_plain(O_EQ, heap[r + k], y);
+          if known == 0 { refuse(); return; }
+          if holds == 1 { result = int_of(k); return; }
+        }
+      }
+      Q_row_count => {
+        let m: u32 = heap[p + 2][31:0];
+        let r: u32 = items_of(p);
+        var k: u32 = 0;
+        for i: u32 in 0..HEAP {
+          if i >= m { result = int_of(k); return; }
+          compare_plain(O_EQ, heap[r + i], y);
+          if known == 0 { refuse(); return; }
+          k = k + zext(holds, 32);
+        }
+      }
+      Q_list => { // the maker of lists
+        if n == 0 { list_from(at, 0); result = obj(made); return; }
+        if n != 1 { refuse(); return; }
+        gather(x);
+        if outcome == DONE { result = obj(made); }
+      }
+      Q_tuple => {
+        if n == 0 { room(8); make_tuple(0); result = obj(made); return; }
+        if n != 1 { refuse(); return; }
+        if x[63:48] == OBJ && kind_of(p) == TUPLE && is_own(p, T_TUPLE) == 1 { result = x; return; }
+        gather(x);
+        if outcome == DONE && extra == 0 {
+          let l: u32 = made;
+          kept[K_HERE] = obj(l);
+          room(list_n(l) + 8);
+          if short == 1 { no_room(); return; }
+          make_tuple(list_n(l));
+          copy_words(made + 3, list_row(l) + 1, list_n(l));
+          result = obj(made);
+        }
+      }
+      Q_set => { // (values): a set; (values, class)
+        room(64);
+        if short == 1 { no_room(); return; }
+        let c: u32 = n > 1 ? y[31:0] : types[T_SET];
+        if n == 0 { make_set(c); result = obj(made); return; }
+        gather(x);
+        if outcome != DONE || extra != 0 { return; }
+        let l: u32 = made;
+        stack[at] = obj(l);       // (what was gone through may be used up)
+        room(64);
+        if short == 1 { no_room(); return; }
+        make_set(c);
+        kept[K_HERE] = obj(made);
+        set_from(made, l);
+      }
+      Q_all_of => { // a list of it, though its class can be a program's
+        if kind_of(p) == LIST || kind_of(p) == TUPLE {
+          let m: u32 = heap[p + 2][31:0];
+          room(m + 12);
+          if short == 1 { no_room(); return; }
+          make_list(m);
+          if m != 0 { copy_words(list_row(made) + 1, items_of(p), m); set_list_n(made, m); }
+          result = obj(made);
+          return;
+        }
+        plainly = 1;
+        gather(x);
+        plainly = 0;
+        if outcome == DONE { result = obj(made); }
+      }
+      Q_item => { result = heap[items_of(p) + int_in(y)]; }
+      Q_put_item => { heap[items_of(p) + int_in(y)] = z; }
+      Q_cut => { // items y up to z leave the list
+        let m: u32 = list_n(p);
+        let i: u32 = int_in(y);
+        let j: u32 = int_in(z);
+        if j <= i { return; }
+        let r: u32 = list_row(p) + 1;
+        copy_words(r + i, r + j, m - j);
+        for k: u32 in 0..HEAP { if k >= j - i { set_list_n(p, m - (j - i)); return; } heap[r + m - 1 - k] = NONE; }
+      }
+      Q_put_row => { // (list, from, to, row): the items from..to become those of the row
+        let s: u32 = stack[at + 3][31:0];
+        let i: u32 = int_in(y);
+        let j: u32 = int_in(z);
+        let m: u32 = list_n(p);
+        let k: u32 = heap[s + 2][31:0];
+        if s == p { refuse(); return; }
+        if k > j - i { widen(p, m + k - (j - i)); if extra != 0 { return; } }
+        let r: u32 = list_row(p) + 1;
+        if k > j - i { copy_words_up(r + i + k, r + j, m - j); } else { copy_words(r + i + k, r + j, m - j); }
+        copy_words(r + i, items_of(s), k);
+        set_list_n(p, m + k - (j - i));
+      }
+      Q_filled => { // a list of x values y
+        let m: u32 = int_in(x);
+        room(m + 12);
+        if short == 1 { no_room(); return; }
+        make_list(m);
+        set_list_n(made, m);
+        for i: u32 in 0..HEAP { if i >= m { result = obj(made); return; } heap[list_row(made) + 1 + i] = y; }
+      }
+      Q_sort => { sort_rows(x, y, z == TRUE); }
+      Q_slice_of => { take_slice(x, y[31:0]); }
+      Q_indices => { // (slice, length): (start, stop, step, how many)
+        slice_range(p, int_in(y));
+        if outcome == REFUSED { return; }
+        room(8);
+        if short == 1 { no_room(); return; }
+        make_tuple(4);
+        heap[made + 3] = long_of(slice_from);
+        heap[made + 4] = long_of(slice_to);
+        heap[made + 5] = long_of(slice_step);
+        heap[made + 6] = int_of(slice_n);
+        result = obj(made);
+      }
+      Q_range => { // the maker of ranges
+        if n < 1 || n > 3 || x[63:48] != INT || (n > 1 && y[63:48] != INT) || (n > 2 && z[63:48] != INT) { refuse(); return; }
+        let from: u64 = n == 1 ? 0 : whole(x);
+        let to: u64 = n == 1 ? whole(x) : whole(y);
+        let step: u64 = n == 3 ? whole(z) : 1;
+        if step == 0 { refuse(); return; }
+        let gap: u64 = step[63] == 1 ? from - to : to - from;
+        let up: u64 = step[63] == 1 ? 0 - step : step;
+        room(8);
+        if short == 1 { no_room(); return; }
+        make_other(RANGE, 6, T_RANGE);
+        heap[made + 2] = long_of(from);
+        heap[made + 3] = long_of(to);
+        heap[made + 4] = long_of(step);
+        heap[made + 5] = long_of(gap[63] == 1 || gap == 0 ? 0 : (gap - 1) / up + 1);
+        result = obj(made);
+      }
+      Q_iterator => { // (kind, thing, how far, more)
+        room(8);
+        if short == 1 { no_room(); return; }
+        make_iterator(int_in(x), y, z, n > 3 ? stack[at + 3] : NONE);
+        result = obj(made);
+      }
+      Q_enumerate => {
+        if n > 2 || n == 0 || (n == 2 && y[63:48] != INT) { refuse(); return; }
+        iterator_of(x);
+        if outcome == DONE && extra == 0 {
+          if kind_of(made) != ITERATOR { refuse(); return; }
+          let k: u32 = heap[made + 5][31:0];
+          if k == I_KIND_ENUMERATE || k == I_KIND_ZIP || k == I_KIND_ITEMS || k == I_KIND_OTHER { refuse(); return; }
+          let i: u64 = obj(made);
+          kept[K_HERE] = i;
+          room(8);
+          if short == 1 { no_room(); return; }
+          make_iterator(I_KIND_ENUMERATE, i, n == 2 ? y : int_of(0), NONE);
+          result = obj(made);
+        }
+      }
+      Q_reversed => {
+        if is_row(x) == 0 { refuse(); return; }
+        room(8);
+        if short == 1 { no_room(); return; }
+        make_iterator(I_KIND_BACK, x, int_of(heap[p + 2][31:0]), NONE);
+        result = obj(made);
+      }
+      Q_len => {
+        if n != 1 { refuse(); return; }
+        if x[63:48] == STR { result = int_of(len_of(p)); return; }
+        if x[63:48] != OBJ || traits(heap[p + 1][31:0]) & FIXED == 0 { refuse(); return; }
+        match kind_of(p) {
+          LIST | TUPLE | BYTES => { result = int_of(heap[p + 2][31:0]); }
+          DICT | SET => { result = int_of(heap[p + 2][63:32]); }
+          RANGE => { result = heap[p + 5]; }
+          VIEW => { if kind_of(heap[p + 2][31:0]) == DICT { result = int_of(dict_n(heap[p + 2][31:0])); } else { refuse(); } }
+          _ => { refuse(); }
+        }
+      }
+      // Dictionaries
+      _ => { refuse(); }
+    }
+  }
+  // Of dictionaries, sets and bytes. (A second one, because a browser optimises a function as a whole, which takes the longer the larger it is.)
+  proc of_tables(q: u32, at: u32, n: u32, x: u64, y: u64, z: u64) {
+    let p: u32 = x[31:0];
+    match q {
+      Q_dict_n => { result = int_of(heap[p + 2][63:32]); }  // and sets
+      Q_dict_get => {
+        if n < 2 || n > 3 { refuse(); return; }
+        hash_of(y);
+        if hash_way != 0 { refuse(); return; }
+        dict_seek(p, y);
+        if equal == 2 { refuse(); return; }
+        result = at_entry != 0 ? dict_value(p) : (n == 3 ? z : NONE);
+      }
+      Q_dict_pop => {
+        if n < 2 || n > 3 { refuse(); return; }
+        hash_of(y);
+        if hash_way != 0 { refuse(); return; }
+        dict_seek(p, y);
+        if equal == 2 || (at_entry == 0 && n == 2) { refuse(); return; }
+        if at_entry == 0 { result = z; return; }
+        result = dict_value(p);
+        dict_remove(p, at_entry);
+        if has_mark(p, NAMES_OF) == 1 { names_added = names_added + 1; }
+      }
+      Q_dict_setdefault => {
+        if n < 2 || n > 3 { refuse(); return; }
+        hash_of(y);
+        if hash_way != 0 { refuse(); return; }
+        dict_seek(p, y);
+        if equal == 2 { refuse(); return; }
+        if at_entry != 0 { result = dict_value(p); return; }
+        put_key(p, y, n == 3 ? z : NONE);
+        result = n == 3 ? z : NONE;
+      }
+      Q_dict_has => { contains(y, x); if known == 0 { refuse(); } else { result = bool(holds); } }
+      Q_dict_near => { // (dictionary, hash, entry): the next entry after that one, or 0, whose key has this hash
+        hash_from(y);
+        let h: u64 = kept_hash(hash);
+        let end: u32 = dict_end(p);
+        for i: u32 in 0..HEAP {
+          let e: u32 = int_in(z) + i;
+          if e >= end { result = int_of(0); return; }
+          let a: u32 = entry_at(p, e);
+          if heap[a + 2] == h && heap[a] != HOLE { result = int_of(e + 1); return; }
+        }
+      }
+      Q_dict_key => { result = heap[entry_at(p, int_in(y) - 1)]; if result == HOLE { result = GONE; } }
+      Q_dict_value => { result = heap[entry_at(p, int_in(y) - 1) + 1]; }
+      Q_dict_set => { heap[entry_at(p, int_in(y) - 1) + 1] = z; }
+      Q_dict_end => { result = int_of(dict_end(p)); }
+      Q_dict_add => { // (dictionary, key, hash, value), whose key is not there
+        hash_from(z);
+        let h: u64 = hash;
+        room(dict_room(p));
+        if short == 1 { no_room(); return; }
+        dict_add(p, y, h, stack[at + 3]);
+      }
+      Q_dict_remove => { dict_remove(p, int_in(y)); if has_mark(p, NAMES_OF) == 1 { names_added = names_added + 1; } }
+      Q_dict_clear => { heap[p + 2] = 0; heap[p + 3] = 0; names_added = names_added + 1; }
+      Q_dict_merge => { // (dictionary, another): its keys must be simple, or not there
+        if y[63:48] != OBJ || kind_of(y[31:0]) != DICT || p == y[31:0] { refuse(); return; }
+        dict_merge(p, y[31:0]);
+      }
+      Q_dict_view => { // (dictionary) and as many arguments more as what it shows
+        room(4);
+        if short == 1 { no_room(); return; }
+        make_other(VIEW, 4, T_KEYS + int_in(y));
+        heap[made + 2] = x;
+        heap[made + 3] = y;
+        result = obj(made);
+      }
+      Q_dict_keys | Q_dict_values | Q_dict_items => {
+        if n != 1 { refuse(); return; }
+        room(4);
+        if short == 1 { no_room(); return; }
+        let k: u32 = q - Q_dict_keys;
+        make_other(VIEW, 4, T_KEYS + k);
+        heap[made + 2] = x;
+        heap[made + 3] = int_of(k);
+        result = obj(made);
+      }
+      // Sets
+      Q_set_n => { result = int_of(set_n(p)); }
+      Q_empty_set => { room(64); if short == 1 { no_room(); return; } make_set(p); result = obj(made); }
+      Q_set_add => { if n != 2 { refuse(); return; } add_to_set(p, y); if outcome == DONE { heap[p + 4] = NONE; } }
+      Q_set_discard | Q_set_drop => { // (the second says whether it was there)
+        if n != 2 { refuse(); return; }
+        hash_of(y);
+        if hash_way != 0 { refuse(); return; }
+        set_seek(p, y);
+        if equal == 2 { refuse(); return; }
+        if q == Q_set_drop { result = bool(at_entry != 0); }
+        if at_entry != 0 { set_remove(p); }
+      }
+      Q_set_near => { // (set, hash, i): the i-th key that has this hash on its way through the table, or GONE
+        hash_from(y);
+        set_walk(p, int_in(z), HOLE);
+        result = heap[set_place];
+        if result == HOLE { result = GONE; }
+      }
+      Q_set_put => { // (set, key, hash), which is not there
+        hash_from(z);
+        set_walk(p, NOWHERE_IN, HOLE);
+        room(set_room(p));
+        if short == 1 { no_room(); return; }
+        hash_from(z);
+        set_add(p, y);
+      }
+      Q_set_take => { // (set, key, hash): the key itself leaves
+        hash_from(z);
+        set_walk(p, NOWHERE_IN, y);
+        if heap[set_place] == y { set_remove(p); }
+      }
+      Q_set_clear => { room(64); if short == 1 { no_room(); return; } make_set_table(8); heap[p + 3] = zext(made, 64); heap[p + 2] = 0; }
+      Q_set_merge => { set_merge(p, y[31:0]); }
+      Q_set_pop => { // any key: the first in the table, from where the last search ended
+        if set_n(p) == 0 { refuse(); return; }
+        let t: u32 = set_table(p);
+        let m: u32 = set_mask(p);
+        var i: u32 = heap[t + 1][31:0] & m;
+        for j: u32 in 0..HEAP {
+          let v: u64 = heap[t + 2 + 2 * i];
+          if v != HOLE && v != GONE { result = v; set_place = t + 2 + 2 * i; set_remove(p); heap[t + 1] = zext(i + 1, 64); return; }
+          i = i + 1 > m ? 0 : i + 1;
+        }
+      }
+      Q_set_both => { set_both(x, y, z == TRUE, stack[at + 3][31:0]); }
+      Q_set_within => { // whether all of x are in y
+        let t: u32 = set_table(p);
+        let m: u32 = set_mask(p);
+        for i: u32 in 0..HEAP {
+          if i > m { result = TRUE; return; }
+          let k: u64 = heap[t + 2 + 2 * i];
+          if k != HOLE && k != GONE {
+            hash = full_hash(heap[t + 3 + 2 * i]);
+            set_seek(y[31:0], k);
+            if equal == 2 { refuse(); return; }
+            if at_entry == 0 { result = FALSE; return; }
+          }
+        }
+      }
+      // Bytes
+      Q_new_bytes => { new_bytes(int_in(x), n > 1 && y == TRUE ? T_BYTEARRAY : T_BYTES); result = obj(made); }
+      Q_byte => { result = int_of(byte_at(p, int_in(y))); }
+      Q_put_byte => { put_byte_in(heap[p + 2][63:32], int_in(y), z[7:0]); }
+      Q_copy_bytes => { // (to, at, from, at, how many): the first ones first, or the last ones if they go up in the same bytes
+        let m: u32 = int_in(stack[at + 4]);
+        let i: u32 = int_in(y);
+        let j: u32 = int_in(stack[at + 3]);
+        let r: u32 = heap[p + 2][63:32];
+        let s: u32 = z[31:0];
+        if heap[s + 2][63:32] == r && i > j { for k: u32 in 0..HEAP { if k >= m { return; } put_byte_in(r, i + m - 1 - k, byte_at(s, j + m - 1 - k)[7:0]); } }
+        for k: u32 in 0..HEAP { if k >= m { return; } put_byte_in(r, i + k, byte_at(s, j + k)[7:0]); }
+      }
+      Q_resize_bytes => { // of a bytearray
+        let m: u32 = int_in(y);
+        let r: u32 = heap[p + 2][63:32];
+        if r != 0 && (size_of(r) - 1) * 8 >= m { heap[p + 2] = cat(r, m); return; }
+        let words: u32 = (m + (m >> 1) + 8 >> 3) + 2;
+        room(words + 2);
+        if short == 1 { no_room(); return; }
+        make_filled(RAW, words, 0);
+        if r != 0 { copy_words(made + 1, r + 1, heap[p + 2][31:0] + 7 >> 3); }
+        heap[p + 2] = cat(made, m);
+      }
+      Q_encode => { encode_text(p); }
+      Q_decode => { decode_bytes(p, int_in(y), int_in(z)); }
+      Q_latin_bytes => { // characters as bytes; the second: a bytearray
+        let m: u32 = len_of(p);
+        new_bytes(m, n > 1 && y == TRUE ? T_BYTEARRAY : T_BYTES);
+        if extra != 0 { return; }
+        let r: u32 = heap[made + 2][63:32];
+        result = obj(made);
+        for i: u32 in 0..HEAP { if i >= m { return; } put_byte_in(r, i, unit(p, i)[7:0]); }
+      }
+      Q_latin_text => { // bytes as characters
+        let m: u32 = heap[p + 2][31:0];
+        room(string_words(0, m) + 1);
+        if short == 1 { no_room(); return; }
+        make_string(0, m);
+        result = str(made);
+        for i: u32 in 0..HEAP { if i >= m { return; } put_unit(made, i, byte_at(p, i)); }
+      }
+      _ => { refuse(); }
+    }
+  }
+  proc dict_merge(p: u32, e: u32) {
+    let end: u32 = dict_end(e);
+    outcome = DONE;
+    for i: u32 in 0..HEAP {
+      if i >= end { return; }
+      let a: u32 = entry_at(e, i);
+      if heap[a] != HOLE {
+        hash = full_hash(heap[a + 2]);
+        dict_seek(p, heap[a]);
+        if equal == 2 { refuse(); return; }
+        if at_entry != 0 { heap[entry_at(p, at_entry - 1) + 1] = heap[a + 1]; }
+        else {
+          room(dict_room(p));
+          if short == 1 { no_room(); return; }
+          dict_add(p, heap[a], full_hash(heap[a + 2]), heap[a + 1]);
+        }
+      }
+    }
+  }
+  fn only_strings(p: u32) -> u1 { // whether all keys of the dictionary are strings
+    for i: u32 in 0..HEAP {
+      if i >= dict_end(p) { return 1; }
+      let k: u64 = heap[entry_at(p, i)];
+      if k != HOLE && k[63:48] != STR { return 0; }
+    }
+    return 1;
+  }
+  proc hash_from(v: u64) { // an int, large or not, as a hash
+    if v[63:48] == INT { hash = whole(v); return; }
+    let p: u32 = v[31:0];
+    let w: u64 = heap[p + 3];
+    hash = heap[p + 2][63] == 1 ? 0 - w : w;
+  }
+  // All that v gives, in a new list: `made`, unless it is refused.
+  proc gather(v: u64) {
+    if is_row(v) == 1 {
+      let m: u32 = heap[v[31:0] + 2][31:0];
+      outcome = DONE;
+      room(m + 12);
+      if short == 1 { no_room(); return; }
+      make_list(m);
+      if m != 0 { copy_words(list_row(made) + 1, items_of(v[31:0]), m); set_list_n(made, m); }
+      return;
+    }
+    iterator_of(v);
+    if outcome != DONE || extra != 0 { return; }
+    if kind_of(made) != ITERATOR { refuse(); return; }
+    let i: u32 = made;
+    kept[K_ITERATOR] = obj(i);
+    room(24);
+    if short == 1 { no_room(); return; }
+    make_list(8);
+    let l: u32 = made;
+    kept[K_HERE] = obj(l);
+    for k: u32 in 0..HEAP {
+      if heap[i + 5][31:0] == I_KIND_ITEMS { room(8); if short == 1 { no_room(); return; } }
+      step_iterator(i);
+      if outcome != DONE || extra != 0 { return; }
+      if result == GONE { made = l; return; }
+      list_add(l, result);
+      if extra != 0 { return; }
+    }
+  }
+  const K_ITERATOR: u32 = 62;
+  proc set_from(s: u32, l: u32) {
+    let m: u32 = list_n(l);
+    for i: u32 in 0..HEAP {
+      if i >= m { result = obj(s); return; }
+      add_to_set(s, heap[list_row(l) + 1 + i]);
+      if extra != 0 { return; }
+      if outcome != DONE { return; } // (the first argument is now the list)
+    }
+  }
+  // Goes the way of set_seek for `hash`, to the i-th key with this hash, or to the key `what`, or to the first free place.
+  proc set_walk(p: u32, nth: u32, what: u64) {
+    let t: u32 = set_table(p) + 2;
+    let mask: u32 = set_mask(p);
+    let h: u64 = kept_hash(hash);
+    var perturb: u64 = full_hash(h);
+    var i: u32 = perturb[31:0] & mask;
+    var seen: u32 = 0;
+    for turn_n: u32 in 0..HEAP {
+      let more: u32 = i + 9 <= mask ? 10 : 1;
+      for j: u32 in 0..10 {
+        if j < more {
+          let a: u32 = t + 2 * (i + j);
+          let k: u64 = heap[a];
+          if k == HOLE || k == what { set_place = a; return; }
+          if heap[a + 1] == h && k != GONE { if seen == nth { set_place = a; return; } seen = seen + 1; }
+        }
+      }
+      perturb = perturb >> 5;
+      i = i * 5 + 1 + perturb[31:0] & mask;
+    }
+  }
+  // The keys of q go into p, as set_merge of setobject.c does it.
+  proc set_merge(p: u32, q: u32) {
+    let used_there: u32 = set_n(q);
+    if p == q || used_there == 0 { return; }
+    if (set_fill(p) + used_there) * 5 >= set_mask(p) * 3 {
+      room(64 + 8 * (set_n(p) + used_there));
+      if short == 1 { no_room(); return; }
+      set_resize(p, (set_n(p) + used_there) * 2);
+    }
+    let t: u32 = set_table(q);
+    let m: u32 = set_mask(q);
+    if set_fill(p) == 0 {
+      let to: u32 = set_table(p);
+      let straight: u1 = set_mask(p) == m && set_fill(q) == used_there;
+      for i: u32 in 0..HEAP {
+        if i > m { heap[p + 2] = cat(used_there, used_there); return; }
+        let k: u64 = heap[t + 2 + 2 * i];
+        if straight == 1 { heap[to + 2 + 2 * i] = k; heap[to + 3 + 2 * i] = heap[t + 3 + 2 * i]; }
+        else if k != HOLE && k != GONE { set_put_clean(to, set_mask(p), k, heap[t + 3 + 2 * i]); }
+      }
+      return;
+    }
+    for i: u32 in 0..HEAP {
+      if i > m { return; }
+      let k: u64 = heap[t + 2 + 2 * i];
+      if k != HOLE && k != GONE {
+        hash = full_hash(heap[t + 3 + 2 * i]);
+        set_seek(p, k);
+        if equal == 2 { refuse(); return; }
+        if at_entry == 0 {
+          let h: u64 = hash;
+          room(set_room(p));
+          if short == 1 { no_room(); return; }
+          hash = h;
+          set_add(p, k);
+        }
+      }
+    }
+  }
+  // A new set of class c with the keys of x that are in y (`in_both` 1), or that are not.
+  proc set_both(x: u64, y: u64, in_both: u1, c: u32) {
+    room(64);
+    if short == 1 { no_room(); return; }
+    make_set(c);
+    let s: u32 = made;
+    let p: u32 = x[31:0];
+    let t: u32 = set_table(p);
+    let m: u32 = set_mask(p);
+    kept[K_HERE] = obj(s);
+    for i: u32 in 0..HEAP {
+      if i > m { result = obj(s); return; }
+      let k: u64 = heap[t + 2 + 2 * i];
+      if k != HOLE && k != GONE {
+        hash = full_hash(heap[t + 3 + 2 * i]);
+        set_seek(y[31:0], k);
+        if equal == 2 { refuse(); return; }
+        if (at_entry != 0) == (in_both == 1) {
+          room(set_room(s));
+          if short == 1 { no_room(); return; }
+          hash = full_hash(heap[t + 3 + 2 * i]);
+          set_seek(s, k);
+          set_add(s, k);
+        }
+      }
+    }
+  }
+
+  // Slices. What a slice takes of n items: outcome.
+  reg slice_from: u64;
+  reg slice_to: u64;
+  reg slice_step: u64;
+  reg slice_n: u32;
+  proc slice_range(s: u32, n: u32) {
+    let a: u64 = heap[s + 2];
+    let b: u64 = heap[s + 3];
+    let c: u64 = heap[s + 4];
+    outcome = REFUSED;
+    if (a != NONE && a[63:48] != INT) || (b != NONE && b[63:48] != INT) || (c != NONE && c[63:48] != INT) { return; }
+    let step: u64 = c == NONE ? 1 : whole(c);
+    if step == 0 { return; }
+    let back: u1 = step[63];
+    let m: u64 = zext(n, 64);
+    slice_step = step;
+    slice_from = a == NONE ? (back == 1 ? m - 1 : 0) : within(whole(a), m, back);
+    slice_to = b == NONE ? (back == 1 ? 0 - 64'd1 : m) : within(whole(b), m, back);
+    outcome = DONE;
+    let gap: u64 = back == 1 ? slice_from - slice_to : slice_to - slice_from;
+    if gap[63] == 1 || gap == 0 { slice_n = 0; return; }
+    slice_n = ((gap - 1) / (back == 1 ? 0 - step : step))[31:0] + 1;
+  }
+  fn within(i: u64, n: u64, back: u1) -> u64 {
+    let j: u64 = i[63] == 1 ? i + n : i;
+    if j[63] == 1 { return back == 1 ? 0 - 64'd1 : 0; }
+    return slt(j, n) ? j : (back == 1 ? n - 1 : n);
+  }
+  // v[s]: `result`, or it is refused.
+  proc take_slice(v: u64, s: u32) {
+    let p: u32 = v[31:0];
+    outcome = REFUSED;
+    if v[63:48] == STR {
+      slice_range(s, len_of(p));
+      if outcome == REFUSED { return; }
+      if slice_step == 1 { part_of(p, slice_from[31:0], slice_n); result = str(made); return; }
+      buf_n = 0;
+      for i: u32 in 0..BUFFER { if i >= slice_n { string_of(0, buf_n); result = str(made); return; } put(unit(p, slice_from[31:0] + i * slice_step[31:0])); }
+      no_room();
+      return;
+    }
+    if v[63:48] != OBJ { return; }
+    let k: u8 = kind_of(p);
+    if k == LIST || k == TUPLE {
+      slice_range(s, heap[p + 2][31:0]);
+      if outcome == REFUSED { return; }
+      let n: u32 = slice_n;
+      room(n + 12);
+      if short == 1 { no_room(); return; }
+      if k == LIST { make_list(n); set_list_n(made, n); } else { make_tuple(n); }
+      result = obj(made);
+      if n == 0 { return; }
+      let r: u32 = items_of(made);
+      let q: u32 = items_of(p) + slice_from[31:0];
+      let by: u32 = slice_step[31:0];
+      for i: u32 in 0..HEAP { if i >= n { return; } heap[r + i] = heap[q + i * by]; }
+    }
+    if k == BYTES {
+      slice_range(s, heap[p + 2][31:0]);
+      if outcome == REFUSED { return; }
+      let n: u32 = slice_n;
+      let from: u32 = slice_from[31:0];
+      let by: u32 = slice_step[31:0];
+      new_bytes(n, is_own(p, T_BYTEARRAY) == 1 ? T_BYTEARRAY : T_BYTES);
+      if extra != 0 { return; }
+      let r: u32 = heap[made + 2][63:32];
+      result = obj(made);
+      for i: u32 in 0..HEAP { if i >= n { return; } put_byte_in(r, i, byte_at(p, from + i * by)[7:0]); }
+    }
+  }
+
+  // Bytes are in a RAW from its second word on, eight in each.
+  proc new_bytes(n: u32, t: u32) {
+    room((n + 7 >> 3) + 12);
+    if short == 1 { no_room(); return; }
+    make_other(BYTES, 3, t);
+    let b: u32 = made;
+    heap[b + 2] = 0;
+    make_filled(RAW, (n + 7 >> 3) + 2, 0);
+    heap[b + 2] = cat(made, n);
+    made = b;
+  }
+  fn byte_at(b: u32, i: u32) -> u32 { return zext((heap[heap[b + 2][63:32] + 1 + (i >> 3)] >> cat(i[2:0], 3'd0))[7:0], 32); }
+  proc put_byte_in(r: u32, i: u32, v: u8) {
+    let a: u32 = r + 1 + (i >> 3);
+    let s: u6 = cat(i[2:0], 3'd0);
+    heap[a] = heap[a] & ~(64'd255 << s) | (zext(v, 64) << s);
+  }
+  proc encode_text(p: u32) { // as UTF-8
+    let n: u32 = len_of(p);
+    var m: u32 = 0;
+    for i: u32 in 0..HEAP { if i < n { let c: u32 = unit(p, i); m = m + (c < 0x80 ? 1 : (c < 0x800 ? 2 : (c < 0x10000 ? 3 : 4))); } else { fill_encoded(p, n, m); return; } }
+  }
+  proc fill_encoded(p: u32, n: u32, m: u32) {
+    new_bytes(m, T_BYTES);
+    if extra != 0 { return; }
+    let r: u32 = heap[made + 2][63:32];
+    result = obj(made);
+    var k: u32 = 0;
+    for i: u32 in 0..HEAP {
+      if i >= n { return; }
+      let c: u32 = unit(p, i);
+      if c < 0x80 { put_byte_in(r, k, c[7:0]); k = k + 1; }
+      else {
+        let more: u32 = c < 0x800 ? 1 : (c < 0x10000 ? 2 : 3);
+        let lead: u32 = more == 1 ? 0xC0 | (c >> 6) : (more == 2 ? 0xE0 | (c >> 12) : 0xF0 | (c >> 18));
+        put_byte_in(r, k, lead[7:0]);
+        for j: u32 in 0..3 { if j < more { put_byte_in(r, k + 1 + j, 0x80 | ((c >> ((more - 1 - j) * 6)[4:0])[7:0] & 63)); } }
+        k = k + 1 + more;
+      }
+    }
+  }
+  proc decode_bytes(p: u32, from: u32, to: u32) { // refused where it is no UTF-8
+    var c: u32 = 0;
+    var more: u32 = 0;
+    var least: u32 = 0;
+    buf_n = 0;
+    for i: u32 in 0..HEAP {
+      if from + i >= to { if more != 0 { refuse(); return; } string_of(0, buf_n); result = str(made); return; }
+      let b: u32 = byte_at(p, from + i);
+      if more != 0 {
+        if b >> 6 != 2 { refuse(); return; }
+        c = (c << 6) | (b & 63);
+        more = more - 1;
+        if more == 0 { if c < least || c > 0x10FFFF || (c >= 0xD800 && c < 0xE000) { refuse(); return; } put(c); }
+      }
+      else if b < 0x80 { put(b); }
+      else if b >= 0xF0 && b < 0xF8 { c = b & 7; more = 3; least = 0x10000; }
+      else if b >= 0xE0 && b < 0xF0 { c = b & 15; more = 2; least = 0x800; }
+      else if b >= 0xC0 && b < 0xE0 { c = b & 31; more = 1; least = 0x80; }
+      else { refuse(); return; }
+    }
+  }
+
+  // Sorts a list of values y by the list of their keys x (which can be the same one), where the machine can compare all of them. Equal keys
+  // keep their order. Both are first sorted in rows beside them.
+  proc sort_rows(x: u64, y: u64, back: u1) {
+    let p: u32 = x[31:0];
+    let q: u32 = y[31:0];
+    let n: u32 = list_n(p);
+    if n < 2 { return; }
+    room(4 * n + 16);
+    if short == 1 { no_room(); return; }
+    make_filled(VALUES, 2 * n + 1, NONE);
+    let r: u32 = made + 1;
+    make_filled(VALUES, 2 * n + 1, NONE);
+    let s: u32 = made + 1;
+    copy_words(r, list_row(p) + 1, n);
+    copy_words(r + n, list_row(q) + 1, n);
+    known = 1;
+    var from: u32 = r;
+    var to: u32 = s;
+    var width: u32 = 1;
+    for turn_n: u32 in 0..32 {
+      if width < n && known == 1 {
+        merge_all(from, to, n, width, back);
+        let t: u32 = from;
+        from = to;
+        to = t;
+        width = width << 1;
+      }
+    }
+    if known == 0 { refuse(); return; }
+    copy_words(list_row(p) + 1, from, n);
+    copy_words(list_row(q) + 1, from + n, n);
+  }
+  proc merge_all(from: u32, to: u32, n: u32, width: u32, back: u1) {
+    for i: u32 in 0..HEAP {
+      let a: u32 = i * 2 * width;
+      if a >= n || known == 0 { return; }
+      merge_two(from, to, n, a, a + width < n ? a + width : n, a + 2 * width < n ? a + 2 * width : n, back);
+    }
+  }
+  proc merge_two(from: u32, to: u32, n: u32, a: u32, b: u32, end: u32, back: u1) {
+    var i: u32 = a;
+    var j: u32 = b;
+    for k: u32 in 0..HEAP {
+      let at: u32 = a + k;
+      if at >= end { return; }
+      if j < end && i < b { order_plain(heap[from + (back == 1 ? i : j)], heap[from + (back == 1 ? j : i)]); if known == 0 { return; } }
+      if j < end && (i >= b || holds == 1) { heap[to + at] = heap[from + j]; heap[to + n + at] = heap[from + n + j]; j = j + 1; }
+      else { heap[to + at] = heap[from + i]; heap[to + n + at] = heap[from + n + i]; i = i + 1; }
+    }
+  }
+  // Whether x < y, for tuples and lists of simple values, too: known and holds.
+  proc order_plain(x: u64, y: u64) {
+    if x[63:48] != OBJ || y[63:48] != OBJ { compare_plain(O_LT, x, y); return; }
+    known = 0;
+    if is_row(x) == 0 || is_row(y) == 0 || kind_of(x[31:0]) != kind_of(y[31:0]) { compare_plain(O_LT, x, y); return; }
+    let n: u32 = heap[x[31:0] + 2][31:0];
+    let m: u32 = heap[y[31:0] + 2][31:0];
+    let r: u32 = items_of(x[31:0]);
+    let s: u32 = items_of(y[31:0]);
+    for i: u32 in 0..HEAP {
+      if i >= n || i >= m { holds = n < m; known = 1; return; }
+      compare_plain(O_EQ, heap[r + i], heap[s + i]);
+      if known == 0 { return; }
+      if holds == 0 { compare_plain(O_LT, heap[r + i], heap[s + i]); return; }
+    }
+  }
+
+  // ----- texts
+
+  reg found_text: u32;
+  proc search(s: u32, t: u32, from: u32, to: u32, back: u1) { // where t stands in s between the two: the first place, or the last one
+    let m: u32 = len_of(t);
+    found_text = NOWHERE_IN;
+    if from > to || m > to - from { return; }
+    let last: u32 = to - m;
+    if m >= 32 && last - from >= 32 { search_long(s, t, m, back == 1 ? to - 1 : from, last - from, back); return; }
+    let c: u32 = m == 0 ? 0 : unit(t, 0);
+    for k: u32 in 0..HEAP {
+      if k > last - from { return; }
+      let i: u32 = back == 1 ? last - k : from + k;
+      if m == 0 || unit(s, i) == c {
+        stands = 1;
+        match_units(s, i, t, m);
+        if stands == 1 { found_text = i; return; }
+      }
+    }
+  }
+  // The same for a long t, in time that grows with the lengths only: the places are compared by a sum over their
+  // characters that is kept while it moves along, and then in full. It goes from `edge`, back or on, `many` places far.
+  const FACTOR: u64 = 0x100000001B3;
+  proc search_long(s: u32, t: u32, m: u32, edge: u32, many: u32, back: u1) {
+    var sought: u64 = 0;
+    var window: u64 = 0;
+    var leaves: u64 = 1;             // the factor of the character that leaves
+    for j: u32 in 0..HEAP {
+      if j < m {
+        sought = sought * FACTOR + zext(unit(t, back == 1 ? m - 1 - j : j), 64);
+        window = window * FACTOR + zext(unit(s, back == 1 ? edge - j : edge + j), 64);
+        if j != 0 { leaves = leaves * FACTOR; }
+      } else {
+        let k: u32 = j - m;
+        if window == sought {
+          let i: u32 = back == 1 ? edge - k - (m - 1) : edge + k;
+          stands = unit(s, i) == unit(t, 0);
+          if stands == 1 { match_units(s, i, t, m); }
+          if stands == 1 { found_text = i; return; }
+        }
+        if k >= many { return; }
+        window = (window - zext(unit(s, back == 1 ? edge - k : edge + k), 64) * leaves) * FACTOR + zext(unit(s, back == 1 ? edge - j : edge + j), 64);
+      }
+    }
+  }
+  reg stands: u1;
+  proc match_units(s: u32, at: u32, t: u32, m: u32) {
+    for i: u32 in 1..HEAP {
+      if i >= m { return; }
+      if unit(s, at + i) != unit(t, i) { stands = 0; return; }
+    }
+  }
+  proc of_texts(q: u32, at: u32, n: u32, x: u64, y: u64, z: u64) {
+    let p: u32 = x[31:0];
+    match q {
+      Q_str | Q_repr => { // the maker of strings; repr
+        if n == 0 && q == Q_str { result = str(NAMED); return; }
+        if n != 1 { refuse(); return; }
+        if x[63:48] == STR { if q == Q_repr { quote_text(p); } else { made = p; } result = str(made); return; }
+        if x[63:48] <= INT { number_text(x); result = str(made); return; }
+        if x[63:48] == ONE && (x[2:0] == 0 || is_bool(x) == 1) { result = str(x == NONE ? A_None : (x == TRUE ? A_True : A_False)); return; }
+        refuse();
+      }
+      Q_ord => {
+        if n != 1 || x[63:48] != STR || len_of(p) != 1 { refuse(); return; }
+        result = int_of(unit(p, 0));
+      }
+      Q_chr => { if n != 1 || x[63:48] != INT || whole(x) >= 0x110000 { refuse(); return; } one_unit(p); result = str(made); }
+      Q_unit => { result = int_of(unit(p, int_in(y))); }
+      Q_part => { part_of(p, int_in(y), int_in(z) - int_in(y)); result = str(made); }
+      Q_search => { // (text, what, from, to, the last one)
+        search(p, y[31:0], int_in(z), int_in(stack[at + 3]), stack[at + 4] == TRUE);
+        result = signed_int(found_text);
+      }
+      Q_starts => { // (text, what, at)
+        let m: u32 = len_of(y[31:0]);
+        let i: u32 = int_in(z);
+        if m > len_of(p) || i > len_of(p) - m { result = FALSE; return; }
+        stands = m == 0 || unit(p, i) == unit(y[31:0], 0);
+        if stands == 1 { match_units(p, i, y[31:0], m); }
+        result = bool(stands);
+      }
+      Q_str_startswith | Q_str_endswith => {
+        if n != 2 || y[63:48] != STR { refuse(); return; }
+        let m: u32 = len_of(y[31:0]);
+        if m > len_of(p) { result = FALSE; return; }
+        let i: u32 = q == Q_str_endswith ? len_of(p) - m : 0;
+        stands = m == 0 || unit(p, i) == unit(y[31:0], 0);
+        if stands == 1 { match_units(p, i, y[31:0], m); }
+        result = bool(stands);
+      }
+      Q_str_replace => {
+        if n != 3 || y[63:48] != STR || z[63:48] != STR || len_of(y[31:0]) == 0 { refuse(); return; }
+        replace_text(p, y[31:0], z[31:0]);
+      }
+      Q_str_join => {
+        if n != 2 || is_row(y) == 0 { refuse(); return; }
+        join_row(p, y[31:0]);
+      }
+      Q_str_split => { // at blanks, or at a text
+        if n > 2 || (n == 2 && (y[63:48] != STR || len_of(y[31:0]) == 0)) { refuse(); return; }
+        split_text(p, n == 2 ? y[31:0] : 0);
+      }
+      Q_str_strip | Q_str_lstrip | Q_str_rstrip => {
+        if n != 1 { refuse(); return; }
+        let m: u32 = len_of(p);
+        var i: u32 = 0;
+        var j: u32 = m;
+        if q != Q_str_rstrip { for k: u32 in 0..HEAP { if i >= m || is_space(unit(p, i)) == 0 { cut_text(p, i, j, q != Q_str_lstrip); return; } i = i + 1; } }
+        cut_text(p, 0, j, 1);
+      }
+      Q_str_lower | Q_str_upper => { // (another argument says that each letter becomes one)
+        let m: u32 = len_of(p);
+        buf_n = 0;
+        for i: u32 in 0..BUFFER {
+          if i >= m { string_of(0, m); result = str(made); return; }
+          let c: u32 = unit(p, i);
+          if q == Q_str_upper && n == 1 && (c == 0xDF || c == 0x149 || c >= 0x1E96 && c <= 0x1FFF || c >= 0xFB00 && c <= 0xFB17) { refuse(); return; }
+          put(q == Q_str_upper ? capital_letter(c) : small_of(c));
+        }
+        no_room();
+      }
+      Q_letter => { // what a character is: bit 0 a letter, 1 a small one, 2 a capital one, 3 a digit, 4 a blank, 5 it can be printed
+        let c: u32 = int_in(x);
+        let low: u1 = capital_letter(c) != c || c == 0xDF || (c >= 0x138 && c == 0x138) || c == 0xAA || c == 0xBA;
+        let up: u1 = small_of(c) != c;
+        let digit_there: u1 = (c >= 48 && c <= 57) || (c >= 0x660 && c <= 0x669) || (c >= 0x966 && c <= 0x96F) || (c >= 0xFF10 && c <= 0xFF19);
+        let letter_there: u1 = low == 1 || up == 1 || (c >= 0xC0 && c < 0x2B0 && c != 0xD7 && c != 0xF7) || (c >= 0x370 && c < 0x600 && digit_there == 0) || (c >= 0x620 && c < 0x64B) || (c >= 0x904 && c < 0x93A) || (c >= 0x3041 && c <= 0x30FF && c != 0x30FB) || (c >= 0x3400 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0x20000 && c < 0x30000);
+        result = int_of(cat(26'd0, shown(c), is_space(c), digit_there, up, low, letter_there));
+      }
+      Q_format => { // (number, format)
+        if y[63:48] != STR { refuse(); return; }
+        format_number(is_bool(x) == 1 && len_of(y[31:0]) != 0 ? int_of(zext(x[0], 32)) : x, y[31:0]);
+      }
+      Q_buffer_start => { buf_n = 0; }
+      Q_read_number => { // the text as a float, None if it is none; decimal digits with a point and an exponent only
+        read_from = p;
+        read_at = 0;
+        read_end = len_of(p);
+        trim_space();
+        let c: u32 = next_unit(0);
+        if c == 43 || c == 45 { read_at = read_at + 1; }
+        if (next_unit(0) < 48 || next_unit(0) > 57) && next_unit(0) != 46 { return; }
+        read_decimal(0);
+        if read_any == 1 && read_at == read_end { result = c == 45 ? f64_neg(read_value) : read_value; }
+      }
+      _ => { refuse(); }
+    }
+  }
+  fn shown(c: u32) -> u1 { return !(c < 32 || (c >= 127 && c <= 160) || c == 0xAD || (c >= 0x2000 && c <= 0x200F) || (c >= 0x2028 && c <= 0x202F) || (c >= 0x205F && c <= 0x206F) || c == 0x3000 || c == 0xFEFF || (c >= 0xD800 && c < 0xF900) || c == 0x1680 || (c >= 0x378 && c < 0x37A)); }
+  fn small_of(c: u32) -> u32 { return c < 0x10000 ? zext(small_letter(c[15:0]), 32) : (c >= 0x10400 && c < 0x10428 ? c + 40 : c); }
+  fn capital_letter(c: u32) -> u32 {
+    if c < 128 { return c >= 97 && c <= 122 ? c - 32 : c; }
+    if c == 0xB5 { return 0x39C; }
+    if c == 0xFF { return 0x178; }
+    if c >= 0xE0 && c <= 0xFE && c != 0xF7 { return c - 32; }
+    if c < 256 || c >= 0x10000 { return c; }
+    if c == 0x131 { return 73; }
+    if c == 0x17F { return 83; }
+    // The capital letter whose small one this is, if it stands near.
+    for i: u32 in 0..LOWERS {
+      let by: u16 = LOWER_BY[i];
+      let from: u16 = LOWER_FROM[i] + by;
+      let to: u16 = LOWER_TO[i] + by;
+      if c[15:0] >= from && c[15:0] <= to && small_letter(c[15:0] - by) == c[15:0] { return zext(c[15:0] - by, 32); }
+    }
+    return c;
+  }
+  proc cut_text(p: u32, i: u32, end: u32, back: u1) {
+    var j: u32 = end;
+    if back == 1 { for k: u32 in 0..HEAP { if j <= i || is_space(unit(p, j - 1)) == 0 { part_of(p, i, j - i); result = str(made); return; } j = j - 1; } }
+    part_of(p, i, j - i);
+    result = str(made);
+  }
+  proc quote_text(p: u32) { // as `repr` has it
+    let n: u32 = len_of(p);
+    var single: u1 = 0;
+    var double: u1 = 0;
+    for i: u32 in 0..HEAP { if i < n { let c: u32 = unit(p, i); if c == 39 { single = 1; } if c == 34 { double = 1; } } else { quoted(p, n, single == 1 && double == 0 ? 34 : 39); return; } }
+  }
+  proc quoted(p: u32, n: u32, mark_c: u32) {
+    buf_n = 0;
+    put(mark_c);
+    for i: u32 in 0..HEAP {
+      if i >= n { put(mark_c); string_of(0, buf_n); return; }
+      let c: u32 = unit(p, i);
+      if c == mark_c || c == 92 { put(92); put(c); }
+      else if c == 10 { put(92); put(110); }
+      else if c == 13 { put(92); put(114); }
+      else if c == 9 { put(92); put(116); }
+      else if shown(c) == 0 { put(92); put(c < 256 ? 120 : (c < 0x10000 ? 117 : 85)); put_hex(c, c < 256 ? 2 : (c < 0x10000 ? 4 : 8)); }
+      else { put(c); }
+    }
+  }
+  proc put_hex(v: u32, n: u32) { for i: u32 in 0..8 { if i < n { put_digit((v >> ((n - 1 - i) * 4)[4:0]) & 15); } } }
+  proc put_digit(d: u32) { put(d < 10 ? d + 48 : d + 87); }
+  proc replace_text(p: u32, a: u32, b: u32) {
+    var i: u32 = 0;
+    let n: u32 = len_of(p);
+    buf_n = 0;
+    for k: u32 in 0..HEAP {
+      search(p, a, i, n, 0);
+      if found_text == NOWHERE_IN {
+        if i == 0 { result = str(p); return; }
+        put_part(p, i, n);
+        string_of(0, buf_n);
+        result = str(made);
+        return;
+      }
+      put_part(p, i, found_text);
+      put_string(b);
+      i = found_text + len_of(a);
+    }
+  }
+  proc put_part(p: u32, from: u32, to: u32) { for i: u32 in 0..HEAP { if from + i >= to { return; } put(unit(p, from + i)); } }
+  proc join_row(p: u32, l: u32) {
+    let n: u32 = heap[l + 2][31:0];
+    let r: u32 = items_of(l);
+    var units: u32 = 0;
+    var wide: u1 = is_wide(p);
+    for i: u32 in 0..HEAP {
+      if i < n {
+        let v: u64 = heap[r + i];
+        if v[63:48] != STR { refuse(); return; }
+        units = units + len_of(v[31:0]);
+        wide = wide | is_wide(v[31:0]);
+        if units > MOST_UNITS { no_room(); return; }
+      } else { joined(p, r, n, n == 0 ? 0 : units + (n - 1) * len_of(p), wide); return; }
+    }
+  }
+  proc joined(p: u32, r: u32, n: u32, units: u32, wide: u1) {
+    if units == 0 { result = str(NAMED); return; }
+    if n == 1 { result = heap[r]; return; }
+    if units > MOST_UNITS { no_room(); return; }
+    // (With only a short text between them, it can have wide characters though they stand nowhere.)
+    room(string_words(wide, units) + 1);
+    if short == 1 { no_room(); return; }
+    make_string(wide, units);
+    var at: u32 = 0;
+    let m: u32 = len_of(p);
+    for i: u32 in 0..HEAP {
+      if i >= n { result = str(made); return; }
+      if i != 0 && m != 0 { copy_units(made, at, p, 0, m); at = at + m; }
+      let v: u32 = heap[r + i][31:0];
+      copy_units(made, at, v, 0, len_of(v));
+      at = at + len_of(v);
+    }
+  }
+  proc split_text(p: u32, by: u32) {
+    room(24);
+    if short == 1 { no_room(); return; }
+    make_list(8);
+    let l: u32 = made;
+    kept[K_HERE] = obj(l);
+    result = obj(l);
+    let n: u32 = len_of(p);
+    var i: u32 = 0;
+    for k: u32 in 0..HEAP {
+      if extra != 0 { return; }
+      if by != 0 {
+        search(p, by, i, n, 0);
+        let j: u32 = found_text == NOWHERE_IN ? n : found_text;
+        part_of(p, i, j - i);
+        list_add(l, str(made));
+        if found_text == NOWHERE_IN { return; }
+        i = j + len_of(by);
+      } else {
+        i = space_end(p, i, n);
+        if i >= n { return; }
+        let j: u32 = word_end(p, i, n);
+        part_of(p, i, j - i);
+        list_add(l, str(made));
+        i = j;
+      }
+    }
+  }
+  fn space_end(p: u32, from: u32, n: u32) -> u32 { for i: u32 in 0..HEAP { if from + i >= n || is_space(unit(p, from + i)) == 0 { return from + i; } } return n; }
+  fn word_end(p: u32, from: u32, n: u32) -> u32 { for i: u32 in 0..HEAP { if from + i >= n || is_space(unit(p, from + i)) == 1 { return from + i; } } return n; }
+
+  // ----- numbers as text, in a given form: [[fill]align][sign][z][#][0][width][, or _][.places][type]
+
+  reg spec_at: u32;
+  proc format_number(v: u64, s: u32) {
+    let n: u32 = len_of(s);
+    var fill: u32 = 32;
+    var align: u32 = 0;
+    var sign: u32 = 45;
+    var other: u1 = 0;
+    var width: u32 = 0;
+    var group: u32 = 0;
+    var decimals: u32 = NOWHERE_IN;
+    var i: u32 = 0;
+    outcome = REFUSED;
+    if n > 32 || (v[63:48] > INT) { return; }
+    if n >= 2 && is_align(unit(s, 1)) == 1 { fill = unit(s, 0); align = unit(s, 1); i = 2; }
+    else if n >= 1 && is_align(unit(s, 0)) == 1 { align = unit(s, 0); i = 1; }
+    if i < n && (unit(s, i) == 43 || unit(s, i) == 45 || unit(s, i) == 32) { sign = unit(s, i); i = i + 1; }
+    if i < n && unit(s, i) == 122 { return; }
+    if i < n && unit(s, i) == 35 { other = 1; i = i + 1; }
+    if i < n && unit(s, i) == 48 { if align == 0 { fill = 48; align = 61; } i = i + 1; }
+    for k: u32 in 0..9 { if i < n && is_digit(unit(s, i)) == 1 { width = width * 10 + unit(s, i) - 48; i = i + 1; } }
+    if i < n && (unit(s, i) == 44 || unit(s, i) == 95) { group = unit(s, i); i = i + 1; }
+    if i < n && unit(s, i) == 46 {
+      i = i + 1;
+      if i >= n || is_digit(unit(s, i)) == 0 { return; }
+      decimals = 0;
+      for k: u32 in 0..6 { if i < n && is_digit(unit(s, i)) == 1 { decimals = decimals * 10 + unit(s, i) - 48; i = i + 1; } }
+    }
+    let form: u32 = i < n ? unit(s, i) : 0;
+    if i + 1 < n || width > 100000 || (group != 0 && fill == 48 && align == 61) { return; }
+    if align == 0 { align = 62; }
+    // The digits go to `buf`, and the whole text after them.
+    var minus: u1 = 0;
+    buf_n = 0;
+    var text_from: u32 = 0;
+    var prefix: u32 = 0;
+    if v[63:48] == INT && (form == 0 || form == 100 || form == 110 || form == 120 || form == 88 || form == 111 || form == 98) {
+      if decimals != NOWHERE_IN { return; }
+      let w: u64 = whole(v);
+      minus = w[63];
+      let base: u32 = form == 120 || form == 88 ? 16 : (form == 111 ? 8 : (form == 98 ? 2 : 10));
+      if base != 10 && group == 44 { return; }
+      put_based(minus == 1 ? 0 - w : w, base, form == 88);
+      if other == 1 && base != 10 { prefix = form; }
+    } else {
+      let f: u64 = as_float(v);
+      if v[63:48] == INT && (form == 0 || form == 99 || form == 115) { return; }
+      if f[62:52] == 0x7FF {
+        minus = f[63] & ~f64_nan(f);
+        let up: u32 = form == 70 || form == 69 || form == 71 ? 32 : 0;
+        if form != 0 && form != 102 && form != 70 && form != 101 && form != 69 && form != 103 && form != 71 && form != 37 { return; }
+        if f64_nan(f) == 1 { put(110 - up); put(97 - up); put(110 - up); } else { put(105 - up); put(110 - up); put(102 - up); }
+        if form == 37 { put(37); }
+        if fill == 48 && align == 61 && group == 0 { }
+        group = 0;
+      } else {
+        minus = f[63];
+        float_digits(f64_abs(f), form, decimals, other);
+        if outcome == REFUSED { return; }
+        text_from = form_from;
+      }
+    }
+    // Together.
+    let body_n: u32 = buf_n - text_from;
+    var whole_n: u32 = 0;
+    for k: u32 in 0..BUFFER { if k < body_n && whole_n == k && digit_of(buf[text_from + k]) < (prefix == 120 || prefix == 88 || form == 120 || form == 88 ? 16 : 10) { whole_n = k + 1; } else { spec_at = k; finish_format(text_from, body_n, whole_n, minus, sign, prefix, group, fill, align, width, form); return; } }
+  }
+  fn is_align(c: u32) -> u1 { return c == 60 || c == 62 || c == 61 || c == 94; }
+  proc finish_format(from: u32, n: u32, whole_n: u32, minus: u1, sign: u32, prefix: u32, group: u32, fill: u32, align: u32, width: u32, form: u32) {
+    let start: u32 = buf_n;
+    let each: u32 = form == 120 || form == 88 || form == 111 || form == 98 ? 4 : 3;
+    let groups: u32 = group == 0 || whole_n == 0 ? 0 : (whole_n - 1) / each;
+    let lead: u32 = (minus == 1 || sign != 45 ? 1 : 0) + (prefix != 0 ? 2 : 0);
+    let all: u32 = n + groups + lead;
+    let pad: u32 = width > all ? width - all : 0;
+    let before: u32 = align == 62 ? pad : (align == 94 ? pad >> 1 : 0);
+    put_many(fill, before);
+    if minus == 1 { put(45); } else if sign != 45 { put(sign); }
+    if prefix != 0 { put(48); put(prefix); }
+    if align == 61 { put_many(fill, pad); }
+    for i: u32 in 0..BUFFER {
+      if i < n {
+        put(buf[from + i]);
+        if group != 0 && i + 1 < whole_n && (whole_n - 1 - i) % each == 0 { put(group); }
+      } else {
+        if align == 60 { put_many(fill, pad); }
+        if align == 94 { put_many(fill, pad - before); }
+        string_of(start, buf_n - start);
+        result = str(made);
+        outcome = DONE;
+        return;
+      }
+    }
+  }
+  proc put_many(c: u32, n: u32) { for i: u32 in 0..BUFFER { if i >= n { return; } put(c); } }
+  proc put_based(v: u64, base: u32, up: u1) {
+    var w: u64 = v;
+    let from: u32 = buf_n;
+    for i: u32 in 0..64 {
+      let d: u32 = (w % zext(base, 64))[31:0];
+      put(d < 10 ? d + 48 : (up == 1 ? d + 55 : d + 87));
+      w = w / zext(base, 64);
+      if w == 0 { turn_around(from, buf_n); return; }
+    }
+  }
+  proc turn_around(from: u32, end: u32) {
+    for i: u32 in 0..BUFFER {
+      let j: u32 = end - 1 - i;
+      if from + i >= j { return; }
+      let c: u32 = buf[from + i];
+      buf[from + i] = buf[j];
+      buf[j] = c;
+    }
+  }
+  reg form_from: u32;             // where the text of the number begins in `buf`
+  // A finite float, not below 0, in the form e, f, g, % or none, with so many places.
+  proc float_digits(v: u64, form: u32, places0: u32, other: u1) {
+    var decimals: u32 = places0;
+    outcome = REFUSED;
+    if decimals != NOWHERE_IN && decimals > 200 { return; }
+    let kind: u32 = form | 32;
+    if form != 0 && form != 37 && kind != 101 && kind != 102 && kind != 103 { return; }
+    outcome = DONE;
+    form_from = buf_n;
+    if form == 0 && decimals == NOWHERE_IN { put_float(v); return; }
+    if decimals == NOWHERE_IN { decimals = 6; }
+    if form == 37 || kind == 102 {
+      fixed_digits(form == 37 ? f64_mul(v, 0x4059000000000000) : v, decimals, other);
+      if form == 37 { put(37); }
+      return;
+    }
+    if kind == 101 { science_digits(v, decimals + 1); put_science(decimals + 1, 0, other, form); return; }
+    if decimals == 0 { decimals = 1; }
+    science_digits(v, decimals);
+    let x: u32 = science_x;
+    if slt(x, 0 - 4) == 1 || sge(x, form == 0 ? decimals - 1 : decimals) == 1 { put_science(decimals, other == 0, other, form); return; }
+    // Fixed, without zeros at the end: the digits are in buf from science_from on.
+    let from: u32 = science_from;
+    var last: u32 = decimals;
+    if other == 0 { for i: u32 in 0..200 { if last > 1 && buf[from + last - 1] == 48 { last = last - 1; } } }
+    form_from = buf_n;
+    if x[31] == 1 {
+      put(48);
+      if last > 0 && v[62:0] != 0 { put(46); put_many(48, 0 - 1 - x); for i: u32 in 0..200 { if i < last { put(buf[from + i]); } } }
+      else if form == 0 { put(46); put(48); }
+    } else {
+      for i: u32 in 0..200 { if i <= x { put(i < decimals ? buf[from + i] : 48); } }
+      if last > x + 1 { put(46); for i: u32 in 0..200 { if i + x + 1 < last { put(buf[from + x + 1 + i]); } } }
+      else if form == 0 { put(46); put(48); }
+      else if other == 1 { put(46); }
+    }
+  }
+  proc fixed_digits(v: u64, decimals: u32, other: u1) {
+    let from: u32 = buf_n;
+    scaled_digits(v, decimals);
+    let n: u32 = buf_n - from;
+    form_from = buf_n;
+    let whole_n: u32 = n > decimals ? n - decimals : 0;
+    if whole_n == 0 { put(48); }
+    for i: u32 in 0..400 { if i < whole_n { put(buf[from + i]); } }
+    if decimals != 0 || other == 1 { put(46); }
+    for i: u32 in 0..200 { if i < decimals { let k: u32 = n + i; put(k < decimals ? 48 : buf[from + k - decimals]); } }
+  }
+  reg science_x: u32;
+  reg science_from: u32;
+  // `count` digits of v from its first one on, in buf from science_from on; the first one is worth 10^science_x.
+  proc science_digits(v: u64, count: u32) {
+    science_from = buf_n;
+    if v[62:0] == 0 { science_x = 0; put_many(48, count); return; }
+    find_digits(v);
+    var x: u32 = digits_n + tens - 1;
+    // (A number just below a power of ten can have that power as its shortest digits.)
+    let below: u1 = digits_n == 1 && digit(0) == 49;
+    if below == 1 { scaled_digits(v, count - x); if buf_n - science_from <= count { x = x - 1; } else { buf_n = science_from; scaled_digits(v, count - 1 - x); } }
+    else { scaled_digits(v, count - 1 - x); }
+    if buf_n - science_from > count { x = x + 1; buf_n = science_from + count; }
+    science_x = x;
+  }
+  proc put_science(count: u32, short_one: u1, other: u1, form: u32) {
+    let from: u32 = science_from;
+    var last: u32 = count;
+    if short_one == 1 { for i: u32 in 0..200 { if last > 1 && buf[from + last - 1] == 48 { last = last - 1; } } }
+    form_from = buf_n;
+    put(buf[from]);
+    if last > 1 || other == 1 { put(46); }
+    for i: u32 in 1..202 { if i < last { put(buf[from + i]); } }
+    put(form == 69 || form == 71 ? 69 : 101);
+    let x: u32 = science_x;
+    let m: u32 = x[31] == 1 ? 0 - x : x;
+    put(x[31] == 1 ? 45 : 43);
+    if m < 10 { put(48); }
+    put_decimal(m);
+  }
+  // The digits of v * 10^places as a whole number, rounded to the nearest, of two to the even one: after what is in buf.
+  proc scaled_digits(v: u64, decimals: u32) {
+    let e: u32 = zext(v[62:52] == 0 ? 1 : v[62:52], 32) - 1075;
+    big_set(0, zext(cat(v[62:52] != 0, v[51:0]), 64));
+    big_set(1, 1);
+    times_ten(decimals[31], decimals[31] == 1 ? 0 - decimals : decimals);
+    big_shift(e[31], e[31] == 1 ? 0 - e : e);
+    // A / B, by comparing, a digit at a time from the first on. (B is made longer only after the digits are counted.)
+    double_and_add();
+    count_digits();
+    put_digits();
+    if big_nothing() == 1 && buf[buf_n - 1][0] == 1 { buf[buf_n - 1] = buf[buf_n - 1] - 1; }
+  }
+  fn big_nothing() -> u1 { for i: u32 in 0..BIGS { if bigs[i] != 0 { return 0; } } return 1; }
+  proc double_and_add() { // A = 2 A + B, B = 2 B
+    var c: u64 = 0;
+    for i: u32 in 0..BIGS {
+      c = c + zext(bigs[i], 64) * 2 + zext(bigs[BIGS + i], 64);
+      bigs[i] = c[31:0];
+      c = zext(c[63:32], 64);
+    }
+    big_shift(1, 1);
+  }
+  reg places_up: u32;
+  proc count_digits() { // B * 10^places_up is more than A
+    places_up = 0;
+    for i: u32 in 0..700 { if big_order() == 1 { return; } big_times(1, 10, 0); places_up = places_up + 1; }
+  }
+  proc put_digits() {
+    if places_up == 0 { put_digit(0); return; }
+    for i: u32 in 0..700 {
+      if i >= places_up { return; }
+      big_times(0, 10, 0);
+      var d: u32 = 0;
+      for j: u32 in 0..9 { if big_order() != 1 { big_less(); d = d + 1; } }
+      put_digit(d);
+    }
+  }
+
+  // ----- numbers
+
+  proc of_numbers(q: u32, at: u32, n: u32, x: u64, y: u64, z: u64) {
+    let p: u32 = x[31:0];
+    match q {
+      Q_math => { // (which function, x, y)
+        if number_kind(y) == 2 || (n > 2 && number_kind(z) == 2) { refuse(); return; }
+        function_of(p, as_float(y), n > 2 ? as_float(z) : 0);
+      }
+      Q_sin | Q_cos | Q_tan | Q_sqrt | Q_atan2 | Q_floor | Q_ceil => {
+        if n != (q == Q_atan2 ? 2 : 1) || number_kind(x) == 2 || (q == Q_atan2 && number_kind(y) == 2) { refuse(); return; }
+        if (q == Q_floor || q == Q_ceil) && number_kind(x) != 1 { result = number_kind(x) == 0 ? x : int_of(zext(x[0], 32)); return; }
+        let f: u64 = as_float(x);
+        if f[62:52] == 0x7FF { refuse(); return; }
+        match q {
+          Q_sin => { result = f64_sin(f); }
+          Q_cos => { result = f64_cos(f); }
+          Q_tan => { result = f64_tan(f); }
+          Q_sqrt => { if f[63] == 1 && f[62:0] != 0 { refuse(); return; } result = f64_sqrt(f); }
+          Q_atan2 => { result = f64_atan2(f, as_float(y)); }
+          _ => { float_whole(f64_whole(f, q == Q_floor ? 1 : 0)); }
+        }
+      }
+      Q_int => { // the maker of ints
+        if n == 0 { result = int_of(0); return; }
+        if n != 1 { refuse(); return; }
+        if x[63:48] == INT { result = x; return; }
+        if x[63:48] < INT { if x[62:52] == 0x7FF { refuse(); return; } float_whole(f64_whole(x, 2)); return; }
+        if is_bool(x) == 1 { result = int_of(zext(x[0], 32)); return; }
+        if x[63:48] == STR { read_int(p); return; }
+        if is_kind(x, BIGINT) == 1 { result = x; return; }
+        refuse();
+      }
+      Q_float => {
+        if n == 0 { result = 0; return; }
+        if n != 1 { refuse(); return; }
+        if number_kind(x) != 2 { result = as_float(x); return; }
+        if x[63:48] == STR {
+          of_texts(Q_read_number, at, n, x, y, z);
+          if result == NONE { refuse(); }
+          return;
+        }
+        if is_kind(x, BIGINT) == 1 { big_float(p); return; }
+        refuse();
+      }
+      Q_bool => { if n == 0 { result = FALSE; return; } let t: u2 = truth(x); if n != 1 || t == 2 { refuse(); return; } result = bool(t[0]); }
+      Q_abs => {
+        if n != 1 { refuse(); return; }
+        if x[63:48] < INT { result = f64_abs(x); return; }
+        if x[63:48] == INT { let w: u64 = whole(x); whole_result(w[63] == 1 ? 0 - w : w); return; }
+        refuse();
+      }
+      Q_min | Q_max => {
+        if n == 1 && is_row(x) == 1 {
+          let m: u32 = heap[p + 2][31:0];
+          let r: u32 = items_of(p);
+          if m == 0 { refuse(); return; }
+          var best: u64 = heap[r];
+          for i: u32 in 1..HEAP {
+            if i >= m { result = best; return; }
+            order_plain(q == Q_min ? heap[r + i] : best, q == Q_min ? best : heap[r + i]);
+            if known == 0 { refuse(); return; }
+            if holds == 1 { best = heap[r + i]; }
+          }
+          return;
+        }
+        if n < 2 { refuse(); return; }
+        var best: u64 = x;
+        for i: u32 in 1..4096 {
+          if i >= n { result = best; return; }
+          order_plain(q == Q_min ? stack[at + i] : best, q == Q_min ? best : stack[at + i]);
+          if known == 0 { refuse(); return; }
+          if holds == 1 { best = stack[at + i]; }
+        }
+      }
+      Q_sum => { if is_row(x) == 0 || n > 2 { refuse(); return; } sum_row(p, n == 2 ? y : int_of(0)); }
+      Q_round => { round_number(x, y, n); }
+      Q_divmod => {
+        if n != 2 || number_kind(x) == 2 || number_kind(y) == 2 { refuse(); return; }
+        room(24);
+        if short == 1 { no_room(); return; }
+        if x[63:48] == INT && y[63:48] == INT {
+          if whole(y) == 0 { refuse(); return; }
+          let d: u64 = floor_div(whole(x), whole(y));
+          if fits(d) == 0 { refuse(); return; }
+          make_tuple(2);
+          heap[made + 3] = long_of(d);
+          heap[made + 4] = long_of(whole(x) - d * whole(y));
+        } else {
+          if as_float(y)[62:0] == 0 { refuse(); return; }
+          divide_floats(as_float(x), as_float(y));
+          make_tuple(2);
+          heap[made + 3] = f64_nan(quotient) == 1 ? 0x7FF8000000000000 : quotient;
+          heap[made + 4] = f64_nan(remainder) == 1 ? 0x7FF8000000000000 : remainder;
+        }
+        result = obj(made);
+      }
+      Q_bits => { // how many a whole number has
+        if x[63:48] == INT { let w: u64 = whole(x)[63] == 1 ? 0 - whole(x) : whole(x); result = int_of(64 - zext(clz64(w), 32)); return; }
+        load_big(0, x);
+        result = int_of(big_bits(0));
+      }
+      Q_big_text => { big_text(x); }
+      Q_big_of => { big_of(p, int_in(y)); }       // (text of digits, base)
+      Q_float_parts => { // (a whole number of 53 bits, the power of 2 that it is times)
+        let e: u32 = zext(x[62:52] == 0 ? 1 : x[62:52], 32) - 1075;
+        room(8);
+        if short == 1 { no_room(); return; }
+        make_tuple(2);
+        heap[made + 4] = signed_int(e);
+        let t: u32 = made;
+        kept[K_HERE] = obj(t);
+        heap[t + 3] = NONE;
+        whole_result(zext(cat(x[62:52] != 0, x[51:0]), 64));
+        heap[t + 3] = result;
+        result = obj(t);
+      }
+      Q_scale => { result = f64_scale(as_float(x), y[31:0]); }
+      Q_float_word => { // half of the 64 bits: 1 the upper one, 0 the lower one
+        result = int_of(y == int_of(1) ? x[63:32] : x[31:0]);
+      }
+      Q_from_words => { let f: u64 = cat(p, y[31:0]); result = f64_nan(f) == 1 ? 0x7FF8000000000000 : f; }
+      Q_single => { // the 32 bits of the nearest binary32
+        result = int_of(f32_from_f64(x));
+      }
+      Q_from_single => { let f: u64 = f64_from_f32(p); result = f64_nan(f) == 1 ? 0x7FF8000000000000 : f; }
+      Q_random_seed => { seed_random(at, n); }
+      Q_random_next => { next_random(); result = int_of(random_word); }
+      Q_random => { random_float(); }
+      Q_random_state => { // (i): word i of the state, or with a second argument it gets that value
+        if n == 2 { if p == 624 { random_at = y[31:0]; } else { twister[p[9:0]] = y[31:0]; } } else { result = int_of(p == 624 ? random_at : twister[p[9:0]]); }
+      }
+      Q_any | Q_all => {
+        if n != 1 || is_row(x) == 0 { refuse(); return; }
+        let m: u32 = heap[p + 2][31:0];
+        let r: u32 = items_of(p);
+        for i: u32 in 0..HEAP {
+          if i >= m { result = bool(q == Q_all); return; }
+          let t: u2 = truth(heap[r + i]);
+          if t == 2 { refuse(); return; }
+          if t[0] == (q == Q_any) { result = bool(q == Q_any); return; }
+        }
+      }
+      _ => { refuse(); }
+    }
+  }
+  // Refused where Python has an error or its own answer for what is not finite.
+  proc function_of(which: u32, x: u64, y: u64) {
+    var r: u64 = 0;
+    match which {
+      0 => { r = f64_exp_of(x); }
+      1 => { r = f64_log(x); }
+      2 => { r = f64_log2(x); }
+      3 => { r = f64_log10(x); }
+      4 => { r = f64_asin(x); }
+      5 => { r = f64_acos(x); }
+      6 => { r = f64_atan(x); }
+      7 => { r = f64_fmod(x, y); }
+      8 => { r = f64_pow(x, y); }
+      9 => { r = f64_whole(x, 2); }
+      10 => { r = cat(y[63], x[62:0]); }
+      _ => { }
+    }
+    result = f64_nan(r) == 1 ? 0x7FF8000000000000 : r;
+  }
+  proc float_whole(f: u64) { // a float without a part behind the point, as an int
+    if f64_fits(f, 1, 1) == 1 { whole_result(f[63] == 1 ? 0 - f64_int(f) : f64_int(f)); return; }
+    let e: u32 = zext(f[62:52], 32) - 1075;
+    large_clear(0);
+    let m: u64 = zext(cat(1'd1, f[51:0]), 64);
+    let s: u5 = e[4:0];
+    let k: u32 = e >> 5;
+    for i: u32 in 0..64 { if i < k { large[i] = 0; } }
+    let low: u64 = m << s;
+    let high: u64 = s == 0 ? 0 : (m >> 32) >> (6'd32 - zext(s, 6));
+    large[k] = low[31:0];
+    large[k + 1] = low[63:32];
+    large[k + 2] = high[31:0];
+    large_n[0] = k + 3;
+    large_minus[0] = f[63];
+    big_result(0);
+  }
+  proc read_int(p: u32) { // decimal digits; more than 14 are for the library
+    read_from = p;
+    read_at = 0;
+    read_end = len_of(p);
+    trim_space();
+    let c: u32 = next_unit(0);
+    if c == 43 || c == 45 { read_at = read_at + 1; }
+    if read_end - read_at > 14 || read_at >= read_end { refuse(); return; }
+    var v: u64 = 0;
+    for i: u32 in 0..15 {
+      if read_at + i >= read_end { result = long_of(c == 45 ? 0 - v : v); return; }
+      let d: u32 = next_unit(i);
+      if d < 48 || d > 57 { refuse(); return; }
+      v = v * 10 + zext(d - 48, 64);
+    }
+  }
+  proc sum_row(p: u32, start: u64) { // floats as Python adds them since 3.12, with what each addition loses kept apart
+    let n: u32 = heap[p + 2][31:0];
+    let r: u32 = items_of(p);
+    var w: u64 = 0;
+    var f: u64 = 0;
+    var c: u64 = 0;
+    var floats: u1 = 0;
+    if start[63:48] == INT { w = whole(start); } else if start[63:48] < INT { f = start; floats = 1; } else { refuse(); return; }
+    for i: u32 in 0..HEAP {
+      if i >= n {
+        if floats == 0 { whole_result(w); return; }
+        let s: u64 = c[62:0] != 0 && c[62:52] != 0x7FF ? f64_add(f, c) : f;
+        result = f64_nan(s) == 1 ? 0x7FF8000000000000 : s;
+        return;
+      }
+      let v: u64 = heap[r + i];
+      let k: u2 = number_kind(v);
+      if k == 2 { refuse(); return; }
+      if floats == 0 {
+        if k == 1 { floats = 1; f = f64_from_long(w); }
+        else { w = w + (k == 0 ? whole(v) : zext(v[0], 64)); if w[63:62] != 0 && w[63:62] != 3 { refuse(); return; } }
+      }
+      if floats == 1 {
+        let g: u64 = as_float(v);
+        let t: u64 = f64_add(f, g);
+        if k == 1 {
+          if f64_lt(f64_abs(f), f64_abs(g)) == 0 { c = f64_add(c, f64_add(f64_sub(f, t), g)); }
+          else { c = f64_add(c, f64_add(f64_sub(g, t), f)); }
+        }
+        f = t;
+      }
+    }
+  }
+  proc round_number(x: u64, y: u64, n: u32) {
+    if n > 2 || n == 0 { refuse(); return; }
+    if x[63:48] == INT && (n == 1 || y == NONE || (y[63:48] == INT && whole(y)[63] == 0)) { result = x; return; }
+    if x[63:48] >= INT || x[62:52] == 0x7FF { refuse(); return; }
+    if n == 1 || y == NONE { float_whole(f64_whole(x, 3)); return; }
+    if y[63:48] != INT { refuse(); return; }
+    let k: u64 = whole(y);
+    if sgt(k, 323) == 1 { result = x; return; }
+    if slt(k, 0 - 64'd308) == 1 { result = cat(x[63], 63'd0); return; }
+    // The digits as text, and that as a number.
+    buf_n = 0;
+    scaled_digits(f64_abs(x), k[31:0]);
+    var w: u64 = 0;
+    var q: u32 = 0 - k[31:0];
+    var many: u32 = 0;
+    var exact: u1 = 1;
+    for i: u32 in 0..700 {
+      if i < buf_n {
+        if many < 19 { w = w * 10 + zext(buf[i] - 48, 64); if w != 0 { many = many + 1; } }
+        else { if buf[i] != 48 { exact = 0; } q = q + 1; }
+      }
+    }
+    if exact == 0 { result = x; return; } // (it has no digits so far behind the point)
+    result = cat(x[63], f64_from_tens(w, q)[62:0]);
+    if result[62:52] == 0x7FF { refuse(); }
+  }
+
+  // ----- ints that need more than 48 bits
+  //
+  // They are worked on in `large`: number i of three, its digits of 32 bits from i * BIG_DIGITS on, the lowest first.
+
+  const BIG_DIGITS: u32 = 16384;
+  mem large: u32[65536];
+  mem large_n: u32[4];
+  mem large_minus: u1[4];
+  proc large_clear(i: u2) { large_n[i] = 0; large_minus[i] = 0; }
+  proc load_big(i: u2, v: u64) {
+    let at: u32 = zext(i, 32) * BIG_DIGITS;
+    if v[63:48] == INT {
+      let w: u64 = whole(v);
+      let m: u64 = w[63] == 1 ? 0 - w : w;
+      large_minus[i] = w[63];
+      large[at] = m[31:0];
+      large[at + 1] = m[63:32];
+      large_n[i] = m[63:32] != 0 ? 2 : (m[31:0] != 0 ? 1 : 0);
+      return;
+    }
+    let p: u32 = v[31:0];
+    let n: u32 = heap[p + 2][31:0];
+    large_minus[i] = heap[p + 2][63];
+    large_n[i] = n;
+    for k: u32 in 0..BIG_DIGITS { if 2 * k >= n { return; } let w: u64 = heap[p + 3 + k]; large[at + 2 * k] = w[31:0]; large[at + 2 * k + 1] = w[63:32]; }
+  }
+  // Number i as a value: `result`.
+  proc big_result(i: u2) {
+    let at: u32 = zext(i, 32) * BIG_DIGITS;
+    var n: u32 = large_n[i];
+    for k: u32 in 0..65536 { if n != 0 && large[at + n - 1] == 0 { n = n - 1; } else { build_big(at, n, large_minus[i]); return; } }
+  }
+  proc build_big(at: u32, n: u32, minus: u1) {
+    if n <= 2 {
+      let m: u64 = n == 0 ? 0 : cat(n == 2 ? large[at + 1] : 0, large[at]);
+      let w: u64 = minus == 1 ? 0 - m : m;
+      if m < 0x800000000000 || (minus == 1 && m == 0x800000000000) { result = long_of(w); return; }
+    }
+    room((n + 1 >> 1) + 8);
+    if short == 1 { no_room(); return; }
+    make_other(BIGINT, 3 + (n + 1 >> 1), T_INT);
+    heap[made + 2] = cat(minus, 31'd0, n);
+    result = obj(made);
+    for k: u32 in 0..BIG_DIGITS { if 2 * k >= n { return; } heap[made + 3 + k] = cat(2 * k + 1 < n ? large[at + 2 * k + 1] : 0, large[at + 2 * k]); }
+  }
+  proc big_from_long(v: u64) { // `made`: of 64 bits in two's complement that do not fit
+    let m: u64 = v[63] == 1 ? 0 - v : v;
+    room(8);
+    if short == 1 { no_room(); return; }
+    make_other(BIGINT, 4, T_INT);
+    heap[made + 2] = cat(v[63], 31'd0, 32'd2);
+    heap[made + 3] = m;
+  }
+  fn digit_at(i: u2, k: u32) -> u32 { return k < large_n[i] ? large[zext(i, 32) * BIG_DIGITS + k] : 0; }
+  fn big_bits(i: u2) -> u32 { let n: u32 = large_n[i]; return n == 0 ? 0 : n * 32 - zext(clz32(large[zext(i, 32) * BIG_DIGITS + n - 1]), 32); }
+  fn big_compare() -> u2 { // the magnitudes of 0 and 1: 1 the first is less, 2 more, 0 the same
+    if large_n[0] != large_n[1] { return large_n[0] < large_n[1] ? 1 : 2; }
+    let n: u32 = large_n[0];
+    for i: u32 in 0..BIG_DIGITS {
+      if i >= n { return 0; }
+      let a: u32 = large[n - 1 - i];
+      let b: u32 = large[BIG_DIGITS + n - 1 - i];
+      if a != b { return a < b ? 1 : 2; }
+    }
+    return 0;
+  }
+  // Whether x is less than y, more, or the same.
+  proc big_ordered(x: u64, y: u64) {
+    load_big(0, x);
+    load_big(1, y);
+    if large_minus[0] != large_minus[1] { first = large_minus[0] == 1 ? 1 : 2; return; }
+    let c: u2 = big_compare();
+    first = c == 0 || large_minus[0] == 0 ? c : (c == 1 ? 2 : 1);
+  }
+  const THIRD: u32 = 32768;       // where the digits of number 2 begin
+  const FOURTH: u32 = 49152;
+  // x op y for ints of any size: `result`, or it is refused.
+  proc big_op(op: u8, x: u64, y: u64) {
+    outcome = DONE;
+    load_big(0, x);
+    if op == O_SHL || op == O_SHR { big_shifted(op, y); return; }
+    load_big(1, y);
+    let most: u32 = large_n[0] > large_n[1] ? large_n[0] : large_n[1];
+    if most + 2 >= BIG_DIGITS || (op == O_MUL && large_n[0] + large_n[1] + 2 >= BIG_DIGITS) { no_room(); return; }
+    match op {
+      O_ADD | O_SUB => {
+        let minus: u1 = large_minus[1] ^ (op == O_SUB);
+        if large_minus[0] == minus { big_add(most); large_minus[2] = minus; }
+        else if big_compare() == 1 { big_subtract(1, 0, most); large_minus[2] = minus; }
+        else { big_subtract(0, 1, most); large_minus[2] = large_minus[0]; }
+        big_result(2);
+      }
+      O_MUL => { big_multiply(); big_result(2); }
+      O_FLOOR | O_REM => {
+        if large_n[1] == 0 { fault(F_ZERO, int_of(zext(op, 32))); return; }
+        big_divide();
+        // Number 2 is the quotient of the magnitudes, 0 what is left; both as if rounded to 0.
+        let left: u1 = big_empty(0) == 0;
+        if op == O_REM {
+          if left == 1 && large_minus[0] != large_minus[1] {
+            load_big(1, y);
+            big_trim(0);
+            let minus: u1 = large_minus[1];
+            big_subtract(1, 0, large_n[1]);
+            large_minus[2] = minus;
+            big_result(2);
+            return;
+          }
+          large_minus[0] = large_minus[1];
+          big_result(0);
+          return;
+        }
+        large_minus[2] = large_minus[0] ^ large_minus[1];
+        if left == 1 && large_minus[2] == 1 { big_next(2); }
+        big_result(2);
+      }
+      O_AND | O_OR | O_XOR => { big_logic(op, most + 1); big_result(2); }
+      _ => { refuse(); }
+    }
+  }
+  fn big_empty(i: u2) -> u1 { let at: u32 = zext(i, 32) * BIG_DIGITS; for k: u32 in 0..BIG_DIGITS { if k >= large_n[i] { return 1; } if large[at + k] != 0 { return 0; } } return 1; }
+  proc big_trim(i: u2) { for k: u32 in 0..BIG_DIGITS { if large_n[i] == 0 || large[zext(i, 32) * BIG_DIGITS + large_n[i] - 1] != 0 { return; } large_n[i] = large_n[i] - 1; } }
+  proc big_next(i: u2) { // the magnitude plus 1
+    let at: u32 = zext(i, 32) * BIG_DIGITS;
+    for k: u32 in 0..BIG_DIGITS {
+      if k >= large_n[i] { large[at + k] = 1; large_n[i] = k + 1; return; }
+      large[at + k] = large[at + k] + 1;
+      if large[at + k] != 0 { return; }
+    }
+  }
+  proc big_add(n: u32) {
+    var c: u64 = 0;
+    for k: u32 in 0..BIG_DIGITS {
+      c = c + zext(digit_at(0, k), 64) + zext(digit_at(1, k), 64);
+      large[THIRD + k] = c[31:0];
+      c = zext(c[63:32], 64);
+      if k >= n { large_n[2] = n + 1; return; }
+    }
+  }
+  proc big_subtract(a: u2, b: u2, n: u32) { // the magnitude of a is not less
+    var c: u64 = 0;
+    for k: u32 in 0..BIG_DIGITS {
+      if k >= n { large_n[2] = n; return; }
+      c = zext(digit_at(a, k), 64) - zext(digit_at(b, k), 64) - c;
+      large[THIRD + k] = c[31:0];
+      c = zext(c[63], 64);
+    }
+  }
+  proc big_multiply() {
+    let n: u32 = large_n[0];
+    let m: u32 = large_n[1];
+    large_n[2] = n + m;
+    large_minus[2] = large_minus[0] ^ large_minus[1];
+    for k: u32 in 0..BIG_DIGITS { if k >= n + m { multiply_rows(n, m); return; } large[THIRD + k] = 0; }
+  }
+  proc multiply_rows(n: u32, m: u32) { for i: u32 in 0..BIG_DIGITS { if i >= n { return; } multiply_row(i, large[i], m); } }
+  proc multiply_row(i: u32, d: u32, m: u32) {
+    var c: u64 = 0;
+    if d == 0 { return; }
+    for j: u32 in 0..BIG_DIGITS {
+      if j >= m { large[THIRD + i + m] = c[31:0]; return; }
+      c = c + zext(d, 64) * zext(large[BIG_DIGITS + j], 64) + zext(large[THIRD + i + j], 64);
+      large[THIRD + i + j] = c[31:0];
+      c = zext(c[63:32], 64);
+    }
+  }
+  // The magnitude of 0 by that of 1: the quotient is number 2, and what is left stays in 0 (Knuth's algorithm D).
+  proc big_divide() {
+    let n: u32 = large_n[1];
+    let m: u32 = large_n[0];
+    large_n[2] = 0;
+    if big_compare() == 1 { return; }
+    if n == 1 { divide_by_digit(0, large[BIG_DIGITS], m); return; }
+    let s: u5 = clz32(large[BIG_DIGITS + n - 1])[4:0];
+    shift_digits(BIG_DIGITS, n, s);
+    large[m] = 0;
+    shift_digits(0, m + 1, s);
+    large_n[2] = m - n + 1;
+    for i: u32 in 0..BIG_DIGITS {
+      if i > m - n { unshift_digits(n, s); large_n[0] = n; return; }
+      divide_step(m - n - i, n);
+    }
+  }
+  proc divide_step(j: u32, n: u32) {
+    let h: u64 = zext(large[BIG_DIGITS + n - 1], 64);
+    let l: u64 = zext(large[BIG_DIGITS + n - 2], 64);
+    let a: u64 = cat(large[j + n], large[j + n - 1]);
+    var q: u64 = a / h;
+    var r: u64 = a - q * h;
+    for t: u32 in 0..3 { if r[63:32] == 0 && (q[63:32] != 0 || q * l > cat(r[31:0], large[j + n - 2])) { q = q - 1; r = r + h; } }
+    // Takes q times the divisor away.
+    var c: u64 = 0;
+    var b: u64 = 0;
+    for i: u32 in 0..BIG_DIGITS {
+      if i <= n {
+        c = c + q * zext(i < n ? large[BIG_DIGITS + i] : 0, 64);
+        b = zext(large[j + i], 64) - zext(c[31:0], 64) - b;
+        large[j + i] = b[31:0];
+        b = zext(b[63], 64);
+        c = zext(c[63:32], 64);
+      } else {
+        if b != 0 { q = q - 1; add_back(j, n); }
+        large[THIRD + j] = q[31:0];
+        return;
+      }
+    }
+  }
+  proc add_back(j: u32, n: u32) {
+    var c: u64 = 0;
+    for i: u32 in 0..BIG_DIGITS {
+      if i > n { return; }
+      c = c + zext(large[j + i], 64) + zext(i < n ? large[BIG_DIGITS + i] : 0, 64);
+      large[j + i] = c[31:0];
+      c = zext(c[63:32], 64);
+    }
+  }
+  proc shift_digits(at: u32, n: u32, s: u5) { // to the left, less than a digit
+    var c: u32 = 0;
+    for i: u32 in 0..BIG_DIGITS {
+      if i >= n { return; }
+      let d: u64 = zext(large[at + i], 64) << s;
+      large[at + i] = d[31:0] | c;
+      c = d[63:32];
+    }
+  }
+  proc unshift_digits(n: u32, s: u5) {
+    for i: u32 in 0..BIG_DIGITS { if i >= n { return; } large[i] = (cat(large[i + 1], large[i]) >> s)[31:0]; }
+  }
+  proc divide_by_digit(at: u32, d: u32, m: u32) { // number 0, whose digits are m from `at` on: what is left is its only digit then
+    var r: u64 = 0;
+    for i: u32 in 0..BIG_DIGITS {
+      if i >= m { large_n[2] = m; large_n[0] = 1; large[0] = r[31:0]; return; }
+      let a: u64 = cat(r[31:0], large[at + m - 1 - i]);
+      let q: u64 = a / zext(d, 64);
+      large[THIRD + m - 1 - i] = q[31:0];
+      r = a - q * zext(d, 64);
+    }
+  }
+  proc big_logic(op: u8, n: u32) { // in two's complement of n digits
+    var ca: u64 = 1;
+    var cb: u64 = 1;
+    var cr: u64 = 1;
+    let ma: u1 = large_minus[0];
+    let mb: u1 = large_minus[1];
+    let mr: u1 = op == O_AND ? ma & mb : (op == O_OR ? ma | mb : ma ^ mb);
+    for k: u32 in 0..BIG_DIGITS {
+      if k >= n { large_n[2] = n; large_minus[2] = mr; return; }
+      var a: u32 = digit_at(0, k);
+      var b: u32 = digit_at(1, k);
+      if ma == 1 { ca = zext(~a, 64) + zext(ca[32:32], 64) + (k == 0 ? 1 : 0); a = ca[31:0]; }
+      if mb == 1 { cb = zext(~b, 64) + zext(cb[32:32], 64) + (k == 0 ? 1 : 0); b = cb[31:0]; }
+      var r: u32 = op == O_AND ? a & b : (op == O_OR ? a | b : a ^ b);
+      if mr == 1 { cr = zext(~r, 64) + zext(cr[32:32], 64) + (k == 0 ? 1 : 0); r = cr[31:0]; }
+      large[THIRD + k] = r;
+    }
+  }
+  proc big_shifted(op: u8, y: u64) {
+    if (y[63:48] == INT && whole(y)[63] == 1) || (y[63:48] == OBJ && heap[y[31:0] + 2][63] == 1) { fault(F_SHIFT, NONE); return; }
+    let far: u1 = y[63:48] != INT || whole(y) >= zext(BIG_DIGITS, 64) * 32;
+    let by: u32 = whole(y)[31:0];
+    let k: u32 = by >> 5;
+    let s: u5 = by[4:0];
+    let n: u32 = large_n[0];
+    large_minus[2] = large_minus[0];
+    if op == O_SHL {
+      if n == 0 { result = int_of(0); return; }
+      if far == 1 || n + k + 2 >= BIG_DIGITS { no_room(); return; }
+      large_n[2] = n + k + 1;
+      for i: u32 in 0..BIG_DIGITS {
+        if i > n + k { big_result(2); return; }
+        if i < k { large[THIRD + i] = 0; }
+        else {
+          let j: u32 = i - k;
+          large[THIRD + i] = (cat(j < n ? large[j] : 0, j == 0 ? 0 : large[j - 1]) << s)[63:32];
+        }
+      }
+      return;
+    }
+    // To the right: down to the next smaller number.
+    var lost: u1 = 0;
+    for i: u32 in 0..BIG_DIGITS { if i < n && (far == 1 || i < k) && large[i] != 0 { lost = 1; } }
+    if far == 1 || k >= n { result = large_minus[0] == 1 ? long_of(0 - 64'd1) : int_of(0); return; }
+    if (large[k] & ((32'd1 << s) - 1)) != 0 { lost = 1; }
+    large_n[2] = n - k;
+    for i: u32 in 0..BIG_DIGITS {
+      if i >= n - k { if lost == 1 && large_minus[0] == 1 { big_next(2); } big_result(2); return; }
+      large[THIRD + i] = (cat(i + k + 1 < n ? large[i + k + 1] : 0, large[i + k]) >> s)[31:0];
+    }
+  }
+  proc big_float(p: u32) { // `result`: the nearest float
+    load_big(0, obj(p));
+    let n: u32 = large_n[0];
+    let bits: u32 = big_bits(0);
+    if bits > 1024 { fault(F_LARGE, NONE); return; }
+    // The first 64 bits; the lowest is 1 if anything after them is.
+    let s: u5 = clz32(large[n - 1])[4:0];
+    let a: u64 = cat(large[n - 1], digit_at(0, n - 2));
+    let b: u32 = n > 2 ? large[n - 3] : 0;
+    var m: u64 = s == 0 ? a : (a << s) | zext(b >> (6'd32 - zext(s, 6))[4:0], 64);
+    var rest: u1 = (s == 0 ? b : b << s) != 0;
+    for i: u32 in 0..40 { if i + 3 < n && large[i] != 0 { rest = 1; } }
+    if rest == 1 { m = m | 1; }
+    let f: u64 = f64_from_int(0, m);
+    let e: u32 = zext(f[62:52], 32) + bits - 64;
+    if e >= 2047 { fault(F_LARGE, NONE); return; }
+    result = cat(heap[p + 2][63], e[10:0], f[51:0]);
+  }
+  proc big_text(v: u64) { // in decimal
+    load_big(0, v);
+    let minus: u1 = large_minus[0];
+    buf_n = 0;
+    for i: u32 in 0..BIG_DIGITS {
+      big_trim(0);
+      if large_n[0] == 0 {
+        if i == 0 { put(48); }
+        // Without the zeros before the first digit, which are last here.
+        drop_zeros();
+        if minus == 1 { put(45); }
+        turn_around(0, buf_n);
+        string_of(0, buf_n);
+        result = str(made);
+        return;
+      }
+      divide_by_digit(0, 1000000000, large_n[0]);
+      let r: u32 = large[0];
+      copy_digits(0, THIRD, large_n[2]);
+      large_n[0] = large_n[2];
+      var d: u32 = r;
+      for j: u32 in 0..9 { put(48 + d % 10); d = d / 10; }
+    }
+  }
+  proc drop_zeros() { for i: u32 in 0..9 { if buf_n > 1 && buf[buf_n - 1] == 48 { buf_n = buf_n - 1; } } }
+  proc copy_digits(to: u32, from: u32, n: u32) { for i: u32 in 0..BIG_DIGITS { if i >= n { return; } large[to + i] = large[from + i]; } }
+  proc big_of(p: u32, base: u32) { // digits only, or _
+    let n: u32 = len_of(p);
+    large_clear(0);
+    for i: u32 in 0..HEAP {
+      if i >= n { big_result(0); return; }
+      let c: u32 = unit(p, i);
+      if c != 95 {
+        let d: u32 = digit_of(c);
+        if d >= base { refuse(); return; }
+        big_times_add(base, d);
+        if large_n[0] + 2 >= BIG_DIGITS { no_room(); return; }
+      }
+    }
+  }
+  proc big_times_add(base: u32, d: u32) {
+    var c: u64 = zext(d, 64);
+    let n: u32 = large_n[0];
+    for i: u32 in 0..BIG_DIGITS {
+      if i >= n { if c != 0 { large[n] = c[31:0]; large_n[0] = n + 1; } return; }
+      c = c + zext(large[i], 64) * zext(base, 64);
+      large[i] = c[31:0];
+      c = zext(c[63:32], 64);
+    }
+  }
+
+  // ----- random numbers: the Mersenne Twister of Matsumoto and Nishimura (1997), as Python seeds and reads it
+
+  mem twister: u32[1024];         // 624 of them
+  reg random_at: u32;
+  reg random_word: u32;
+  proc start_twister(seed: u32) {
+    twister[0] = seed;
+    for i: u32 in 1..624 { let a: u32 = twister[(i - 1)[9:0]]; twister[i[9:0]] = 1812433253 * (a ^ (a >> 30)) + i; }
+    random_at = 624;
+  }
+  proc seed_random(at: u32, n: u32) { // by the digits of a whole number, 32 bits each, which are the arguments
+    start_twister(19650218);
+    var i: u32 = 1;
+    var j: u32 = 0;
+    for k: u32 in 0..4096 {
+      if k < (n > 624 ? n : 624) {
+        let a: u32 = twister[(i - 1)[9:0]];
+        twister[i[9:0]] = (twister[i[9:0]] ^ (a ^ (a >> 30)) * 1664525) + stack[at + j][31:0] + j;
+        i = i + 1;
+        j = j + 1;
+        if i >= 624 { twister[0] = twister[623]; i = 1; }
+        if j >= n { j = 0; }
+      }
+    }
+    for k: u32 in 0..623 {
+      let a: u32 = twister[(i - 1)[9:0]];
+      twister[i[9:0]] = (twister[i[9:0]] ^ (a ^ (a >> 30)) * 1566083941) - i;
+      i = i + 1;
+      if i >= 624 { twister[0] = twister[623]; i = 1; }
+    }
+    twister[0] = 0x80000000;
+  }
+  proc next_random() {
+    if random_at >= 624 {
+      for k: u32 in 0..624 {
+        let y: u32 = (twister[k[9:0]] & 0x80000000) | (twister[(k == 623 ? 0 : k + 1)[9:0]] & 0x7FFFFFFF);
+        twister[k[9:0]] = twister[(k < 227 ? k + 397 : k - 227)[9:0]] ^ (y >> 1) ^ (y[0] == 1 ? 0x9908B0DF : 0);
+      }
+      random_at = 0;
+    }
+    var y: u32 = twister[random_at[9:0]];
+    random_at = random_at + 1;
+    y = y ^ (y >> 11);
+    y = y ^ ((y << 7) & 0x9D2C5680);
+    y = y ^ ((y << 15) & 0xEFC60000);
+    random_word = y ^ (y >> 18);
+  }
+  proc random_float() {
+    next_random();
+    let a: u32 = random_word >> 5;
+    next_random();
+    let b: u32 = random_word >> 6;
+    result = f64_scale(f64_from_int(0, zext(a, 64) * 67108864 + zext(b, 64)), 0 - 53);
+  }
+
+  // The same as others, but GONE where the machine cannot do it, and True for what has no value.
+  proc ask_softly(q: u32, at: u32, n: u32, x: u64, y: u64, z: u64) {
+    match q {
+      Q_iter_or_gone => { of_objects(Q_iter, at, n, x, y, z); }
+      Q_enumerate_or_gone => { of_rows(Q_enumerate, at, n, x, y, z); }
+      Q_sort_or_not => { sort_rows(x, y, z == TRUE); }
+      Q_merged => { of_tables(Q_dict_merge, at, n, x, y, z); }
+      Q_joined => { set_merge(x[31:0], y[31:0]); }
+      Q_sifted => { set_both(x, y, z == TRUE, stack[at + 3][31:0]); }
+      Q_within => { of_tables(Q_set_within, at, n, x, y, z); }
+      Q_decode_or_gone => { decode_bytes(x[31:0], int_in(y), int_in(z)); }
+      Q_big_or_gone => { big_of(x[31:0], int_in(y)); }
+      Q_sum_or_gone => { sum_row(x[31:0], y); }
+      Q_best_or_gone => { if is_row(x) == 0 { refuse(); } else { of_numbers(y == TRUE ? Q_min : Q_max, at, 1, x, y, z); } }
+      _ => { refuse(); }
+    }
+    if outcome == REFUSED { outcome = DONE; result = GONE; } else if outcome == DONE && result == NONE { result = TRUE; }
+  }
+}

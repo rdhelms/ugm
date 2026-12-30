@@ -1,0 +1,305 @@
+// Pyxel's numbers: sines, random numbers, which are those of the generator xoshiro256** (as the Rust libraries rand_xoshiro and rand
+// use it), and Perlin's noise (as the Rust library noise computes it).
+
+extend pyxel {
+  const TO_ANGLE: u32 = 0x3C8EFA35;      // pi / 180
+  const TO_DEGREES: u32 = 0x42652EE1;    // 180 / pi
+
+  mem random: u64[4];
+  fn rol64(v: u64, n: u6) -> u64 { return v << n | v >> (6'd0 - n); }
+  fn next_random() -> u32 { return (rol64(random[1] * 5, 7) * 9)[63:32]; }
+  proc step_random() {
+    let a: u64 = random[0];
+    let b: u64 = random[1];
+    let c: u64 = random[2] ^ a;
+    let d: u64 = random[3] ^ b;
+    random[1] = b ^ c;
+    random[0] = a ^ d;
+    random[2] = c ^ b << 17;
+    random[3] = rol64(d, 45);
+  }
+  proc seed_random(seed: u32) {
+    for i: u32 in 0..4 {
+      var z: u64 = zext(seed, 64) + zext(i + 1, 64) * 0x9E3779B97F4A7C15;
+      z = (z ^ z >> 30) * 0xBF58476D1CE4E5B9;
+      z = (z ^ z >> 27) * 0x94D049BB133111EB;
+      random[i] = z ^ z >> 31;
+    }
+  }
+  // From a to b, both included.
+  proc random_int(a: u32, b: u32) {
+    let n: u32 = b - a + 1;
+    var v: u32 = next_random();
+    step_random();
+    if n == 0 { give_int(v); return; }
+    let high: u32 = (zext(v, 64) * zext(n, 64))[63:32];
+    let low: u32 = v * n;
+    if low <= 0 - n { give_int(a + high); return; }
+    v = next_random();
+    step_random();
+    give_int(a + high + zext(low + (zext(v, 64) * zext(n, 64))[63:32] < low, 32));
+  }
+
+  mem mixed: u8[256];
+  proc seed_noise(seed: u32) {
+    for i: u32 in 0..256 { mixed[i] = i[7:0]; }
+    var x: u32 = 1;
+    var y: u32 = seed;
+    var z: u32 = seed;
+    var w: u32 = seed;
+    for k: u32 in 0..255 {
+      let i: u32 = 255 - k;
+      let n: u32 = i + 1;
+      let zone: u32 = (n << clz32(n)[4:0]) - 1;
+      var ends: u1 = 0;
+      var j: u32 = 0;
+      for again_: u32 in 0..64 {
+        if ends == 0 {
+          let t: u32 = x ^ x << 11;
+          x = y;
+          y = z;
+          z = w;
+          w = w ^ w >> 19 ^ t ^ t >> 8;
+          j = (zext(w, 64) * zext(n, 64))[63:32];
+          ends = w * n <= zone;
+        }
+      }
+      let had: u8 = mixed[i];
+      mixed[i] = mixed[j];
+      mixed[j] = had;
+    }
+  }
+  const ONE_64: u64 = 0x3FF0000000000000;
+  fn corner(ix: u8, iy: u8, iz: u8, x: u64, y: u64, z: u64) -> u64 {
+    match mixed[mixed[mixed[ix] ^ iy] ^ iz][3:0] {
+      0 | 12 => { return f64_add(x, y); }
+      1 | 13 => { return f64_add(f64_neg(x), y); }
+      2 => { return f64_sub(x, y); }
+      3 => { return f64_sub(f64_neg(x), y); }
+      4 => { return f64_add(x, z); }
+      5 => { return f64_add(f64_neg(x), z); }
+      6 => { return f64_sub(x, z); }
+      7 => { return f64_sub(f64_neg(x), z); }
+      8 => { return f64_add(y, z); }
+      9 | 14 => { return f64_add(f64_neg(y), z); }
+      10 => { return f64_sub(y, z); }
+      _ => { return f64_sub(f64_neg(y), z); }
+    }
+  }
+  fn curve(t: u64) -> u64 { // t^3 * (t * (t * 6 - 15) + 10)
+    return f64_mul(f64_mul(f64_mul(t, t), t), f64_add(f64_mul(t, f64_sub(f64_mul(t, 0x4018000000000000), 0x402E000000000000)), 0x4024000000000000));
+  }
+  fn between(a: u64, b: u64, t: u64) -> u64 { return f64_add(f64_mul(b, t), f64_mul(a, f64_sub(ONE_64, t))); }
+  // The whole number below; of a whole number that is not above 0, the one before it.
+  fn floor_of(a: u64) -> u64 { return a[63] == 1 || a == 0 ? f64_sub(f64_whole(a, 2), ONE_64) : f64_whole(a, 2); }
+  fn low_whole(a: u64) -> u8 { let m: u64 = f64_int(a); return (a[63] == 1 ? 0 - m : m)[7:0]; }
+  proc noise(px: u64, py: u64, pz: u64) {
+    let ix: u8 = low_whole(floor_of(px));
+    let iy: u8 = low_whole(floor_of(py));
+    let iz: u8 = low_whole(floor_of(pz));
+    let x: u64 = f64_sub(px, floor_of(px));
+    let y: u64 = f64_sub(py, floor_of(py));
+    let z: u64 = f64_sub(pz, floor_of(pz));
+    let x1: u64 = f64_sub(x, ONE_64);
+    let y1: u64 = f64_sub(y, ONE_64);
+    let z1: u64 = f64_sub(z, ONE_64);
+    let cx: u64 = curve(x);
+    let cy: u64 = curve(y);
+    let cz: u64 = curve(z);
+    let a: u64 = between(between(corner(ix, iy, iz, x, y, z), corner(ix, iy, iz + 1, x, y, z1), cz), between(corner(ix, iy + 1, iz, x, y1, z), corner(ix, iy + 1, iz + 1, x, y1, z1), cz), cy);
+    let b: u64 = between(between(corner(ix + 1, iy, iz, x1, y, z), corner(ix + 1, iy, iz + 1, x1, y, z1), cz), between(corner(ix + 1, iy + 1, iz, x1, y1, z), corner(ix + 1, iy + 1, iz + 1, x1, y1, z1), cz), cy);
+    let r: u64 = f64_mul(between(a, b, cx), SCALE_3D);
+    let limit: u64 = f64_lt(ONE_64, r) == 1 ? ONE_64 : (f64_lt(r, f64_neg(ONE_64)) == 1 ? f64_neg(ONE_64) : r);
+    give_f32(f32_from_f64(limit));
+  }
+  const SCALE_3D: u64 = 0x3FF279A74590331C;      // 2 / sqrt(3)
+
+  fn is_i32(v: u64) -> u1 { return v[63:48] == python.INT && sext(v[31:0], 48) == v[47:0]; }
+  proc number_call(f: u8) {
+    if asked_n > 0 && is_number(arg(0)) == 0 || asked_n > 1 && is_number(arg(1)) == 0 && (f != 106 || arg(1) != python.NONE) || asked_n > 2 && is_number(arg(2)) == 0 && arg(2) != python.NONE { otherwise(); return; }
+    match f {
+      96 => { give_f32(f32_sin_of(f32_mul(num32(0), TO_ANGLE))); }
+      97 => { give_f32(f32_cos_of(f32_mul(num32(0), TO_ANGLE))); }
+      98 => { give_f32(f32_mul(f32_from_f64(f64_atan2(f64_from_f32(num32(0)), f64_from_f32(num32(1)))), TO_DEGREES)); }
+      99 => { give_f32(f32_sqrt(num32(0))); }
+      100 | 101 => {
+        let v: u32 = f32_whole(num32(0), f == 100 ? 0 : 1);
+        let m: u64 = f64_int(f64_from_f32(v));
+        if v[30:23] >= 158 { give_int(f32_nan(v) == 1 ? 0 : (v[31] == 1 ? 0x80000000 : 0x7FFFFFFF)); } else { give_int(v[31] == 1 ? 0 - m[31:0] : m[31:0]); }
+      }
+      102 => { if arg(0)[63:48] != python.INT || arg(0)[47:32] != 0 { otherwise(); return; } seed_random(int(0)); nothing(); }
+      103 => {
+        if is_i32(arg(0)) == 0 || is_i32(arg(1)) == 0 { otherwise(); return; }
+        if below(int(0), int(1)) == 1 { random_int(int(0), int(1)); } else { random_int(int(1), int(0)); }
+      }
+      104 => {
+        let a: u32 = num32(0);
+        let b: u32 = num32(1);
+        let l: u32 = f32_lt(a, b) == 1 ? a : b;
+        let h: u32 = f32_lt(a, b) == 1 ? b : a;
+        let r: u32 = f32_sub(cat(9'h07F, next_random()[31:9]), 0x3F800000);
+        step_random();
+        give_f32(f32_add(f32_mul(r, f32_sub(h, l)), l));
+      }
+      105 => { if arg(0)[63:48] != python.INT || arg(0)[47:32] != 0 { otherwise(); return; } seed_noise(int(0)); nothing(); }
+      106 => { noise(f64_from_f32(num32(0)), f64_from_f32(num32_or(1, 0)), f64_from_f32(num32_or(2, 0))); }
+      _ => { otherwise(); }
+    }
+  }
+
+  // ----- the calls that draw: a method of a canvas has it as its skipped argument, and a function of the module draws on the screen
+
+  fn value_ok(v: u64) -> u1 { return tiles == 1 ? v[63:48] == python.INT : is_colour(v); }
+  fn value_of(i: u32) -> u32 { return tiles == 0 && maps == 1 ? mapped(int(i)) : int(i); }
+  fn key_of(i: u32) -> u32 { return arg(i) == python.NONE ? NO_KEY : int(i); }
+  // The canvas that a value names: one itself, or its number in a list.
+  fn canvas_of(v: u64, list: u32) -> u32 { return canvas_at(v[63:48] == python.INT ? (v[47:32] == 0 ? item(kept[list], v[31:0]) : python.NONE) : v); }
+  fn eyed_x(i: u32) -> u32 { return whole(i) - eye_x; }
+  fn eyed_y(i: u32) -> u32 { return whole(i) - eye_y; }
+  // A canvas that is copied to itself is copied as it was before: from a copy of it, for which there must be room.
+  proc from_itself() {
+    let n: u32 = from_row * from_h;
+    if need == 0 { need = n + 2; doing = python.ROOM; second = 0; return; }
+    for i: u32 in 0..16777216 { if i >= n { from_dots = free_at; return; } heap[free_at + i] = heap[from_dots + i]; }
+  }
+  // Whether the drawing can begin: 0 while there is no room yet.
+  reg ready: u1;
+  proc from_canvas(c: u32) {
+    draw_from(c);
+    ready = 1;
+    if c == to { from_itself(); if doing != python.ASK { ready = 0; } }
+  }
+  proc draw_call(f: u5) {
+    let c: u32 = asked[7] == 1 ? canvas_at(kept[SCREEN]) : canvas_at(ask_at < 262144 ? stack[ask_at] : 0);
+    if c == 0 { otherwise(); return; }
+    draw_on(c);
+    match f {
+      0 => { if value_ok(arg(0)) == 0 { otherwise(); return; } clear(value_of(0)); nothing(); }
+      1 => {
+        if numbers(0, 2) == 0 { otherwise(); return; }
+        let x: u32 = whole(0);
+        let y: u32 = whole(1);
+        give(cat(python.INT, 16'd0, seen(x, y) == 0 ? 32'd0 : (tiles == 1 ? tile_at(to_dots, to_row, x, y) : dot_at(to_dots, to_row, x, y))));
+      }
+      2 => { if numbers(0, 2) == 0 || value_ok(arg(2)) == 0 { otherwise(); return; } dot(eyed_x(0), eyed_y(1), value_of(2)); nothing(); }
+      3 => { if numbers(0, 4) == 0 || value_ok(arg(4)) == 0 { otherwise(); return; } line(eyed_x(0), eyed_y(1), eyed_x(2), eyed_y(3), value_of(4)); nothing(); }
+      4 => { if numbers(0, 4) == 0 || value_ok(arg(4)) == 0 { otherwise(); return; } rect(eyed_x(0), eyed_y(1), count(2), count(3), value_of(4)); nothing(); }
+      5 => { if numbers(0, 4) == 0 || value_ok(arg(4)) == 0 { otherwise(); return; } rect_border(eyed_x(0), eyed_y(1), count(2), count(3), value_of(4)); nothing(); }
+      6 => { if numbers(0, 3) == 0 || value_ok(arg(3)) == 0 { otherwise(); return; } circle(eyed_x(0), eyed_y(1), count(2), 0, value_of(3)); nothing(); }
+      7 => { if numbers(0, 3) == 0 || value_ok(arg(3)) == 0 { otherwise(); return; } circle(eyed_x(0), eyed_y(1), count(2), 1, value_of(3)); nothing(); }
+      8 => { if numbers(0, 4) == 0 || value_ok(arg(4)) == 0 { otherwise(); return; } ellipse(eyed_x(0), eyed_y(1), count(2), count(3), 0, value_of(4)); nothing(); }
+      9 => { if numbers(0, 4) == 0 || value_ok(arg(4)) == 0 { otherwise(); return; } ellipse(eyed_x(0), eyed_y(1), count(2), count(3), 1, value_of(4)); nothing(); }
+      10 => { if numbers(0, 6) == 0 || value_ok(arg(6)) == 0 { otherwise(); return; } triangle(eyed_x(0), eyed_y(1), eyed_x(2), eyed_y(3), eyed_x(4), eyed_y(5), value_of(6)); nothing(); }
+      11 => {
+        if numbers(0, 6) == 0 || value_ok(arg(6)) == 0 { otherwise(); return; }
+        line(eyed_x(0), eyed_y(1), eyed_x(2), eyed_y(3), value_of(6));
+        line(eyed_x(0), eyed_y(1), eyed_x(4), eyed_y(5), value_of(6));
+        line(eyed_x(2), eyed_y(3), eyed_x(4), eyed_y(5), value_of(6));
+        nothing();
+      }
+      12 => { if numbers(0, 2) == 0 || value_ok(arg(2)) == 0 { otherwise(); return; } fill(eyed_x(0), eyed_y(1), value_of(2)); nothing(); }
+      13 => {                    // (x, y, canvas, sx, sy, w, h, key, rotate, scale)
+        let s: u32 = canvas_of(arg(2), tiles == 1 ? TILEMAPS : IMAGES);
+        if s == 0 || heap[s + 1][0] != tiles || numbers(0, 2) == 0 || numbers(3, 7) == 0 || numbers_or_none(8, 10) == 0 || arg(7) != python.NONE && value_ok(arg(7)) == 0 { otherwise(); return; }
+        from_canvas(s);
+        if ready == 1 { of_map = 0; copy_call(); }
+      }
+      14 => {                    // the same of a Tilemap to an Image
+        if tiles == 1 || tiles_ready(2) == 0 || numbers(0, 2) == 0 || numbers(3, 7) == 0 || numbers_or_none(8, 10) == 0 || arg(7) != python.NONE && is_colour(arg(7)) == 0 { otherwise(); return; }
+        tiles_from(canvas_of(arg(2), TILEMAPS));
+        from_canvas(tiles_of(arg(2)));
+        if ready == 1 { of_map = 1; copy_call(); }
+      }
+      15 | 16 => {               // (x, y, w, h, canvas, 6 numbers, fov, key)
+        if numbers(0, 4) == 0 || numbers(5, 11) == 0 || numbers_or_none(11, 12) == 0 || arg(12) != python.NONE && is_colour(arg(12)) == 0 || (f == 15 ? canvas_of(arg(4), IMAGES) == 0 : tiles_ready(4) == 0) { otherwise(); return; }
+        if f == 16 { tiles_from(canvas_of(arg(4), TILEMAPS)); }
+        from_canvas(f == 16 ? tiles_of(arg(4)) : canvas_of(arg(4), IMAGES));
+        if ready == 0 { return; }
+        of_map = f == 16;
+        for i: u32 in 0..6 { eye[i] = num32(5 + i); }
+        off_x = 0;
+        off_y = 0;
+        area_l = 0;
+        area_t = 0;
+        area_r = (f == 16 ? map_w << 3 : from_w) - 1;
+        area_b = (f == 16 ? map_h << 3 : from_h) - 1;
+        plane(eyed_x(0), eyed_y(1), whole(2), whole(3), num32_or(11, 0x42700000), key_of(12));
+        rest_after(count(2), count(3));
+        nothing();
+      }
+      17 => {                    // (x, y, string, colour)
+        if numbers(0, 2) == 0 || arg(2)[63:48] != python.STR || is_colour(arg(3)) == 0 || asked_n > 4 && arg(4) != python.NONE || canvas_at(kept[LETTERS]) == 0 { otherwise(); return; }
+        from_canvas(canvas_at(kept[LETTERS]));
+        if ready == 1 { letters(eyed_x(0), eyed_y(1), int(2), value_of(3)); nothing(); }
+      }
+      18 => {
+        if asked_n == skipped { set_clip(0, 0, heap[c][31:0], heap[c][63:32]); nothing(); return; }
+        if numbers(0, 4) == 0 { otherwise(); return; }
+        set_clip(whole(0), whole(1), count(2), count(3));
+        nothing();
+      }
+      19 => {
+        if asked_n == skipped { heap[c + 4] = 0; nothing(); return; }
+        if numbers(0, 2) == 0 { otherwise(); return; }
+        heap[c + 4] = cat(whole(1), whole(0));
+        nothing();
+      }
+      20 => {
+        if asked_n == skipped { heap[c + 6] = 0; for i: u32 in 0..32 { heap[c + 8 + i] = zext(i, 64) * 0x0808080808080808 + 0x0706050403020100; } nothing(); return; }
+        if is_colour(arg(0)) == 0 || is_colour(arg(1)) == 0 { otherwise(); return; }
+        heap[c + 6] = 1;
+        let a: u32 = c + 8 + (int(0) >> 3);
+        let s: u6 = cat(int(0)[2:0], 3'd0);
+        heap[a] = heap[a] & ~(64'd255 << s) | zext(int(1), 64) << s;
+        nothing();
+      }
+      21 => {
+        if numbers(0, 1) == 0 { otherwise(); return; }
+        let a: u32 = num32(0);
+        let l: u64 = f64_int(f64_whole(f64_mul(f64_from_f32(a), 0x4030000000000000), 0));   // how many sixteenths are below it
+        heap[c + 5] = f32_lt(0, a) == 0 ? 0 : (f32_lt(a, 0x3F800000) == 0 ? 16 : l);
+        nothing();
+      }
+      22 => {                    // (x, y, an Image, colour): that colour where the Image has 1
+        if numbers(0, 2) == 0 || canvas_of(arg(2), IMAGES) == 0 || is_colour(arg(3)) == 0 { otherwise(); return; }
+        from_canvas(canvas_of(arg(2), IMAGES));
+        if ready == 0 { return; }
+        for y: u32 in 0..256 { if y < from_h { stamp_row(eyed_x(0), eyed_y(1) + y, y, value_of(3)); } }
+        nothing();
+      }
+      _ => { otherwise(); }
+    }
+  }
+  proc stamp_row(x: u32, y: u32, row: u32, v: u32) {
+    for i: u32 in 0..256 { if i >= from_w { return; } if dot_at(from_dots, from_row, i, row) == 1 { dot(x + i, y, v); } }
+  }
+  // The Image that a Tilemap's tiles are in.
+  fn tiles_of(v: u64) -> u32 {
+    let m: u64 = v[63:48] == python.INT ? item(kept[TILEMAPS], v[31:0]) : v;
+    return canvas_of(heap[m[31:0] + 3], IMAGES);
+  }
+  fn tiles_ready(i: u32) -> u1 {
+    let m: u32 = canvas_of(arg(i), TILEMAPS);
+    return m != 0 && heap[m + 1][0] == 1 && tiles_of(arg(i)) != 0;
+  }
+  proc set_clip(x: u32, y: u32, w: u32, h: u32) {
+    let l: u32 = most(x, 0);
+    let t: u32 = most(y, 0);
+    let r: u32 = least(x + w, heap[to][31:0]);
+    let b: u32 = least(y + h, heap[to][63:32]);
+    if w == 0 || h == 0 || below(l, r) == 0 || below(t, b) == 0 { heap[to + 2] = 0; heap[to + 3] = 0xFFFFFFFFFFFFFFFF; return; }
+    heap[to + 2] = cat(t, l);
+    heap[to + 3] = cat(b - 1, r - 1);
+  }
+  proc copy_call() {
+    let rotate: u32 = num32_or(8, 0);
+    let scale: u32 = num32_or(9, 0x3F800000);
+    if rotate[30:0] != 0 || scale != 0x3F800000 {
+      spin(eyed_x(0), eyed_y(1), whole(3), whole(4), num32(5), num32(6), rotate, scale, key_of(7));
+      rest_after(size_of(whole(5)), nearest(f32_mul(f32_mul(f32_abs(num32(6)), scale), scale)));
+    } else if of_map == 1 { copy_tiles(eyed_x(0), eyed_y(1), whole(3), whole(4), whole(5), whole(6), key_of(7)); }
+    else { copy(eyed_x(0), eyed_y(1), whole(3), whole(4), whole(5), whole(6), key_of(7)); }
+    nothing();
+  }
+  proc rest_after(w: u32, h: u32) { resting = least(w, WIDE) * least(h, HIGH) >> 5; }
+}
